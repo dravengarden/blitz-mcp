@@ -14,6 +14,14 @@ use serde_json::{Value, json};
 
 struct Echo;
 impl Handler for Echo {
+    fn authorize(
+        &self,
+        _: &str,
+        _: &Canon,
+    ) -> Result<blitz_sandbox::broker::Scope, blitz_sandbox::broker::Refusal> {
+        Ok(blitz_sandbox::broker::Scope::default())
+    }
+
     fn call(
         &self,
         operation: &str,

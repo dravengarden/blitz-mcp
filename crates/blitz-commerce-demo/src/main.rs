@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use blitz_core::ingress::{Canon, to_json};
-use blitz_sandbox::broker::{CallContext, Handler, HandlerError, Output, Settlement};
+use blitz_sandbox::broker::{
+    CallContext, Handler, HandlerError, Output, Refusal, Scope, Settlement,
+};
 use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
 use blitz_server::{BlitzServer, Grant};
 use rmcp::ServiceExt;
@@ -34,9 +36,27 @@ struct Commerce {
 fn fail(code: &str) -> HandlerError {
     HandlerError {
         code: code.into(),
-        settlement: Settlement::Done { rows: 0 },
+        settlement: Settlement::Done { rows: 0, bytes: 0 },
     }
 }
+
+/// Bytes of backend data a failed query consumed (its rows read so far).
+fn consumed(rows: &[Value]) -> u64 {
+    serde_json::to_vec(rows).map_or(u64::MAX, |b| b.len() as u64)
+}
+
+/// Read operations this adapter serves.
+const OPERATIONS: &[&str] = &[
+    "customers.get",
+    "customers.find",
+    "products.find",
+    "orders.find",
+    "orders.count",
+    "orders.get",
+    "orders.lines",
+    "payments.find",
+    "tickets.search",
+];
 
 /// One filtered, paged query: `filters` are SQL fragments with one `?` each.
 struct Find<'a> {
@@ -97,6 +117,7 @@ impl Commerce {
                             code: "capacity".into(),
                             settlement: Settlement::Done {
                                 rows: out.len() as u64,
+                                bytes: consumed(&out),
                             },
                         });
                     }
@@ -108,6 +129,7 @@ impl Commerce {
                         code: "deadline_exceeded".into(),
                         settlement: Settlement::Done {
                             rows: out.len() as u64,
+                            bytes: consumed(&out),
                         },
                     });
                 }
@@ -175,13 +197,35 @@ const ORDER: &[&str] = &["id", "customer_id", "created", "status"];
 const PAYMENT: &[&str] = &["id", "order_id", "paid", "amount_cents", "method"];
 const TICKET: &[&str] = &["id", "customer_id", "order_id", "opened", "subject", "body"];
 
+impl Commerce {
+    fn tenant_scope(&self) -> String {
+        format!("tenant:{}", self.tenant)
+    }
+}
+
 impl Handler for Commerce {
+    /// Every served read is granted within this server's single tenant
+    /// scope; anything else is not covered by the grant.
+    fn authorize(&self, operation: &str, _: &Canon) -> Result<Scope, Refusal> {
+        if !OPERATIONS.contains(&operation) {
+            return Err(Refusal::PermissionDenied);
+        }
+        Ok(Scope {
+            scopes: vec![self.tenant_scope()],
+        })
+    }
+
     fn call(
         &self,
         operation: &str,
         arguments: &Canon,
         ctx: &CallContext,
     ) -> Result<Output, HandlerError> {
+        // Queries bind `self.tenant`; only run them under a decision that
+        // admitted exactly that scope.
+        if !ctx.scope.scopes.contains(&self.tenant_scope()) {
+            return Err(fail("permission_denied"));
+        }
         let Value::Object(args) = to_json(arguments) else {
             return Err(fail("invalid_argument"));
         };

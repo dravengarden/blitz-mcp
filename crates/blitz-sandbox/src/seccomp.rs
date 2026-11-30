@@ -16,10 +16,11 @@
 //! - `clone` creating any namespace fails with `EPERM`; `clone3`, whose flags
 //!   live in user memory the filter cannot inspect, fails with `ENOSYS` so libc
 //!   falls back to `clone`;
-//! - `socket` outside `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` fails
-//!   with `EAFNOSUPPORT`;
+//! - `socket` and `socketpair` outside `AF_UNIX` fail with `EAFNOSUPPORT`;
+//! - native AIO (`io_setup`) fails with `ENOSYS`, so the host-wide
+//!   `aio-max-nr` pool cannot be drained;
 //! - `ioctl` `TIOCSTI` and `TIOCLINUX` (terminal injection) fail with `EPERM`;
-//! - `personality` other than a query or `PER_LINUX` fails with `EPERM`.
+//! - `personality` other than a query fails with `EPERM`.
 
 /// The argv placeholder the trusted launcher replaces with the descriptor
 /// number of a memfd holding [`program`].
@@ -55,18 +56,22 @@ const CLONE_NEW_ANY: u32 = 0x0000_0080 // CLONE_NEWTIME
     | 0x2000_0000 // CLONE_NEWPID
     | 0x4000_0000; // CLONE_NEWNET
 
-const ALLOWED_FAMILIES: [u32; 4] = [
-    1,  // AF_UNIX
-    2,  // AF_INET
-    10, // AF_INET6
-    16, // AF_NETLINK
-];
+/// Only `AF_UNIX`: the tools talk to the broker over Unix sockets and the
+/// network namespace is empty, so no inet or netlink socket is needed.
+const AF_UNIX: u32 = 1;
 const TIOCSTI: u32 = 0x5412;
 const TIOCLINUX: u32 = 0x541c;
 const PER_QUERY: u32 = 0xffff_ffff;
-const PER_LINUX: u32 = 0;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_arch = "x86_64"
+))]
 mod arch {
     pub const AUDIT_ARCH: u32 = 0xc000_003e;
     /// x32 syscalls set this bit; they are a separate ABI.
@@ -75,19 +80,27 @@ mod arch {
         SYS_acct, SYS_add_key, SYS_adjtimex, SYS_bpf, SYS_chroot, SYS_clock_adjtime,
         SYS_clock_settime, SYS_clone, SYS_clone3, SYS_delete_module, SYS_fanotify_init,
         SYS_finit_module, SYS_fsconfig, SYS_fsmount, SYS_fsopen, SYS_fspick, SYS_init_module,
-        SYS_io_uring_enter, SYS_io_uring_register, SYS_io_uring_setup, SYS_ioctl, SYS_ioperm,
-        SYS_iopl, SYS_kcmp, SYS_kexec_file_load, SYS_kexec_load, SYS_keyctl, SYS_lookup_dcookie,
-        SYS_mount, SYS_mount_setattr, SYS_move_mount, SYS_name_to_handle_at, SYS_open_by_handle_at,
-        SYS_open_tree, SYS_perf_event_open, SYS_personality, SYS_pidfd_getfd, SYS_pivot_root,
-        SYS_process_vm_readv, SYS_process_vm_writev, SYS_ptrace, SYS_quotactl, SYS_reboot,
-        SYS_request_key, SYS_setdomainname, SYS_sethostname, SYS_setns, SYS_settimeofday,
-        SYS_socket, SYS_swapoff, SYS_swapon, SYS_syslog, SYS_umount2, SYS_unshare, SYS_uselib,
-        SYS_userfaultfd, SYS_vhangup,
+        SYS_io_setup, SYS_io_uring_enter, SYS_io_uring_register, SYS_io_uring_setup, SYS_ioctl,
+        SYS_ioperm, SYS_iopl, SYS_kcmp, SYS_kexec_file_load, SYS_kexec_load, SYS_keyctl,
+        SYS_lookup_dcookie, SYS_mount, SYS_mount_setattr, SYS_move_mount, SYS_name_to_handle_at,
+        SYS_open_by_handle_at, SYS_open_tree, SYS_perf_event_open, SYS_personality,
+        SYS_pidfd_getfd, SYS_pivot_root, SYS_process_vm_readv, SYS_process_vm_writev, SYS_ptrace,
+        SYS_quotactl, SYS_reboot, SYS_request_key, SYS_setdomainname, SYS_sethostname, SYS_setns,
+        SYS_settimeofday, SYS_socket, SYS_socketpair, SYS_swapoff, SYS_swapon, SYS_syslog,
+        SYS_umount2, SYS_unshare, SYS_uselib, SYS_userfaultfd, SYS_vhangup,
     };
     pub const ARCH_ONLY: &[libc::c_long] = &[SYS_ioperm, SYS_iopl, SYS_uselib];
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_arch = "aarch64"
+))]
 mod arch {
     pub const AUDIT_ARCH: u32 = 0xc000_00b7;
     pub const X32_BIT: Option<u32> = None;
@@ -95,20 +108,27 @@ mod arch {
         SYS_acct, SYS_add_key, SYS_adjtimex, SYS_bpf, SYS_chroot, SYS_clock_adjtime,
         SYS_clock_settime, SYS_clone, SYS_clone3, SYS_delete_module, SYS_fanotify_init,
         SYS_finit_module, SYS_fsconfig, SYS_fsmount, SYS_fsopen, SYS_fspick, SYS_init_module,
-        SYS_io_uring_enter, SYS_io_uring_register, SYS_io_uring_setup, SYS_ioctl, SYS_kcmp,
-        SYS_kexec_file_load, SYS_kexec_load, SYS_keyctl, SYS_lookup_dcookie, SYS_mount,
+        SYS_io_setup, SYS_io_uring_enter, SYS_io_uring_register, SYS_io_uring_setup, SYS_ioctl,
+        SYS_kcmp, SYS_kexec_file_load, SYS_kexec_load, SYS_keyctl, SYS_lookup_dcookie, SYS_mount,
         SYS_mount_setattr, SYS_move_mount, SYS_name_to_handle_at, SYS_open_by_handle_at,
         SYS_open_tree, SYS_perf_event_open, SYS_personality, SYS_pidfd_getfd, SYS_pivot_root,
         SYS_process_vm_readv, SYS_process_vm_writev, SYS_ptrace, SYS_quotactl, SYS_reboot,
         SYS_request_key, SYS_setdomainname, SYS_sethostname, SYS_setns, SYS_settimeofday,
-        SYS_socket, SYS_swapoff, SYS_swapon, SYS_syslog, SYS_umount2, SYS_unshare, SYS_userfaultfd,
-        SYS_vhangup,
+        SYS_socket, SYS_socketpair, SYS_swapoff, SYS_swapon, SYS_syslog, SYS_umount2, SYS_unshare,
+        SYS_userfaultfd, SYS_vhangup,
     };
     pub const ARCH_ONLY: &[libc::c_long] = &[];
 }
 
 /// Whether this build has a filter for the host architecture.
-pub const SUPPORTED: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+/// Only audited ABIs: little-endian LP64 Linux on x86-64 (not x32) and
+/// aarch64. Argument offsets assume the low word comes first.
+pub const SUPPORTED: bool = cfg!(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
 
 #[derive(Clone, Copy)]
 struct Insn {
@@ -131,7 +151,12 @@ const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> Insn {
     Insn { code, jt, jf, k }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 fn denied() -> Vec<u32> {
     use arch::*;
     let mut v: Vec<libc::c_long> = vec![
@@ -189,23 +214,15 @@ fn denied() -> Vec<u32> {
     v.into_iter().map(|n| n as u32).collect()
 }
 
-/// Return `RET_ALLOW` if the loaded value is one of `allowed`, else `deny`.
-/// Assumes the accumulator already holds the value; emits
-/// `allowed.len() + 2` instructions.
-fn allow_only(p: &mut Vec<Insn>, allowed: &[u32], deny: u32) {
-    let n = allowed.len();
-    for (i, v) in allowed.iter().enumerate() {
-        // From jeq i, the allow return is at relative offset (n - i).
-        p.push(jump(JEQ_K, *v, (n - i) as u8, 0));
-    }
-    p.push(stmt(RET_K, deny));
-    p.push(stmt(RET_K, RET_ALLOW));
-}
-
 /// The filter as `struct sock_filter[]` bytes in native byte order, or `None`
 /// on an architecture without a filter.
 pub fn program() -> Option<Vec<u8>> {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     {
         use arch::*;
         let mut p = vec![
@@ -231,15 +248,16 @@ pub fn program() -> Option<Vec<u8>> {
         p.push(stmt(RET_K, RET_ERRNO | EPERM));
         p.push(stmt(RET_K, RET_ALLOW));
 
-        let skip = |extra: usize| (1 + extra + 2) as u8;
-        p.push(jump(
-            JEQ_K,
-            SYS_socket as u32,
-            0,
-            skip(ALLOWED_FAMILIES.len()),
-        ));
-        p.push(stmt(LD_W_ABS, arg_lo(0)));
-        allow_only(&mut p, &ALLOWED_FAMILIES, RET_ERRNO | EAFNOSUPPORT);
+        for nr in [SYS_socket, SYS_socketpair] {
+            p.push(jump(JEQ_K, nr as u32, 0, 4));
+            p.push(stmt(LD_W_ABS, arg_lo(0)));
+            p.push(jump(JEQ_K, AF_UNIX, 1, 0));
+            p.push(stmt(RET_K, RET_ERRNO | EAFNOSUPPORT));
+            p.push(stmt(RET_K, RET_ALLOW));
+        }
+
+        p.push(jump(JEQ_K, SYS_io_setup as u32, 0, 1));
+        p.push(stmt(RET_K, RET_ERRNO | ENOSYS));
 
         p.push(jump(JEQ_K, SYS_ioctl as u32, 0, 5));
         p.push(stmt(LD_W_ABS, arg_lo(1)));
@@ -248,9 +266,11 @@ pub fn program() -> Option<Vec<u8>> {
         p.push(stmt(RET_K, RET_ALLOW));
         p.push(stmt(RET_K, RET_ERRNO | EPERM));
 
-        p.push(jump(JEQ_K, SYS_personality as u32, 0, skip(2)));
+        p.push(jump(JEQ_K, SYS_personality as u32, 0, 4));
         p.push(stmt(LD_W_ABS, arg_lo(0)));
-        allow_only(&mut p, &[PER_QUERY, PER_LINUX], RET_ERRNO | EPERM);
+        p.push(jump(JEQ_K, PER_QUERY, 1, 0));
+        p.push(stmt(RET_K, RET_ERRNO | EPERM));
+        p.push(stmt(RET_K, RET_ALLOW));
 
         p.push(stmt(RET_K, RET_ALLOW));
 
@@ -263,25 +283,35 @@ pub fn program() -> Option<Vec<u8>> {
         }
         Some(out)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
         None
     }
 }
 
-/// Whether `/proc/<pid>/status` text reports a seccomp filter in force
-/// (`Seccomp: 2`, at least one filter).
-pub fn status_reports_filter(status: &str) -> bool {
+/// The number of seccomp filters `/proc/<pid>/status` text reports in force,
+/// or `None` unless the process is in filter mode (`Seccomp: 2`) or the
+/// text has no well-formed count. Filters are inherited and stack, so the
+/// sandbox's own filter is identified by the count rising by exactly one
+/// over the launching side's.
+pub fn filter_count(status: &str) -> Option<u32> {
     let field = |name: &str| {
         status
             .lines()
             .find_map(|l| l.strip_prefix(name))
             .map(str::trim)
     };
-    field("Seccomp:") == Some("2")
-        && field("Seccomp_filters:")
-            .and_then(|n| n.parse::<u32>().ok())
-            .is_some_and(|n| n >= 1)
+    let count = field("Seccomp_filters:")?.parse::<u32>().ok()?;
+    match field("Seccomp:")? {
+        "2" => Some(count),
+        "0" if count == 0 => Some(0),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -309,16 +339,23 @@ mod tests {
 
     #[test]
     fn status_parsing() {
-        assert!(status_reports_filter(
-            "Name:\tx\nSeccomp:\t2\nSeccomp_filters:\t1\n"
-        ));
-        assert!(!status_reports_filter("Seccomp:\t0\nSeccomp_filters:\t0\n"));
-        assert!(!status_reports_filter("Seccomp:\t2\n"));
+        assert_eq!(
+            filter_count("Name:\tx\nSeccomp:\t2\nSeccomp_filters:\t3\n"),
+            Some(3)
+        );
+        assert_eq!(filter_count("Seccomp:\t0\nSeccomp_filters:\t0\n"), Some(0));
+        assert_eq!(filter_count("Seccomp:\t2\n"), None);
+        assert_eq!(filter_count("Seccomp:\t1\nSeccomp_filters:\t0\n"), None);
     }
 
     /// Install the filter in a forked child and observe its effect on real
     /// syscalls; the child reports a bitmask of failed expectations.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn filter_denies_and_allows() {
         let bytes = program().unwrap();
@@ -379,18 +416,39 @@ mod tests {
                     libc::syscall(libc::SYS_ioctl, 0, libc::TIOCSTI, 0),
                     libc::EPERM,
                 );
+                expect(
+                    8,
+                    libc::syscall(libc::SYS_socket, libc::AF_INET, libc::SOCK_STREAM, 0),
+                    libc::EAFNOSUPPORT,
+                );
+                let mut pair = [0 as libc::c_int; 2];
+                expect(
+                    9,
+                    libc::syscall(
+                        libc::SYS_socketpair,
+                        libc::AF_INET,
+                        libc::SOCK_STREAM,
+                        0,
+                        pair.as_mut_ptr(),
+                    ),
+                    libc::EAFNOSUPPORT,
+                );
+                expect(10, libc::syscall(libc::SYS_io_setup, 1, 0), libc::ENOSYS);
                 // Allowed paths still work.
                 let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
                 if s < 0 {
-                    fail |= 1 << 8;
+                    fail |= 1 << 11;
                 } else {
                     libc::close(s);
                 }
                 if libc::syscall(libc::SYS_personality, 0xffff_ffffu32 as libc::c_long) < 0 {
-                    fail |= 1 << 9;
+                    fail |= 1 << 12;
+                }
+                if libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) != 0 {
+                    fail |= 1 << 14;
                 }
                 if libc::getpid() <= 0 {
-                    fail |= 1 << 10;
+                    fail |= 1 << 13;
                 }
                 // Exit code: 0, or 1 + the index of the first failed expectation.
                 libc::_exit(if fail == 0 {
@@ -401,7 +459,14 @@ mod tests {
             }
         }
         let mut status = 0;
-        unsafe { libc::waitpid(pid, &mut status, 0) };
+        loop {
+            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if r == pid {
+                break;
+            }
+            let interrupted = std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
+            assert!(r == -1 && interrupted, "waitpid failed");
+        }
         assert!(libc::WIFEXITED(status), "child status {status:#x}");
         assert_eq!(libc::WEXITSTATUS(status), 0, "1 + first failed expectation");
     }

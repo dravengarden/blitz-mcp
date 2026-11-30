@@ -42,14 +42,28 @@ class Reject extends Error {
   }
 }
 
-function grammarAt(numeric, path) {
-  const have = path.split("/").slice(1);
+const unesc = (s) => s.replaceAll("~1", "/").replaceAll("~0", "~");
+
+/**
+ * Grammar declared for a typed segment path (as the broker matches it): a
+ * number is an array index, a string an object key. A manifest `*` matches
+ * array indices only, never an object key (numeric-looking or `*`). `segs`
+ * is a null-prototype stack of `depth` entries (no Array hooks involved).
+ */
+function grammarAt(numeric, segs, depth) {
   const patterns = keysOf(numeric);
   for (let i = 0; i < patterns.length; i++) {
     const pattern = patterns[i];
-    const grammar = numeric[pattern];
     const want = pattern.split("/").slice(1);
-    if (want.length === have.length && want.every((w, i) => w === "*" || w === have[i])) return grammar;
+    // Patterns are rooted at `/input`; `segs` start below it.
+    if (want[0] !== "input" || want.length !== depth + 1) continue;
+    let ok = true;
+    for (let j = 0; j < depth && ok; j++) {
+      const w = want[j + 1];
+      const h = segs[j];
+      ok = w === "*" ? typeof h === "number" : typeof h === "string" && unesc(w) === h;
+    }
+    if (ok) return numeric[pattern];
   }
   return null;
 }
@@ -57,19 +71,19 @@ function grammarAt(numeric, path) {
 const esc = (s) => s.replaceAll("~", "~0").replaceAll("/", "~1");
 
 /** Validate a native value and return an inert plain-data snapshot of it. */
-export function validate(value, path, numeric, seen = new Set()) {
+export function validate(value, path, numeric, seen = new Set(), segs = create(null), depth = 0) {
   if (value === undefined) throw new Reject("undefined", path);
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") {
     if (!wellFormed(value)) throw new Reject("lone_surrogate", path);
-    const g = grammarAt(numeric, path);
+    const g = grammarAt(numeric, segs, depth);
     if (g === "int53") throw new Reject("string_for_number_field", path);
     if (g === "decimal_string" && !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)) throw new Reject("not_decimal_string", path);
     if (g === "id_string" && encode(value).length > 128) throw new Reject("id_too_long", path);
     return value;
   }
   if (typeof value === "number") {
-    const g = grammarAt(numeric, path);
+    const g = grammarAt(numeric, segs, depth);
     if (g === null) throw new Reject("undeclared_number", path);
     if (g !== "int53") throw new Reject("number_for_string_field", path);
     if (!isFiniteNum(value)) throw new Reject("non_finite", path);
@@ -101,7 +115,8 @@ export function validate(value, path, numeric, seen = new Set()) {
       if (d === undefined) throw new Reject("undefined", `${path}/${i}`);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${i}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${i}`);
-      out[i] = validate(d.value, `${path}/${i}`, numeric, seen);
+      segs[depth] = i;
+      out[i] = validate(d.value, `${path}/${i}`, numeric, seen, segs, depth + 1);
     }
   } else {
     if (proto !== ObjectProto && proto !== null) throw new Reject("non_plain", path);
@@ -116,7 +131,8 @@ export function validate(value, path, numeric, seen = new Set()) {
       // As in JSON, an undefined-valued property is simply absent.
       if (d.value === undefined) continue;
       // Null-prototype object: "__proto__" is an ordinary own key here.
-      out[key] = validate(d.value, `${path}/${esc(key)}`, numeric, seen);
+      segs[depth] = key;
+      out[key] = validate(d.value, `${path}/${esc(key)}`, numeric, seen, segs, depth + 1);
     }
   }
   seen.delete(value);

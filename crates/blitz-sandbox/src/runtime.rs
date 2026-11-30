@@ -306,6 +306,35 @@ pub struct Runtime {
     pub checks: Checks,
 }
 
+/// Remove run directories left by a crashed process (the in-process
+/// [`RunDir`] guard cannot run then). A run never outlives
+/// [`MAX_HORIZON`] plus supervisor slack, so anything older is stale even
+/// when several runtimes share the root.
+fn sweep_stale_runs(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let stale = MAX_HORIZON + SUPERVISOR_SLACK + Duration::from_secs(60);
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let is_run = name.len() == 16
+            && name
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit());
+        let old = e
+            .metadata()
+            .ok()
+            .filter(|m| m.is_dir())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > stale);
+        if is_run && old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// Removes a run directory on every exit path.
 struct RunDir(PathBuf);
 
@@ -404,18 +433,41 @@ fn canonical_path(p: &str, declared: &BTreeSet<String>) -> Option<String> {
         .cloned()
 }
 
-/// The host's primary non-loopback address, found without sending packets.
-fn host_address() -> Option<std::net::IpAddr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+/// The host's primary non-loopback address, found without sending packets:
+/// `Ok(None)` only when the host has no route to a non-loopback address
+/// (`ENETUNREACH`) or the route uses a loopback/unspecified source; every
+/// other socket error is `Err` (a failed probe, not a missing control).
+fn host_address() -> Result<Option<std::net::IpAddr>, ()> {
+    let s = UdpSocket::bind("0.0.0.0:0").map_err(drop)?;
+    if let Err(e) = s.connect("192.0.2.1:9") {
+        return match e.raw_os_error() {
+            Some(code) if code == rustix::io::Errno::NETUNREACH.raw_os_error() => Ok(None),
+            _ => Err(()),
+        };
+    }
+    let ip = s.local_addr().map_err(drop)?.ip();
+    Ok((!ip.is_loopback() && !ip.is_unspecified()).then_some(ip))
 }
 
 impl Runtime {
     /// Start the supervisor in a fresh delegated user scope and run the
     /// self-checks.
     pub fn start(tools: Tools, root: &Path, mode: Mode) -> Result<Self, String> {
+        Self::start_shared(tools, root, mode, Arc::new(Capacity::default()))
+    }
+
+    /// Like [`Runtime::start`], with runtime-wide backend capacity shared
+    /// with earlier runtimes: a replacement passes its predecessor's
+    /// [`Runtime::capacity`] so unsettled work keeps its permits.
+    pub fn start_shared(
+        tools: Tools,
+        root: &Path,
+        mode: Mode,
+        capacity: Arc<Capacity>,
+    ) -> Result<Self, String> {
+        if !crate::seccomp::SUPPORTED {
+            return Err("runtime_unavailable: seccomp_unsupported_target".into());
+        }
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -438,6 +490,7 @@ impl Runtime {
         else {
             return Err("runtime_unavailable: closure_unavailable".into());
         };
+        sweep_stale_runs(&root);
         let mut sup = SupervisorLink::start(&tools.supervisor)?;
         let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
@@ -451,17 +504,17 @@ impl Runtime {
             tools,
             sup,
             root,
-            capacity: Arc::new(Capacity::default()),
+            capacity,
             checks: Checks {
                 cgroup: true,
                 egress: Egress::Inconclusive,
                 seccomp: false,
             },
         };
-        rt.checks.seccomp = crate::seccomp::SUPPORTED && rt.seccomp_probe();
-        if crate::seccomp::SUPPORTED && !rt.checks.seccomp {
-            // Every launch installs the filter; a failed probe means runs
-            // cannot be trusted (or cannot start) in any mode.
+        // Every launch installs the filter (the launcher and supervisor
+        // refuse otherwise); a failed probe refuses start-up in every mode.
+        rt.checks.seccomp = rt.seccomp_probe();
+        if !rt.checks.seccomp {
             return Err("runtime_unavailable: seccomp_probe_failed".into());
         }
         rt.checks.egress = rt.egress_probe();
@@ -482,6 +535,11 @@ impl Runtime {
             return Err(format!("runtime_unavailable: {}", missing.join(",")));
         }
         Ok(rt)
+    }
+
+    /// The runtime-wide backend capacity, for [`Runtime::start_shared`].
+    pub fn capacity(&self) -> Arc<Capacity> {
+        self.capacity.clone()
     }
 
     /// Positive evidence that the filter is in force inside the sandbox: the
@@ -518,7 +576,16 @@ impl Runtime {
         };
         // esbuild renders the file as a JS string literal with `\t`/`\n`.
         let text = out.replace("\\t", "\t").replace("\\n", "\n");
-        crate::seccomp::status_reports_filter(&text)
+        // Filters are inherited and stack: the sandbox must show exactly one
+        // more than this process (whose filters the launcher inherits), so an
+        // inherited host filter cannot stand in for the Blitz filter.
+        let own = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| crate::seccomp::filter_count(&s));
+        match (own, crate::seccomp::filter_count(&text)) {
+            (Some(own), Some(inside)) => inside == own + 1,
+            _ => false,
+        }
     }
 
     /// Denied only if a listener on the host's non-loopback address is
@@ -530,6 +597,15 @@ impl Runtime {
     fn egress_probe(&mut self) -> Egress {
         struct Nothing;
         impl Handler for Nothing {
+            // The probe grants nothing: every call is refused at admission.
+            fn authorize(
+                &self,
+                _: &str,
+                _: &blitz_core::ingress::Canon,
+            ) -> Result<crate::broker::Scope, crate::broker::Refusal> {
+                Err(crate::broker::Refusal::PermissionDenied)
+            }
+
             fn call(
                 &self,
                 _: &str,
@@ -538,12 +614,14 @@ impl Runtime {
             ) -> Result<Output, HandlerError> {
                 Err(HandlerError {
                     code: "not_found".into(),
-                    settlement: Settlement::Done { rows: 0 },
+                    settlement: Settlement::Done { rows: 0, bytes: 0 },
                 })
             }
         }
-        let Some(ip) = host_address() else {
-            return Egress::Inconclusive;
+        let ip = match host_address() {
+            Ok(Some(ip)) => ip,
+            Ok(None) => return Egress::Inconclusive,
+            Err(()) => return Egress::Failed,
         };
         let (Ok(public), Ok(local)) =
             (TcpListener::bind((ip, 0)), TcpListener::bind("127.0.0.1:0"))
@@ -651,6 +729,10 @@ impl Runtime {
     fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Vec<String> {
         let mut a: Vec<String> = [
             "--unshare-all",
+            // --unshare-all only tries the user and cgroup namespaces; both
+            // are mandatory here, so bubblewrap fails instead of skipping.
+            "--unshare-user",
+            "--unshare-cgroup",
             "--die-with-parent",
             "--new-session",
             "--clearenv",
@@ -796,7 +878,15 @@ impl Runtime {
                 json!({"name": o.name, "numeric": numeric})
             })
             .collect();
-        let envelope_cap = limits.max_output + 4096;
+        // Validated before any stage starts; the capture limit must fit the
+        // supervisor's bound (16 MiB).
+        let Some(envelope_cap) = limits
+            .max_output
+            .checked_add(4096)
+            .filter(|c| c.checked_add(64 * 1024).is_some_and(|t| t <= 16 << 20))
+        else {
+            return err("invalid_argument", None);
+        };
         let files = [
             ("program_shim.js", PROGRAM_SHIM.to_owned()),
             ("gateway.js", GATEWAY.to_owned()),

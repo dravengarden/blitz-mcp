@@ -58,14 +58,22 @@ Program sandbox for the lean read profile (P1, development mode only).
   per-connection deadline, bounded headers and body, constant-time HMAC over
   `call \n body` (unauthenticated framing gets no signed reply), call ids
   retired on first authenticated use, one strict parse of the original bytes,
-  read operations only, input schema and grammar, exact per-call row/byte
+  read operations only, input grammar validated over a borrowed tree with a
+  typed segment stack under a work budget (`*` matches array items only;
+  deadline checked during traversal), input schema, a fresh
+  `Handler::authorize` grant decision per call before any reservation
+  (fail-closed; its scope reaches the handler), at most one call in flight
+  per run (so aggregate backend time stays within the run horizon), exact
+  per-call row/byte
   reservations (refused when unusable), deadlines from ingress, late results
   suppressed, output depth/size/grammar/schema checks (late or row-exceeding
   results are refused before any traversal; size is counted against the
   reservation without buffering; grammar patterns use typed segments, so `*`
   matches array items only), usage settled once (overruns debited
   conservatively; a value is withheld if settlement fails or accounting is
-  poisoned), `Done`/`PendingUntil`/`Unknown` failure settlement, admission
+  poisoned; an oversized result charges the whole reservation and closes
+  byte spending for the run), `Done { rows, bytes }`/`PendingUntil`/`Unknown`
+  failure settlement (failed reads are charged the bytes they read), admission
   closed before final accounting. Value replies carry their absolute
   wall-clock expiry (`expires_at_ms`) inside the signed body; the gateway
   refuses an expired value after verifying the complete body, and a signed
@@ -95,20 +103,51 @@ needs: a foreign syscall ABI (other `AUDIT_ARCH`, x32) kills the process;
 namespace, mount, module, keyring, `bpf`, `perf_event_open`, `io_uring`,
 `ptrace`, `process_vm_*`, `userfaultfd`, clock-setting and similar calls fail
 with `EPERM`; `clone` with any namespace flag fails with `EPERM` and `clone3`
-with `ENOSYS`; `socket` outside `AF_UNIX`/`AF_INET`/`AF_INET6`/`AF_NETLINK`
-fails with `EAFNOSUPPORT`; `ioctl` `TIOCSTI`/`TIOCLINUX` and non-query
-`personality` fail with `EPERM`. At start-up the runtime requires positive
-evidence that the filter is in force inside the sandbox (the sandboxed
-compiler embeds its own `/proc/self/status`, which must report filter mode
-with at least one filter); without it the runtime refuses to start in every
-mode. Only x86-64 and aarch64 have a filter; elsewhere `Mode::Production`
-refuses to start and only the explicitly unsafe `Mode::Dev` runs.
+with `ENOSYS`; `socket` and `socketpair` outside `AF_UNIX` fail with
+`EAFNOSUPPORT` (so native code has no inet or netlink sockets at all); native
+AIO (`io_setup`) fails with `ENOSYS`; `ioctl` `TIOCSTI`/`TIOCLINUX` and any
+non-query `personality` fail with `EPERM`. Filters exist only for audited
+ABIs (little-endian LP64 Linux on x86-64 and aarch64); elsewhere the runtime
+refuses to start.
+
+The filter is required at every layer: the runtime adds it to every
+bubblewrap invocation, the supervisor refuses a command without the
+`--seccomp` placeholder, and the launcher refuses to `exec` without building
+it. At start-up the runtime requires positive evidence that *this* filter is
+in force: the sandboxed compiler embeds its own `/proc/self/status`, which
+must report filter mode with exactly one more filter than the runtime itself
+has (filters are inherited and stack, so an inherited host or container
+filter cannot satisfy the check). Without it the runtime refuses to start in
+every mode.
+
+The launcher also marks every descriptor except stdio and the filter memfd
+close-on-exec, sets `RLIMIT_CPU` to the run deadline (SIGXCPU at the
+deadline, SIGKILL one second later) so a stalled supervisor cannot leave a
+busy payload running, and is itself executed through a descriptor opened at
+supervisor start-up rather than a re-resolved path. Bubblewrap is asked for
+mandatory user and cgroup namespaces (`--unshare-all` alone only tries them).
+Run directories left by a crashed process are removed at the next start-up
+once they are older than the maximum run horizon.
 
 `Mode::Production` requires a delegated cgroup, denied egress (a positive
 control) and the observed filter.
 
 ## Not yet guaranteed (provisional)
 
+- A stalled (alive but unresponsive) supervisor no longer leaves a busy
+  payload running indefinitely: `RLIMIT_CPU` bounds each process's CPU time
+  to the deadline. The limit is per process, so up to the run's `pids.max`
+  processes can each use that much; idle processes linger until the
+  supervisor recovers or dies.
+- Compilation and execution are two supervisor requests with separate
+  verdicts under one shared absolute deadline; there is no single
+  supervisor-owned terminal verdict for the logical run.
+- The per-run broker keys and terminal nonce are in `config.capnp`, which
+  the native workerd process reads. A native compromise of workerd (a V8
+  sandbox escape) inside otherwise intact outer containment can therefore
+  authenticate same-run broker requests and forge the terminal envelope; the
+  gateway and runner are isolates, not separate processes. Broker-side
+  checks (grammar, schema, budgets, grants) still apply to every request.
 - The seccomp policy is a denylist, not an allowlist derived from workerd's
   actual syscall profile; it narrows kernel attack surface but does not
   prove the remaining allowed set minimal.
@@ -121,6 +160,11 @@ control) and the observed filter.
   bubblewrap's parent-death signal and the launcher's barrier EOF; there is no
   independent owner that records the verdict or cleans up afterwards. (A
   supervisor that merely stops answering is not killed; it keeps ownership.)
+- Authorization is decided at admission; a revocation between `authorize`
+  and the handler's backend access is not re-checked by the broker (the
+  handler sees the scope and may re-check).
+- The core digest path (`blitz-core` ingest) still matches a `*` pattern
+  segment against object keys; the broker's own input validation does not.
 - Handlers materialize a result before the broker checks its size; adapters
   must honor `CallContext` limits. The broker itself never allocates a second
   copy to size it.

@@ -197,6 +197,9 @@ pub struct Delegated {
     launcher: PathBuf,
     /// (dev, inode) of the launcher executable recorded at start-up.
     launcher_id: (u64, u64),
+    /// The launcher opened at start-up; every launch executes this inode
+    /// through `/proc/self/fd`, never a re-resolved path.
+    launcher_file: std::fs::File,
     instance: String,
     next: u64,
     healthy: bool,
@@ -265,7 +268,8 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// `--launch` mode: move into the run group, prepare the command, wait for
 /// the barrier token on stdin (read byte by byte so the payload that follows
 /// stays unread), re-check the absolute deadline, then exec the command.
-/// Exit 95: deadline passed; 96: usage; 97: placement; 98: barrier; 99: exec.
+/// Exit 94: seccomp filter or descriptor/rlimit preparation; 95: deadline
+/// passed; 96: usage; 97: placement; 98: barrier; 99: exec.
 pub fn launch_main(args: &[String]) -> ! {
     let (Some(procs), Some(deadline), Some(sep)) = (
         args.first(),
@@ -284,20 +288,37 @@ pub fn launch_main(args: &[String]) -> ! {
     // Everything but the final check and `exec` happens before the barrier.
     // A seccomp placeholder becomes an inheritable memfd holding the filter;
     // the descriptor must stay open until `exec`.
-    let mut filter_fd = None;
+    // Every launch is filtered: a command without the placeholder is refused.
     let mut argv: Vec<String> = args[3..].to_vec();
-    if argv.iter().any(|a| a == crate::seccomp::FD_PLACEHOLDER) {
-        let Some(fd) = filter_memfd() else {
-            std::process::exit(LAUNCH_SECCOMP)
-        };
-        let n = std::os::fd::AsRawFd::as_raw_fd(&fd).to_string();
-        for a in argv
-            .iter_mut()
-            .filter(|a| *a == crate::seccomp::FD_PLACEHOLDER)
-        {
-            *a = n.clone();
-        }
-        filter_fd = Some(fd);
+    if !argv.iter().any(|a| a == crate::seccomp::FD_PLACEHOLDER) {
+        std::process::exit(LAUNCH_SECCOMP)
+    }
+    let Some(filter_fd) = filter_memfd() else {
+        std::process::exit(LAUNCH_SECCOMP)
+    };
+    let raw = std::os::fd::AsRawFd::as_raw_fd(&filter_fd);
+    for a in argv
+        .iter_mut()
+        .filter(|a| *a == crate::seccomp::FD_PLACEHOLDER)
+    {
+        *a = raw.to_string();
+    }
+    // Nothing but stdio and the filter crosses `exec`.
+    if !cloexec_except(raw) {
+        std::process::exit(LAUNCH_SECCOMP)
+    }
+    // A CPU-time ceiling that holds even if the supervisor stalls and never
+    // kills the group: SIGXCPU at the deadline, SIGKILL one second later.
+    let secs = deadline
+        .saturating_sub(monotonic_ns())
+        .div_ceil(1_000_000_000)
+        + 1;
+    let limit = rustix::process::Rlimit {
+        current: Some(secs),
+        maximum: Some(secs + 1),
+    };
+    if rustix::process::setrlimit(rustix::process::Resource::Cpu, limit).is_err() {
+        std::process::exit(LAUNCH_SECCOMP)
     }
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
@@ -321,7 +342,39 @@ pub fn launch_main(args: &[String]) -> ! {
     std::process::exit(99)
 }
 
+/// Mark every descriptor above stdio except `keep` close-on-exec.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn cloexec_except(keep: i32) -> bool {
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    let range = |first: u32, last: u32| {
+        // SAFETY: close_range with CLOSE_RANGE_CLOEXEC closes nothing; it only
+        // sets FD_CLOEXEC, so no descriptor owned by Rust code is invalidated.
+        first > last
+            || unsafe {
+                libc::syscall(
+                    libc::SYS_close_range,
+                    first as libc::c_uint,
+                    last as libc::c_uint,
+                    CLOSE_RANGE_CLOEXEC,
+                )
+            } == 0
+    };
+    keep >= 3 && range(3, keep as u32 - 1) && range(keep as u32 + 1, u32::MAX)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cloexec_except(_: i32) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn filter_memfd() -> Option<std::os::fd::OwnedFd> {
+    None
+}
+
 /// A memfd without `CLOEXEC`, positioned at 0, holding the seccomp program.
+#[cfg(target_os = "linux")]
 fn filter_memfd() -> Option<std::os::fd::OwnedFd> {
     use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
     let bytes = crate::seccomp::program()?;
@@ -346,6 +399,14 @@ impl Delegated {
     pub fn init(launcher: &Path) -> Result<Self, &'static str> {
         let launcher = std::fs::canonicalize(launcher).map_err(|_| "launcher_unavailable")?;
         let launcher_id = file_id(&launcher).ok_or("launcher_unavailable")?;
+        let launcher_file = std::fs::File::open(&launcher).map_err(|_| "launcher_unavailable")?;
+        let held = launcher_file
+            .metadata()
+            .map(|m| (m.dev(), m.ino()))
+            .map_err(|_| "launcher_unavailable")?;
+        if held != launcher_id {
+            return Err("launcher_changed");
+        }
         let own = std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "no_proc_cgroup")?;
         let rel = own
             .lines()
@@ -366,6 +427,7 @@ impl Delegated {
             root,
             launcher,
             launcher_id,
+            launcher_file,
             instance: random_hex(8)?,
             next: 0,
             healthy: true,
@@ -461,6 +523,14 @@ impl Delegated {
         if Instant::now() >= deadline {
             return Verdict::Deadline;
         }
+        // Containment is required at this boundary, not only by the client:
+        // the command must carry the seccomp filter option.
+        if !argv
+            .windows(2)
+            .any(|w| w[0] == "--seccomp" && w[1] == crate::seccomp::FD_PLACEHOLDER)
+        {
+            return Verdict::Invalid("seccomp_required");
+        }
         if file_id(&self.launcher) != Some(self.launcher_id) {
             self.healthy = false;
             return Verdict::ContainmentFailure("launcher_changed");
@@ -490,8 +560,12 @@ impl Delegated {
                 return Verdict::ContainmentFailure("cgroup_limits");
             }
         }
+        let held = PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            std::os::fd::AsRawFd::as_raw_fd(&self.launcher_file)
+        ));
         let candidate = launch_and_wait(
-            &self.launcher,
+            &held,
             &group,
             argv,
             stdin,

@@ -91,7 +91,7 @@ export default {
       eq(expiresTag, await hmac(env.HOST_SECRET, `${call}\n`, enc.encode(`expires ${expiresText}`)))
         ? Number(expiresText)
         : null;
-    const lost = () => refuse(expires !== null && Date.now() > expires ? "deadline_exceeded" : "runtime_unavailable");
+    const lost = () => refuse(expires !== null && Date.now() >= expires ? "deadline_exceeded" : "runtime_unavailable");
     // Replies carry at most `limit` payload bytes plus a small envelope.
     let reply;
     try {
@@ -109,9 +109,10 @@ export default {
     }
     if (parsed === null || typeof parsed !== "object") return refuse("runtime_unavailable");
     if (Object.hasOwn(parsed, "value")) {
-      // Checked after the complete body is received and verified.
+      // Checked after the complete body is received and verified. The
+      // expiry instant itself is already expired (millisecond resolution).
       const at = parsed.expires_at_ms;
-      if (typeof at !== "number" || !Number.isSafeInteger(at) || Date.now() > at) return refuse("deadline_exceeded");
+      if (typeof at !== "number" || !Number.isSafeInteger(at) || Date.now() >= at) return refuse("deadline_exceeded");
     } else if (typeof parsed.error === "string" && parsed.error.length <= 64) {
       issued.add(parsed.error);
     }

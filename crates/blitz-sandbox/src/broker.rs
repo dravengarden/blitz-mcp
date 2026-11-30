@@ -5,19 +5,22 @@
 //! authenticated with the run's sandbox-direction HMAC over `call \n body`,
 //! where the call id comes from the gateway and is retired on first
 //! authenticated use. The body is decoded once by the core's strict parser,
-//! restricted to read operations, checked against the input schema and
-//! grammar, admitted against the run budget with exact per-call reservations,
-//! and handed to the integrator's [`Handler`] with its deadline and
-//! allowances. Releasable results are depth-, size-, grammar- and
-//! schema-checked outside the lock (sized by a counting encoder that stops
-//! at the reservation, after cheaper refusals such as lateness or excess
-//! rows); usage is settled once, and a value is withheld unless settlement
-//! succeeded. Every reply is signed with the host-direction secret over
-//! `call \n reply`; value replies carry their absolute wall-clock expiry
-//! (`expires_at_ms`), which the gateway enforces after verifying the
-//! complete body, and are never written after their deadline. A signed
-//! `x-blitz-expires` header lets the gateway classify a transfer cut off at
-//! the deadline.
+//! restricted to read operations, and its arguments are checked against the
+//! numeric grammar (typed segments, bounded work, deadline-checked) and the
+//! input schema. Every call then needs a fresh grant decision from the
+//! integrator ([`Handler::authorize`], fail-closed) before it is admitted
+//! against the run budget with exact per-call reservations, one call of the
+//! run at a time, and handed to the integrator's [`Handler`] with its
+//! deadline, allowances and effective scope. Releasable results are depth-,
+//! size-, grammar- and schema-checked outside the lock (sized by a counting
+//! encoder that stops at the reservation, after cheaper refusals such as
+//! lateness or excess rows); usage is settled once, and a value is withheld
+//! unless settlement succeeded. Every reply is signed with the
+//! host-direction secret over `call \n reply`; value replies carry their
+//! absolute wall-clock expiry (`expires_at_ms`), which the gateway enforces
+//! after verifying the complete body, and are never written after their
+//! deadline. A signed `x-blitz-expires` header lets the gateway classify a
+//! transfer cut off at the deadline.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
@@ -26,12 +29,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blitz_core::budget::RunBudget;
 use blitz_core::frame::{Secrets, constant_time_eq, mac};
-use blitz_core::ingress::{Canon, Grammar, Raw, apply_grammar, parse, to_json};
+use blitz_core::ingress::{Canon, Grammar, Raw, parse, to_json};
 use blitz_manifest::{Kind, Manifest, instance};
 use serde_json::{Value, json};
 
@@ -46,6 +49,23 @@ const ERROR_GRACE: Duration = Duration::from_millis(250);
 pub const MAX_CONNECTIONS: usize = 8;
 const MAX_CALL_IDS: usize = 4096;
 const MAX_RESULT_DEPTH: usize = 64;
+/// Work allowance for validating one request's arguments: nodes visited plus
+/// pattern segments compared (a request within [`MAX_REQUEST`] has at most
+/// ~2^19 nodes). A request needing more is refused with `invalid_argument`
+/// before any budget is charged.
+const MAX_INPUT_WORK: u64 = 1 << 24;
+/// Nodes visited between deadline checks during input validation.
+const DEADLINE_STRIDE: u64 = 1024;
+/// Calls of one run that may hold backend work at once (in the handler, or
+/// failed without completion evidence). The run budget has no time
+/// dimension, so instead of reserving backend time each call waits (within
+/// its own deadline, which covers queueing) until the previous one has
+/// settled. Since every call's deadline falls within the run deadline, the
+/// aggregate backend time of a run's calls cannot exceed the run horizon,
+/// whereas concurrent calls could each use the entire remaining duration.
+const MAX_RUN_INFLIGHT: usize = 1;
+/// Longest single wait for an in-flight call, so pending expiries are swept.
+const INFLIGHT_POLL: Duration = Duration::from_millis(20);
 /// Largest result payload; leaves room for the reply envelope within the
 /// gateway's reply limit.
 const MAX_PAYLOAD: u64 = (MAX_REQUEST - 1024) as u64;
@@ -114,12 +134,44 @@ impl Capacity {
     }
 }
 
-/// Per-call limits handed to the integrator: exactly what was reserved.
+/// Effective scope of one fresh grant decision, handed to the handler with
+/// the call (for example `tenant:A`). The handler must bind its backend work
+/// to this scope, not to state captured at discovery time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub scopes: Vec<String>,
+}
+
+/// Why the current grant does not admit a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The grant does not cover this operation or resource.
+    PermissionDenied,
+    /// The grant changed (for example was revoked) since discovery.
+    GrantStale,
+    /// The requested entity does not exist in the caller's scope.
+    NotFound,
+}
+
+impl Refusal {
+    /// The spec error code (`spec/errors.json`) surfaced to the program.
+    pub fn code(self) -> &'static str {
+        match self {
+            Refusal::PermissionDenied => "permission_denied",
+            Refusal::GrantStale => "grant_stale",
+            Refusal::NotFound => "not_found",
+        }
+    }
+}
+
+/// Per-call limits handed to the integrator: exactly what was reserved, and
+/// the scope the grant decision for this call admitted.
 pub struct CallContext {
     /// Covers queueing and all backend work for this call.
     pub deadline: Instant,
     pub max_rows: u64,
     pub max_bytes: u64,
+    pub scope: Scope,
 }
 
 pub struct Output {
@@ -130,8 +182,10 @@ pub struct Output {
 
 /// What is known about backend work after a failure.
 pub enum Settlement {
-    /// The work has completed or never started; `rows` were read.
-    Done { rows: u64 },
+    /// The work has completed or never started; `rows` were read and
+    /// `bytes` of backend data were consumed (usage beyond the reservation
+    /// is charged as overrun).
+    Done { rows: u64, bytes: u64 },
     /// Work may still run but is guaranteed to have stopped by `until`; its
     /// usage is unknown, so the whole reservation is charged and the work
     /// stays outstanding until then.
@@ -148,6 +202,12 @@ pub struct HandlerError {
 
 /// Integrator-provided read handler.
 pub trait Handler: Send + Sync {
+    /// Fresh grant decision for one call, made at admission after input
+    /// validation and before any budget is reserved. Must reflect the
+    /// session's current grant (revocations included), not the grant at
+    /// discovery. A panic is treated as `PermissionDenied` (fail-closed).
+    fn authorize(&self, operation: &str, arguments: &Canon) -> Result<Scope, Refusal>;
+
     fn call(
         &self,
         operation: &str,
@@ -192,7 +252,8 @@ impl Pat {
 }
 
 struct Op {
-    input_numeric: BTreeMap<String, Grammar>,
+    /// Grammar patterns relative to `arguments`.
+    input_numeric: Vec<(Vec<Pat>, Grammar)>,
     output_numeric: Vec<(Vec<Pat>, Grammar)>,
     input: Value,
     output: Value,
@@ -211,6 +272,11 @@ struct State {
     pending: Vec<Instant>,
     /// Settlements the budget refused: accounting is no longer usable.
     unsettled: usize,
+    /// Calls without completion evidence and without a guaranteed stop.
+    forever: usize,
+    /// A result overran its byte reservation by an unknown amount: no
+    /// further byte spending is admitted for this run.
+    bytes_closed: bool,
     stats: Stats,
 }
 
@@ -220,6 +286,8 @@ struct Shared {
     ops: BTreeMap<String, Op>,
     run_deadline: Instant,
     state: Mutex<State>,
+    /// Signalled whenever a call of this run settles.
+    idle: Condvar,
     handler: Arc<dyn Handler>,
     /// Runtime-wide permits and pending expiries.
     capacity: Arc<Capacity>,
@@ -264,6 +332,32 @@ fn unescape(seg: &str) -> String {
     seg.replace("~1", "/").replace("~0", "~")
 }
 
+/// Compile the manifest's numeric pointers under `prefix` into typed
+/// patterns relative to it: `*` matches array items only.
+fn patterns(
+    numeric: &BTreeMap<String, blitz_manifest::Grammar>,
+    prefix: &str,
+) -> Vec<(Vec<Pat>, Grammar)> {
+    numeric
+        .iter()
+        .filter_map(|(k, g)| {
+            let rest = k.strip_prefix(prefix)?;
+            if !(rest.is_empty() || rest.starts_with('/')) {
+                return None;
+            }
+            let pattern = rest
+                .split('/')
+                .skip(1)
+                .map(|seg| match seg {
+                    "*" => Pat::Item,
+                    key => Pat::Key(unescape(key)),
+                })
+                .collect();
+            Some((pattern, grammar(g)))
+        })
+        .collect()
+}
+
 /// Releases a connection permit (local and runtime-wide) even on panic.
 struct Permit(Arc<AtomicUsize>, Arc<Capacity>);
 
@@ -303,35 +397,9 @@ impl Broker {
         let ops = read_ops(manifest)
             .into_iter()
             .map(|o| {
-                let input_numeric = o
-                    .numeric
-                    .iter()
-                    .filter_map(|(k, g)| {
-                        Some((
-                            format!("/input/arguments{}", k.strip_prefix("/input")?),
-                            grammar(g),
-                        ))
-                    })
-                    .collect();
-                let output_numeric = o
-                    .numeric
-                    .iter()
-                    .filter_map(|(k, g)| {
-                        let rest = k.strip_prefix("/output")?;
-                        let pattern = rest
-                            .split('/')
-                            .skip(1)
-                            .map(|seg| match seg {
-                                "*" => Pat::Item,
-                                key => Pat::Key(unescape(key)),
-                            })
-                            .collect();
-                        Some((pattern, grammar(g)))
-                    })
-                    .collect();
                 let op = Op {
-                    input_numeric,
-                    output_numeric,
+                    input_numeric: patterns(&o.numeric, "/input"),
+                    output_numeric: patterns(&o.numeric, "/output"),
                     input: o.input.clone(),
                     output: o.output.clone(),
                     max_rows: o.budgets.max_rows,
@@ -353,8 +421,11 @@ impl Broker {
                 outstanding: 0,
                 pending: Vec::new(),
                 unsettled: 0,
+                forever: 0,
+                bytes_closed: false,
                 stats: Stats::default(),
             }),
+            idle: Condvar::new(),
             handler,
             capacity: capacity.clone(),
         });
@@ -525,13 +596,15 @@ fn write_by(stream: &mut UnixStream, bytes: &[u8], deadline: Instant) -> bool {
 
 /// Wall-clock milliseconds since the Unix epoch at which `deadline` falls
 /// (rounded down, so never later than the monotonic deadline).
+///
+/// The wall clock is sampled before the monotonic clock: a pause between the
+/// two samples then makes `wall` earlier relative to `now`, which can only
+/// move the expiry earlier, never later.
 fn wall_ms(deadline: Instant) -> u64 {
-    let (now, wall) = (
-        Instant::now(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default(),
-    );
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = Instant::now();
     let at = if deadline >= now {
         wall + (deadline - now)
     } else {
@@ -619,19 +692,22 @@ fn depth_within(v: &Value, max: usize) -> bool {
     true
 }
 
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?`
+fn is_decimal(s: &str) -> bool {
+    let u = s.strip_prefix('-').unwrap_or(s);
+    let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
+    !i.is_empty()
+        && i.bytes().all(|b| b.is_ascii_digit())
+        && (i == "0" || !i.starts_with('0'))
+        && f.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn grammar_ok(g: &Grammar, x: &Value) -> bool {
     match g {
         Grammar::Int53 => x.is_null() || x.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53)),
         Grammar::DecimalString => match x {
             Value::Null => true,
-            Value::String(s) => {
-                let u = s.strip_prefix('-').unwrap_or(s);
-                let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
-                !i.is_empty()
-                    && i.bytes().all(|b| b.is_ascii_digit())
-                    && (i == "0" || !i.starts_with('0'))
-                    && f.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
-            }
+            Value::String(s) => is_decimal(s),
             _ => false,
         },
         Grammar::IdString => x.is_null() || x.as_str().is_some_and(|s| s.len() <= 128),
@@ -672,6 +748,130 @@ fn output_grammar_ok(v: &Value, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
     }
     let mut path = Vec::with_capacity(MAX_RESULT_DEPTH);
     walk(v, &mut path, numeric)
+}
+
+/// Trusted input grammar check: converts parsed `arguments` to canonical
+/// form. Segments are typed (a manifest `*` matches array items only, never
+/// an object key), the path is one shared segment stack (no per-child path
+/// strings), every node and pattern comparison is charged against
+/// [`MAX_INPUT_WORK`], and the operation deadline is checked during the
+/// traversal. Recursion is bounded by the parser's depth limit. Rejection
+/// codes match the core's ingress grammar.
+struct InputCheck<'n> {
+    numeric: &'n [(Vec<Pat>, Grammar)],
+    deadline: Instant,
+    limit: u64,
+    work: u64,
+    nodes: u64,
+}
+
+impl InputCheck<'_> {
+    fn charge(&mut self, n: u64) -> Result<(), &'static str> {
+        self.work = self.work.saturating_add(n);
+        if self.work > self.limit {
+            return Err("invalid_argument");
+        }
+        Ok(())
+    }
+
+    fn declared(&mut self, path: &[Seg<'_>]) -> Result<Option<Grammar>, &'static str> {
+        let numeric = self.numeric;
+        for (p, g) in numeric {
+            if p.len() != path.len() {
+                self.charge(1)?;
+                continue;
+            }
+            self.charge(p.len() as u64 + 1)?;
+            if p.iter().zip(path).all(|(w, h)| w.matches(h)) {
+                return Ok(Some(*g));
+            }
+        }
+        Ok(None)
+    }
+
+    fn walk<'a>(&mut self, v: &'a Raw, path: &mut Vec<Seg<'a>>) -> Result<Canon, &'static str> {
+        self.nodes += 1;
+        self.charge(1)?;
+        if self.nodes.is_multiple_of(DEADLINE_STRIDE) && Instant::now() >= self.deadline {
+            return Err("deadline_exceeded");
+        }
+        Ok(match v {
+            Raw::Null => Canon::Null,
+            Raw::Bool(b) => Canon::Bool(*b),
+            Raw::Num(token) => match self.declared(path)? {
+                None => return Err("undeclared_number"),
+                Some(Grammar::DecimalString | Grammar::IdString) => {
+                    return Err("number_for_string_field");
+                }
+                Some(Grammar::ProtocolNumber) => return Err("protocol_number_not_digestible"),
+                Some(Grammar::Int53) => {
+                    let u = token.strip_prefix('-').unwrap_or(token);
+                    if u.is_empty()
+                        || !u.bytes().all(|b| b.is_ascii_digit())
+                        || (u != "0" && u.starts_with('0'))
+                    {
+                        return Err("not_int53");
+                    }
+                    if token == "-0" {
+                        return Err("negative_zero");
+                    }
+                    let magnitude: u64 = u.parse().unwrap_or(u64::MAX);
+                    if magnitude >= 1 << 53 {
+                        return Err("int53_out_of_range");
+                    }
+                    Canon::Int(token.parse().unwrap_or_default())
+                }
+            },
+            Raw::Str(text) => {
+                match self.declared(path)? {
+                    Some(Grammar::DecimalString) if !is_decimal(text) => {
+                        return Err("not_decimal_string");
+                    }
+                    Some(Grammar::IdString) if text.len() > 128 => return Err("id_too_long"),
+                    Some(Grammar::Int53) => return Err("string_for_number_field"),
+                    _ => {}
+                }
+                Canon::Str(text.clone())
+            }
+            Raw::Arr(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for x in items {
+                    path.push(Seg::Item);
+                    let c = self.walk(x, path);
+                    path.pop();
+                    out.push(c?);
+                }
+                Canon::Arr(out)
+            }
+            Raw::Obj(map) => {
+                let mut out = BTreeMap::new();
+                for (k, x) in map {
+                    path.push(Seg::Key(k));
+                    let c = self.walk(x, path);
+                    path.pop();
+                    out.insert(k.clone(), c?);
+                }
+                Canon::Obj(out)
+            }
+        })
+    }
+}
+
+fn check_input(
+    v: &Raw,
+    numeric: &[(Vec<Pat>, Grammar)],
+    deadline: Instant,
+    limit: u64,
+) -> Result<Canon, &'static str> {
+    let mut check = InputCheck {
+        numeric,
+        deadline,
+        limit,
+        work: 0,
+        nodes: 0,
+    };
+    let mut path = Vec::with_capacity(blitz_core::ingress::MAX_DEPTH);
+    check.walk(v, &mut path)
 }
 
 /// Serialized size of `v`, counted without storing it; stops with `Err` as
@@ -745,30 +945,87 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         return refuse("unknown_operation", early);
     };
     let op_deadline = (accepted + op.timeout).min(shared.run_deadline);
-    let canon = match apply_grammar(&Raw::Obj(raw.clone()), "/input", &op.input_numeric) {
-        Ok(Canon::Obj(o)) => o,
-        Ok(_) => return refuse("malformed_request", op_deadline),
-        Err(e) => return refuse(e.code, op_deadline),
-    };
-    let arguments = canon.get("arguments").cloned().unwrap_or(Canon::Null);
     if Instant::now() >= op_deadline {
         return refuse("deadline_exceeded", op_deadline);
     }
-    if instance::validate(&op.input, &to_json(&arguments)).is_err() {
+    // Grammar applies to `arguments` only, borrowed from the parsed tree.
+    let arguments = match raw.get("arguments") {
+        None => Canon::Null,
+        Some(a) => match check_input(a, &op.input_numeric, op_deadline, MAX_INPUT_WORK) {
+            Ok(c) => c,
+            Err(code) => return refuse(code, op_deadline),
+        },
+    };
+    if Instant::now() >= op_deadline {
+        return refuse("deadline_exceeded", op_deadline);
+    }
+    let as_json = to_json(&arguments);
+    let schema_ok = instance::validate(&op.input, &as_json).is_ok();
+    drop_iteratively(as_json);
+    if !schema_ok {
         return refuse("invalid_argument", op_deadline);
     }
+    if Instant::now() >= op_deadline {
+        return refuse("deadline_exceeded", op_deadline);
+    }
+    // A fresh grant decision for this call, before any reservation. A
+    // panicking authorizer denies (fail-closed).
+    let scope = match catch_unwind(AssertUnwindSafe(|| {
+        shared.handler.authorize(operation, &arguments)
+    })) {
+        Ok(Ok(scope)) => scope,
+        Ok(Err(r)) => return refuse(r.code(), op_deadline),
+        Err(_) => return refuse(Refusal::PermissionDenied.code(), op_deadline),
+    };
     let (reservation, rows, bytes) = {
         let Ok(mut st) = shared.state.lock() else {
             return (json!({"error": "runtime_unavailable"}), op_deadline);
         };
-        sweep_run(&mut st);
-        if st.closed || Instant::now() >= op_deadline {
+        // Cheap refusal before waiting for capacity.
+        if st.budget.remaining().0 == 0 {
             st.stats.refused += 1;
-            return (json!({"error": "deadline_exceeded"}), op_deadline);
+            return (json!({"error": "budget_exhausted"}), op_deadline);
+        }
+        // One call of the run at a time (see `MAX_RUN_INFLIGHT`): wait for
+        // the previous one to settle, within this call's own deadline.
+        loop {
+            sweep_run(&mut st);
+            if st.closed || Instant::now() >= op_deadline {
+                st.stats.refused += 1;
+                return (json!({"error": "deadline_exceeded"}), op_deadline);
+            }
+            if st.outstanding < MAX_RUN_INFLIGHT {
+                break;
+            }
+            // Refuse at once when waiting cannot help: work without a
+            // guaranteed stop never settles, and pending work alone that
+            // stops only after this call's deadline outlasts the wait.
+            let in_handler = st.outstanding.saturating_sub(st.pending.len() + st.forever);
+            let pending_outlasts = in_handler == 0
+                && st
+                    .pending
+                    .iter()
+                    .min()
+                    .is_some_and(|until| *until >= op_deadline);
+            if st.forever > 0 || pending_outlasts {
+                st.stats.refused += 1;
+                return (json!({"error": "capacity"}), op_deadline);
+            }
+            let wait = op_deadline
+                .saturating_duration_since(Instant::now())
+                .min(INFLIGHT_POLL);
+            st = match shared.idle.wait_timeout(st, wait) {
+                Ok((g, _)) => g,
+                Err(_) => return (json!({"error": "runtime_unavailable"}), op_deadline),
+            };
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
         let rows = op.max_rows.min(rows_left);
-        let bytes = op.max_bytes.min(bytes_left).min(MAX_PAYLOAD);
+        let bytes = if st.bytes_closed {
+            0
+        } else {
+            op.max_bytes.min(bytes_left).min(MAX_PAYLOAD)
+        };
         if calls_left == 0 || rows == 0 || bytes == 0 {
             st.stats.refused += 1;
             return (json!({"error": "budget_exhausted"}), op_deadline);
@@ -789,6 +1046,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         deadline: op_deadline,
         max_rows: rows,
         max_bytes: bytes,
+        scope,
     };
     // A panicking handler gives no evidence about its backend work.
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -814,6 +1072,9 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             } else {
                 None
             };
+            // An overrun of unknown true size closes byte spending for the
+            // run once settled.
+            let mut overrun = refused == Some("result_too_large");
             let (used_bytes, checked) = match refused {
                 // Unknown size: the whole byte reservation stays charged.
                 Some(code) => {
@@ -821,7 +1082,14 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
                     (bytes, Checked::Refuse(code))
                 }
                 None => match encoded_size(&out.value, bytes) {
-                    Err(at_least) => (at_least, Checked::Refuse("result_too_large")),
+                    // Only a lower bound is known: charge the whole
+                    // reservation (the bound never exceeds it by more than
+                    // one encoder write) and close byte spending.
+                    Err(at_least) => {
+                        overrun = true;
+                        drop_iteratively(out.value);
+                        (bytes.max(at_least), Checked::Refuse("result_too_large"))
+                    }
                     Ok(size) => {
                         let checked = if !output_grammar_ok(&out.value, &op.output_numeric)
                             || instance::validate(&op.output, &out.value).is_err()
@@ -838,18 +1106,25 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             // poisoned lock or a refused settlement withholds it and leaves
             // the call unresolved, so the run is never published.
             let settled = match shared.state.lock() {
-                Ok(mut st) => match st.budget.settle(reservation, used_rows, used_bytes) {
-                    Ok((r, b)) => {
-                        st.stats.rows = st.stats.rows.saturating_add(r);
-                        st.stats.bytes = st.stats.bytes.saturating_add(b);
-                        st.outstanding -= 1;
-                        true
+                Ok(mut st) => {
+                    if overrun {
+                        st.bytes_closed = true;
                     }
-                    Err(_) => {
-                        st.unsettled += 1;
-                        false
+                    match st.budget.settle(reservation, used_rows, used_bytes) {
+                        Ok((r, b)) => {
+                            st.stats.rows = st.stats.rows.saturating_add(r);
+                            st.stats.bytes = st.stats.bytes.saturating_add(b);
+                            st.outstanding -= 1;
+                            shared.idle.notify_all();
+                            true
+                        }
+                        Err(_) => {
+                            st.unsettled += 1;
+                            st.forever += 1;
+                            false
+                        }
                     }
-                },
+                }
                 Err(_) => false,
             };
             match checked {
@@ -867,7 +1142,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             }
             if let Ok(mut st) = shared.state.lock() {
                 let charged = match e.settlement {
-                    Settlement::Done { rows: used } => st.budget.settle(reservation, used, 0),
+                    Settlement::Done { rows: r, bytes: b } => st.budget.settle(reservation, r, b),
                     Settlement::PendingUntil(_) | Settlement::Unknown => {
                         st.budget.forfeit(reservation)
                     }
@@ -881,11 +1156,14 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
                 }
                 match e.settlement {
                     // Completion evidence (only once actually settled).
-                    Settlement::Done { .. } if charged.is_ok() => st.outstanding -= 1,
+                    Settlement::Done { .. } if charged.is_ok() => {
+                        st.outstanding -= 1;
+                        shared.idle.notify_all();
+                    }
                     // Outstanding until the guaranteed stop.
                     Settlement::PendingUntil(until) => st.pending.push(until),
                     // Outstanding forever: this run is never published.
-                    _ => {}
+                    _ => st.forever += 1,
                 }
             }
             let code = if HANDLER_CODES.contains(&e.code.as_str()) {
@@ -922,6 +1200,141 @@ mod tests {
             &json!({"items": {"*": {"n": 1}}}),
             &keyed
         ));
+    }
+
+    fn input(v: Value) -> Raw {
+        parse(v.to_string().as_bytes()).unwrap()
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    #[test]
+    fn input_wildcard_matches_array_items_only() {
+        let numeric = patterns(
+            &BTreeMap::from([("/input/ids/*".into(), blitz_manifest::Grammar::Int53)]),
+            "/input",
+        );
+        let ok = check_input(
+            &input(json!({"ids": [1, 2]})),
+            &numeric,
+            far(),
+            MAX_INPUT_WORK,
+        );
+        assert_eq!(
+            ok,
+            Ok(Canon::Obj(BTreeMap::from([(
+                "ids".into(),
+                Canon::Arr(vec![Canon::Int(1), Canon::Int(2)])
+            )])))
+        );
+        // Numeric-looking or `*` object keys are not array items.
+        for v in [json!({"ids": {"0": 1}}), json!({"ids": {"*": 1}})] {
+            assert_eq!(
+                check_input(&input(v), &numeric, far(), MAX_INPUT_WORK),
+                Err("undeclared_number")
+            );
+        }
+        // Escaped key segments still match literally.
+        let keyed = patterns(
+            &BTreeMap::from([("/input/a~1b/*".into(), blitz_manifest::Grammar::Int53)]),
+            "/input",
+        );
+        assert!(check_input(&input(json!({"a/b": [3]})), &keyed, far(), MAX_INPUT_WORK).is_ok());
+        assert_eq!(
+            check_input(
+                &input(json!({"a/b": {"0": 3}})),
+                &keyed,
+                far(),
+                MAX_INPUT_WORK
+            ),
+            Err("undeclared_number")
+        );
+    }
+
+    #[test]
+    fn input_grammar_codes_match_core() {
+        let numeric = patterns(
+            &BTreeMap::from([
+                ("/input/n".into(), blitz_manifest::Grammar::Int53),
+                ("/input/d".into(), blitz_manifest::Grammar::DecimalString),
+                ("/input/i".into(), blitz_manifest::Grammar::IdString),
+            ]),
+            "/input",
+        );
+        let check = |body: &str| {
+            check_input(
+                &parse(body.as_bytes()).unwrap(),
+                &numeric,
+                far(),
+                MAX_INPUT_WORK,
+            )
+        };
+        assert_eq!(
+            check(r#"{"n": 9007199254740991}"#),
+            Ok(Canon::Obj(BTreeMap::from([(
+                "n".into(),
+                Canon::Int(9007199254740991)
+            )])))
+        );
+        assert_eq!(
+            check(r#"{"n": 9007199254740992}"#),
+            Err("int53_out_of_range")
+        );
+        assert_eq!(check(r#"{"n": -0}"#), Err("negative_zero"));
+        assert_eq!(check(r#"{"n": 1.5}"#), Err("not_int53"));
+        assert_eq!(check(r#"{"n": "1"}"#), Err("string_for_number_field"));
+        assert_eq!(check(r#"{"d": 1}"#), Err("number_for_string_field"));
+        assert_eq!(check(r#"{"d": "01"}"#), Err("not_decimal_string"));
+        assert!(check(r#"{"d": "-1.25"}"#).is_ok());
+        assert_eq!(
+            check(&format!(r#"{{"i": "{}"}}"#, "x".repeat(129))),
+            Err("id_too_long")
+        );
+        assert_eq!(check(r#"{"x": 1}"#), Err("undeclared_number"));
+    }
+
+    #[test]
+    fn input_validation_work_is_bounded() {
+        // Many children under a long key: the work is per node and per
+        // pattern segment, independent of the key's length.
+        let key = "k".repeat(100_000);
+        let v = json!({ key.clone(): vec![""; 10_000] });
+        let numeric = patterns(
+            &BTreeMap::from([("/input/x/*".into(), blitz_manifest::Grammar::Int53)]),
+            "/input",
+        );
+        let started = Instant::now();
+        assert!(check_input(&input(v.clone()), &numeric, far(), MAX_INPUT_WORK).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // Exceeding the work allowance refuses.
+        assert_eq!(
+            check_input(&input(v.clone()), &numeric, far(), 1000),
+            Err("invalid_argument")
+        );
+        // The deadline is checked during the traversal.
+        assert_eq!(
+            check_input(&input(v), &numeric, Instant::now(), MAX_INPUT_WORK),
+            Err("deadline_exceeded")
+        );
+    }
+
+    #[test]
+    fn wall_expiry_is_never_later_than_the_deadline() {
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let at = wall_ms(Instant::now() + Duration::from_millis(1000));
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(
+            at <= after + 1000 && at + 50 >= before + 1000,
+            "{before} {at} {after}"
+        );
     }
 
     #[test]
