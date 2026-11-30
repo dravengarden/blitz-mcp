@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/blitz-manifest"]
+members = ["crates/blitz-core", "crates/blitz-manifest"]
 
 [workspace.package]
 edition = "2024"

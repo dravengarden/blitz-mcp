@@ -55,6 +55,7 @@ flat tools and existing code-mode implementations.
 | [`docs/frontier-2026-11.md`](docs/frontier-2026-11.md) | Landscape snapshot behind the design |
 | [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
 | [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
+| [`crates/blitz-core/`](crates/blitz-core/) | Trusted core building blocks (P1, in progress): strict raw ingress and digests, authenticated frame protocol, run budgets |
 | [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation and the reference generator (`blitz-gen`) for program-facing TS declarations and help |
 | [`examples/commerce/`](examples/commerce/) | Example manifest with generated `api.d.ts` and `help.json` |
 | [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |

@@ -18,5 +18,6 @@ nothing here is stable until the profile is accepted. Check everything with
 | `vectors/decision/v1.json` | P0 decision-rule cases for `tools/decision_rule.py` |
 
 `tools/blitz_ref.py` is the executable reading of `digest/v1.md`; every host
-implementation must agree with it on all encoding vectors. Callback, frame and
-scope vectors are behavioral; hosts implement runners for them in P1.
+implementation must agree with it on all encoding vectors. `crates/blitz-core` runs the encoding vectors against its own ingress and has an
+executable runner for every frame vector. Callback and scope vectors are
+behavioral; runners arrive with the sandbox and adapters in P1.
