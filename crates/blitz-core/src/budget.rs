@@ -139,10 +139,14 @@ impl RunBudget {
             .held
             .get_mut(&r.0)
             .ok_or(BudgetError::UnknownReservation)?;
-        let (nr, nb) = (
-            h.used_rows.saturating_add(rows),
-            h.used_bytes.saturating_add(bytes),
-        );
+        // Checked, not saturating: an increment that overflows can never fit
+        // the reservation (saturation would pin a u64::MAX reservation open).
+        let (Some(nr), Some(nb)) = (
+            h.used_rows.checked_add(rows),
+            h.used_bytes.checked_add(bytes),
+        ) else {
+            return Err(BudgetError::Exceeded);
+        };
         if nr > h.rows || nb > h.bytes {
             return Err(BudgetError::Exceeded);
         }

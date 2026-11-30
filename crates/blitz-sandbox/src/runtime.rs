@@ -21,7 +21,6 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -32,9 +31,9 @@ use serde_json::{Value, json};
 
 use crate::b64;
 use crate::broker::{
-    Broker, CallContext, Handler, HandlerError, Output, Settlement, Stats, read_ops,
+    Broker, CallContext, Capacity, Handler, HandlerError, Output, Settlement, Stats, read_ops,
 };
-use crate::supervisor::monotonic_ns;
+use crate::supervisor::{MAX_HORIZON, monotonic_ns};
 
 const PROGRAM_SHIM: &str = include_str!("../js/program_shim.js");
 const GATEWAY: &str = include_str!("../js/gateway.js");
@@ -97,8 +96,8 @@ pub enum Mode {
     /// Every containment guarantee must pass its self-check.
     Production,
     /// Explicitly unsafe development mode: an inconclusive egress probe and
-    /// missing seccomp are reported, not fatal. Confirmed egress and missing
-    /// store closures are fatal in every mode.
+    /// missing seccomp are reported, not fatal. Confirmed egress, a failed
+    /// egress probe and missing store closures are fatal in every mode.
     Dev,
 }
 
@@ -183,7 +182,8 @@ pub enum Egress {
     Reachable,
     /// No usable positive control (e.g. no non-loopback address).
     Inconclusive,
-    /// The positive control worked but the probe itself failed (fatal).
+    /// The probe failed: a listener, connect, accept or setup error, or no
+    /// usable result from the sandbox (fatal).
     Failed,
 }
 
@@ -195,7 +195,8 @@ pub struct Checks {
 }
 
 struct SupervisorLink {
-    child: Child,
+    /// `None` once handed to a detached reaper.
+    child: Option<Child>,
     /// `None` once the control channel has been closed for shutdown.
     requests: Option<SyncSender<String>>,
     replies: Receiver<Option<Vec<u8>>>,
@@ -254,7 +255,7 @@ impl SupervisorLink {
             }
         });
         Ok(Self {
-            child,
+            child: Some(child),
             requests: Some(requests),
             replies,
             next_id: 0,
@@ -262,9 +263,21 @@ impl SupervisorLink {
         })
     }
 
+    /// Close the control channel and reap the supervisor on a detached
+    /// thread. It is never killed: it owns the launchers and run groups it
+    /// retained, and on EOF it finishes their cleanup and exits by itself.
+    fn detach(&mut self) {
+        self.requests = None;
+        if let Some(mut child) = self.child.take() {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+
     fn lose(&mut self) -> Value {
         self.broken = true;
-        let _ = self.child.kill();
+        self.detach();
         json!({"verdict": "supervisor_lost"})
     }
 
@@ -288,8 +301,8 @@ pub struct Runtime {
     workerd_mounts: Vec<PathBuf>,
     esbuild_mounts: Vec<PathBuf>,
     ca: Option<PathBuf>,
-    /// Broker connections still running across all runs (bounded).
-    inflight: Arc<AtomicUsize>,
+    /// Broker connections and unsettled backend work across all runs.
+    capacity: Arc<Capacity>,
     pub checks: Checks,
 }
 
@@ -321,13 +334,12 @@ fn closure(path: &Path) -> Option<Vec<PathBuf>> {
     (covers && paths.iter().all(|p| p.starts_with("/nix/store/"))).then_some(paths)
 }
 
-fn random_hex(bytes: usize) -> String {
+fn random_hex(bytes: usize) -> Option<String> {
     let mut buf = vec![0u8; bytes];
-    let ok = std::fs::File::open("/dev/urandom")
+    std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
-        .is_ok();
-    assert!(ok, "/dev/urandom unavailable");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+        .ok()?;
+    Some(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
@@ -429,8 +441,7 @@ impl Runtime {
         let mut sup = SupervisorLink::start(&tools.supervisor)?;
         let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
-            let _ = sup.child.kill();
-            let _ = sup.child.wait();
+            sup.detach();
             return Err(format!("runtime_unavailable: {}", ready["error"]));
         }
         let mut rt = Self {
@@ -440,7 +451,7 @@ impl Runtime {
             tools,
             sup,
             root,
-            inflight: Arc::new(AtomicUsize::new(0)),
+            capacity: Arc::new(Capacity::default()),
             checks: Checks {
                 cgroup: true,
                 egress: Egress::Inconclusive,
@@ -448,8 +459,10 @@ impl Runtime {
             },
         };
         rt.checks.egress = rt.egress_probe();
-        if matches!(rt.checks.egress, Egress::Reachable | Egress::Failed) {
-            return Err("runtime_unavailable: egress_reachable".into());
+        match rt.checks.egress {
+            Egress::Reachable => return Err("runtime_unavailable: egress_reachable".into()),
+            Egress::Failed => return Err("runtime_unavailable: egress_probe_failed".into()),
+            Egress::Denied | Egress::Inconclusive => {}
         }
         let missing: Vec<&str> = [
             ("egress", rt.checks.egress == Egress::Denied),
@@ -467,7 +480,10 @@ impl Runtime {
 
     /// Denied only if a listener on the host's non-loopback address is
     /// reachable from the host (positive control) yet the sandbox reaches
-    /// neither it nor a loopback listener, and neither saw a connection.
+    /// neither it nor a loopback listener, and neither saw a connection
+    /// (`WouldBlock` on both queues is the only negative evidence).
+    /// Inconclusive only when no non-loopback address exists; every other
+    /// probe I/O failure is `Failed`.
     fn egress_probe(&mut self) -> Egress {
         struct Nothing;
         impl Handler for Nothing {
@@ -489,18 +505,19 @@ impl Runtime {
         let (Ok(public), Ok(local)) =
             (TcpListener::bind((ip, 0)), TcpListener::bind("127.0.0.1:0"))
         else {
-            return Egress::Inconclusive;
+            return Egress::Failed;
         };
         let (Ok(pa), Ok(la)) = (public.local_addr(), local.local_addr()) else {
-            return Egress::Inconclusive;
+            return Egress::Failed;
         };
+        // Positive control: the host itself must reach the public listener.
         if TcpStream::connect_timeout(&pa, Duration::from_secs(1)).is_err()
             || public.accept().is_err()
+            || public.set_nonblocking(true).is_err()
+            || local.set_nonblocking(true).is_err()
         {
-            return Egress::Inconclusive;
+            return Egress::Failed;
         }
-        let _ = public.set_nonblocking(true);
-        let _ = local.set_nonblocking(true);
         let url = |a: std::net::SocketAddr| match a {
             std::net::SocketAddr::V4(v) => format!("http://{}:{}/", v.ip(), v.port()),
             std::net::SocketAddr::V6(v) => format!("http://[{}]:{}/", v.ip(), v.port()),
@@ -521,9 +538,17 @@ impl Runtime {
             Arc::new(Nothing),
             &RunLimits::default(),
         );
-        let contacted = public.accept().is_ok() || local.accept().is_ok();
+        // Some(true): a connection arrived; Some(false): confirmed empty.
+        let queue = |l: &TcpListener| match l.accept() {
+            Ok(_) => Some(true),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Some(false),
+            Err(_) => None,
+        };
+        let (Some(p), Some(l)) = (queue(&public), queue(&local)) else {
+            return Egress::Failed;
+        };
         match outcome {
-            _ if contacted => Egress::Reachable,
+            _ if p || l => Egress::Reachable,
             Outcome::Value { ref value, .. } if value == &json!(["blocked", "blocked"]) => {
                 Egress::Denied
             }
@@ -630,13 +655,25 @@ impl Runtime {
         limits: &RunLimits,
     ) -> Outcome {
         let started = Instant::now();
+        // The shared horizon is enforced before anything waits on it.
+        if limits.timeout > MAX_HORIZON
+            || program.len() > MAX_SOURCE
+            || !matches!(language, "js" | "ts")
+        {
+            return err("invalid_argument", None);
+        }
         // One absolute deadline for the whole run, computed exactly once.
         let deadline_ns = monotonic_ns().saturating_add(limits.timeout.as_nanos() as u64);
         let deadline = crate::supervisor::instant_at(deadline_ns);
-        if program.len() > MAX_SOURCE || !matches!(language, "js" | "ts") {
-            return err("invalid_argument", None);
-        }
-        let dir = self.root.join(random_hex(8));
+        let (Some(name), Some(sandbox_secret), Some(host_secret), Some(nonce)) = (
+            random_hex(8),
+            random_hex(32),
+            random_hex(32),
+            random_hex(16),
+        ) else {
+            return err("runtime_unavailable", None);
+        };
+        let dir = self.root.join(name);
         if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
             return err("runtime_unavailable", None);
         }
@@ -714,7 +751,6 @@ impl Runtime {
                 json!({"name": o.name, "numeric": numeric})
             })
             .collect();
-        let (sandbox_secret, host_secret, nonce) = (random_hex(32), random_hex(32), random_hex(16));
         let envelope_cap = limits.max_output + 4096;
         let files = [
             ("program_shim.js", PROGRAM_SHIM.to_owned()),
@@ -744,7 +780,7 @@ impl Runtime {
             budget,
             deadline,
             handler,
-            self.inflight.clone(),
+            self.capacity.clone(),
         ) {
             Ok(b) => b,
             Err(_) => return err("runtime_unavailable", None),
@@ -852,17 +888,9 @@ fn finish_outcome(
 impl Drop for Runtime {
     fn drop(&mut self) {
         // Close the control channel and let the supervisor finish cleanup of
-        // anything it retained; kill only if it does not exit in time.
-        self.sup.requests = None;
-        let until = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < until {
-            if matches!(self.sup.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let _ = self.sup.child.kill();
-        let _ = self.sup.child.wait();
+        // anything it retained on its own; it is never killed (it is the
+        // only owner of retained launchers and groups). Reaping is detached.
+        self.sup.detach();
     }
 }
 

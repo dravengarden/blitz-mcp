@@ -3,7 +3,11 @@
 // (the core performs the first strict decode), binds each request to a call
 // id it issues on arrival, signs `call \n bytes`, verifies the signed reply
 // over the exact reply bytes, and records broker-issued error codes so the
-// runner can tell them apart from codes a program merely claims.
+// runner can tell them apart from codes a program merely claims. A value
+// reply carries its absolute wall-clock expiry inside the signed body; the
+// gateway refuses it once that instant has passed, after receiving and
+// verifying the complete body. A signed expiry header classifies a transfer
+// cut off at the deadline as `deadline_exceeded`.
 let nextCall = 0;
 // Distinct error codes this gateway received from the broker or decided
 // itself (bounded by the size of the code vocabulary).
@@ -79,15 +83,37 @@ export default {
     } catch {
       return refuse("runtime_unavailable");
     }
+    // Authenticated expiry of this call, if the broker committed headers.
+    const expiresText = res.headers.get("x-blitz-expires") ?? "";
+    const expiresTag = res.headers.get("x-blitz-expires-mac") ?? "";
+    const expires =
+      /^[0-9]{1,16}$/.test(expiresText) &&
+      eq(expiresTag, await hmac(env.HOST_SECRET, `${call}\n`, enc.encode(`expires ${expiresText}`)))
+        ? Number(expiresText)
+        : null;
+    const lost = () => refuse(expires !== null && Date.now() > expires ? "deadline_exceeded" : "runtime_unavailable");
     // Replies carry at most `limit` payload bytes plus a small envelope.
-    const reply = await readBounded(res.body, limit + 4096);
-    const tag = res.headers.get("x-blitz-mac") ?? "";
-    if (reply === null || !eq(tag, await hmac(env.HOST_SECRET, `${call}\n`, reply))) return refuse("runtime_unavailable");
+    let reply;
     try {
-      const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(reply));
-      if (typeof parsed.error === "string" && parsed.error.length <= 64) issued.add(parsed.error);
+      reply = await readBounded(res.body, limit + 4096);
+    } catch {
+      return lost();
+    }
+    const tag = res.headers.get("x-blitz-mac") ?? "";
+    if (reply === null || !eq(tag, await hmac(env.HOST_SECRET, `${call}\n`, reply))) return lost();
+    let parsed;
+    try {
+      parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(reply));
     } catch {
       return refuse("runtime_unavailable");
+    }
+    if (parsed === null || typeof parsed !== "object") return refuse("runtime_unavailable");
+    if (Object.hasOwn(parsed, "value")) {
+      // Checked after the complete body is received and verified.
+      const at = parsed.expires_at_ms;
+      if (typeof at !== "number" || !Number.isSafeInteger(at) || Date.now() > at) return refuse("deadline_exceeded");
+    } else if (typeof parsed.error === "string" && parsed.error.length <= 64) {
+      issued.add(parsed.error);
     }
     return new Response(reply, { headers: { "content-type": "application/json" } });
   },

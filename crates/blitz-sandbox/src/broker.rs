@@ -9,9 +9,15 @@
 //! grammar, admitted against the run budget with exact per-call reservations,
 //! and handed to the integrator's [`Handler`] with its deadline and
 //! allowances. Releasable results are depth-, size-, grammar- and
-//! schema-checked outside the lock; usage is settled once. Every reply is
-//! signed with the host-direction secret over `call \n reply`; values are
-//! never written after their deadline.
+//! schema-checked outside the lock (sized by a counting encoder that stops
+//! at the reservation, after cheaper refusals such as lateness or excess
+//! rows); usage is settled once, and a value is withheld unless settlement
+//! succeeded. Every reply is signed with the host-direction secret over
+//! `call \n reply`; value replies carry their absolute wall-clock expiry
+//! (`expires_at_ms`), which the gateway enforces after verifying the
+//! complete body, and are never written after their deadline. A signed
+//! `x-blitz-expires` header lets the gateway classify a transfer cut off at
+//! the deadline.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
@@ -21,7 +27,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blitz_core::budget::RunBudget;
 use blitz_core::frame::{Secrets, constant_time_eq, mac};
@@ -53,6 +59,60 @@ const HANDLER_CODES: &[&str] = &[
     "capacity",
     "backend_error",
 ];
+
+/// Runtime-wide admission state shared by every broker of one runtime:
+/// permits for live connections and unsettled backend work, plus the
+/// guaranteed expiries of `PendingUntil` work. Expired holds are released at
+/// every connection admission and at every broker's finish, so they never
+/// outlive the broker that recorded them.
+#[derive(Debug, Default)]
+pub struct Capacity {
+    permits: AtomicUsize,
+    pending: Mutex<Vec<Instant>>,
+}
+
+impl Capacity {
+    /// Permits currently held (connections plus unsettled work).
+    pub fn in_use(&self) -> usize {
+        self.permits.load(Ordering::SeqCst)
+    }
+
+    /// Release the permits of pending work that has reached its expiry.
+    fn sweep(&self) {
+        if let Ok(mut p) = self.pending.lock() {
+            let now = Instant::now();
+            let before = p.len();
+            p.retain(|until| *until > now);
+            self.permits.fetch_sub(before - p.len(), Ordering::SeqCst);
+        }
+    }
+
+    fn try_acquire(&self) -> bool {
+        self.sweep();
+        if self.permits.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            self.permits.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// Hold a permit until `until` (released by a later sweep).
+    fn hold_until(&self, until: Instant) {
+        match self.pending.lock() {
+            Ok(mut p) => {
+                self.permits.fetch_add(1, Ordering::SeqCst);
+                p.push(until);
+            }
+            // Without the expiry list the hold can never be released safely.
+            Err(_) => self.hold_forever(),
+        }
+    }
+
+    /// Hold a permit for the life of the runtime.
+    fn hold_forever(&self) {
+        self.permits.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 /// Per-call limits handed to the integrator: exactly what was reserved.
 pub struct CallContext {
@@ -107,9 +167,33 @@ pub struct Stats {
     pub unresolved: usize,
 }
 
+/// A compiled `/output` pattern segment: `*` matches array items only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pat {
+    Item,
+    Key(String),
+}
+
+/// A traversed value segment.
+#[derive(Debug, Clone, Copy)]
+enum Seg<'a> {
+    Item,
+    Key(&'a str),
+}
+
+impl Pat {
+    fn matches(&self, seg: &Seg<'_>) -> bool {
+        match (self, seg) {
+            (Pat::Item, Seg::Item) => true,
+            (Pat::Key(k), Seg::Key(h)) => k == h,
+            _ => false,
+        }
+    }
+}
+
 struct Op {
     input_numeric: BTreeMap<String, Grammar>,
-    output_numeric: Vec<(Vec<String>, Grammar)>,
+    output_numeric: Vec<(Vec<Pat>, Grammar)>,
     input: Value,
     output: Value,
     max_rows: u64,
@@ -125,6 +209,8 @@ struct State {
     outstanding: usize,
     /// Calls whose backend work is guaranteed to stop by the given instant.
     pending: Vec<Instant>,
+    /// Settlements the budget refused: accounting is no longer usable.
+    unsettled: usize,
     stats: Stats,
 }
 
@@ -135,21 +221,17 @@ struct Shared {
     run_deadline: Instant,
     state: Mutex<State>,
     handler: Arc<dyn Handler>,
-    /// Runtime-wide permits: live connections plus unsettled dispatches.
-    inflight: Arc<AtomicUsize>,
+    /// Runtime-wide permits and pending expiries.
+    capacity: Arc<Capacity>,
 }
 
-impl Shared {
-    /// Release permits and outstanding counts of pending work that has
-    /// reached its guaranteed expiry.
-    fn sweep(&self, st: &mut State) {
-        let now = Instant::now();
-        let before = st.pending.len();
-        st.pending.retain(|until| *until > now);
-        let released = before - st.pending.len();
-        st.outstanding -= released;
-        self.inflight.fetch_sub(released, Ordering::SeqCst);
-    }
+/// Resolve this run's pending work that has reached its guaranteed expiry
+/// (the runtime-wide permits are released by [`Capacity::sweep`]).
+fn sweep_run(st: &mut State) {
+    let now = Instant::now();
+    let before = st.pending.len();
+    st.pending.retain(|until| *until > now);
+    st.outstanding -= before - st.pending.len();
 }
 
 pub struct Broker {
@@ -183,12 +265,13 @@ fn unescape(seg: &str) -> String {
 }
 
 /// Releases a connection permit (local and runtime-wide) even on panic.
-struct Permit(Arc<AtomicUsize>, Arc<AtomicUsize>);
+struct Permit(Arc<AtomicUsize>, Arc<Capacity>);
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        // Runtime-wide first, so a finished broker's capacity is settled.
+        self.1.permits.fetch_sub(1, Ordering::SeqCst);
         self.0.fetch_sub(1, Ordering::SeqCst);
-        self.1.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -212,7 +295,7 @@ impl Broker {
         budget: RunBudget,
         run_deadline: Instant,
         handler: Arc<dyn Handler>,
-        inflight: Arc<AtomicUsize>,
+        capacity: Arc<Capacity>,
     ) -> std::io::Result<Self> {
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -235,7 +318,15 @@ impl Broker {
                     .iter()
                     .filter_map(|(k, g)| {
                         let rest = k.strip_prefix("/output")?;
-                        Some((rest.split('/').skip(1).map(unescape).collect(), grammar(g)))
+                        let pattern = rest
+                            .split('/')
+                            .skip(1)
+                            .map(|seg| match seg {
+                                "*" => Pat::Item,
+                                key => Pat::Key(unescape(key)),
+                            })
+                            .collect();
+                        Some((pattern, grammar(g)))
                     })
                     .collect();
                 let op = Op {
@@ -261,10 +352,11 @@ impl Broker {
                 budget,
                 outstanding: 0,
                 pending: Vec::new(),
+                unsettled: 0,
                 stats: Stats::default(),
             }),
             handler,
-            inflight: inflight.clone(),
+            capacity: capacity.clone(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicUsize::new(0));
@@ -274,13 +366,12 @@ impl Broker {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let accepted = Instant::now();
-                        if inflight.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                            inflight.fetch_sub(1, Ordering::SeqCst);
+                        if !capacity.try_acquire() {
                             drop(stream);
                             continue;
                         }
                         active2.fetch_add(1, Ordering::SeqCst);
-                        let permit = Permit(active2.clone(), inflight.clone());
+                        let permit = Permit(active2.clone(), capacity.clone());
                         let shared3 = shared2.clone();
                         std::thread::spawn(move || {
                             let _permit = permit;
@@ -321,13 +412,14 @@ impl Broker {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+        self.shared.capacity.sweep();
         match self.shared.state.lock() {
             Ok(mut s) => {
-                self.shared.sweep(&mut s);
+                sweep_run(&mut s);
                 let mut stats = s.stats.clone();
-                // Connections and unsettled dispatches, observed under the
-                // same lock that settlement takes.
-                stats.unresolved = self.active.load(Ordering::SeqCst) + s.outstanding;
+                // Connections, unsettled dispatches and refused settlements,
+                // observed under the same lock that settlement takes.
+                stats.unresolved = self.active.load(Ordering::SeqCst) + s.outstanding + s.unsettled;
                 stats
             }
             // Poisoned accounting can never be published.
@@ -431,6 +523,32 @@ fn write_by(stream: &mut UnixStream, bytes: &[u8], deadline: Instant) -> bool {
     true
 }
 
+/// Wall-clock milliseconds since the Unix epoch at which `deadline` falls
+/// (rounded down, so never later than the monotonic deadline).
+fn wall_ms(deadline: Instant) -> u64 {
+    let (now, wall) = (
+        Instant::now(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    );
+    let at = if deadline >= now {
+        wall + (deadline - now)
+    } else {
+        wall.saturating_sub(now - deadline)
+    };
+    u64::try_from(at.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn sign(secret: &[u8], call: u64, bytes: &[u8]) -> String {
+    let mut signed = format!("{call}\n").into_bytes();
+    signed.extend_from_slice(bytes);
+    mac(secret, &signed)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
     // Framing failures are not attributable to an authenticated call: close
     // without a signed reply (the gateway reports a transport failure).
@@ -443,32 +561,46 @@ fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
         return;
     }
     let (reply, deadline) = serve(req.call, &req.body, accepted, shared);
-    let is_value = reply.get("value").is_some();
-    // Values are never released after their deadline; an error reply gets a
-    // short grace so a timeout is reported as such, not as a lost transport.
-    let (reply, write_deadline) = if Instant::now() >= deadline {
-        (
-            json!({"error": "deadline_exceeded"}),
-            Instant::now() + ERROR_GRACE,
-        )
-    } else if is_value {
-        (reply, deadline)
-    } else {
-        (reply, deadline.max(Instant::now()) + ERROR_GRACE)
+    let expires_ms = wall_ms(deadline);
+    let timeout = || json!({"error": "deadline_exceeded"}).to_string();
+    // Value replies bind their absolute expiry into the signed body; the
+    // gateway refuses them once it has passed.
+    let (mut body, is_value) = match reply {
+        Value::Object(mut o) if o.contains_key("value") && Instant::now() < deadline => {
+            o.insert("expires_at_ms".into(), json!(expires_ms));
+            (Value::Object(o).to_string(), true)
+        }
+        Value::Object(o) if o.contains_key("value") => {
+            drop_iteratively(Value::Object(o));
+            (timeout(), false)
+        }
+        other => (other.to_string(), false),
     };
-    let reply = reply.to_string();
-    let mut signed = format!("{}\n", req.call).into_bytes();
-    signed.extend_from_slice(reply.as_bytes());
-    let tag: String = mac(&shared.host_secret, &signed)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let mut tag = sign(&shared.host_secret, req.call, body.as_bytes());
+    // Re-check after serializing and signing, immediately before committing
+    // headers: a value that became late is replaced by the signed timeout.
+    // Errors release no data and get a short grace so a timeout is
+    // reported as such, not as a lost transport.
+    let write_deadline = if is_value && Instant::now() < deadline {
+        deadline
+    } else {
+        if is_value {
+            body = timeout();
+            tag = sign(&shared.host_secret, req.call, body.as_bytes());
+        }
+        deadline.max(Instant::now()) + ERROR_GRACE
+    };
+    let expires_tag = sign(
+        &shared.host_secret,
+        req.call,
+        format!("expires {expires_ms}").as_bytes(),
+    );
     let head = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-blitz-mac: {tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        reply.len()
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-blitz-mac: {tag}\r\nx-blitz-expires: {expires_ms}\r\nx-blitz-expires-mac: {expires_tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
     );
     let _ = write_by(&mut stream, head.as_bytes(), write_deadline)
-        && write_by(&mut stream, reply.as_bytes(), write_deadline);
+        && write_by(&mut stream, body.as_bytes(), write_deadline);
 }
 
 /// Depth bound computed iteratively (no recursion over handler data).
@@ -487,75 +619,85 @@ fn depth_within(v: &Value, max: usize) -> bool {
     true
 }
 
-/// Check every value at a declared `/output` pointer against its grammar.
-/// Array elements are traversed as `*`, so a wildcard never matches an
-/// object key. Traversal keeps a segment stack (no path formatting).
-fn output_grammar_ok(v: &Value, numeric: &[(Vec<String>, Grammar)]) -> bool {
-    fn at<'a>(path: &[&str], numeric: &'a [(Vec<String>, Grammar)]) -> Option<&'a Grammar> {
-        numeric
-            .iter()
-            .find(|(p, _)| p.len() == path.len() && p.iter().zip(path).all(|(w, h)| w == h))
-            .map(|(_, g)| g)
+fn grammar_ok(g: &Grammar, x: &Value) -> bool {
+    match g {
+        Grammar::Int53 => x.is_null() || x.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53)),
+        Grammar::DecimalString => match x {
+            Value::Null => true,
+            Value::String(s) => {
+                let u = s.strip_prefix('-').unwrap_or(s);
+                let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
+                !i.is_empty()
+                    && i.bytes().all(|b| b.is_ascii_digit())
+                    && (i == "0" || !i.starts_with('0'))
+                    && f.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+            }
+            _ => false,
+        },
+        Grammar::IdString => x.is_null() || x.as_str().is_some_and(|s| s.len() <= 128),
+        Grammar::ProtocolNumber => false,
     }
-    let mut stack: Vec<(&Value, Vec<&str>)> = vec![(v, Vec::new())];
-    while let Some((x, path)) = stack.pop() {
-        match at(&path, numeric) {
-            Some(Grammar::Int53) => {
-                if !x.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53)) && !x.is_null() {
-                    return false;
-                }
-                continue;
-            }
-            Some(Grammar::DecimalString) => {
-                let ok = match x {
-                    Value::Null => true,
-                    Value::String(s) => {
-                        let u = s.strip_prefix('-').unwrap_or(s);
-                        let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
-                        !i.is_empty()
-                            && i.bytes().all(|b| b.is_ascii_digit())
-                            && (i == "0" || !i.starts_with('0'))
-                            && f.is_none_or(|f| {
-                                !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit())
-                            })
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    return false;
-                }
-                continue;
-            }
-            Some(Grammar::IdString) => {
-                if !(x.is_null() || x.as_str().is_some_and(|s| s.len() <= 128)) {
-                    return false;
-                }
-                continue;
-            }
-            Some(Grammar::ProtocolNumber) => return false,
-            None => {}
+}
+
+/// Check every value at a declared `/output` pointer against its grammar.
+/// Segments are typed: a manifest `*` matches array items only, never an
+/// object key spelled `*`. The caller bounds depth first (`depth_within`,
+/// at most [`MAX_RESULT_DEPTH`]), so recursion is bounded; one path stack is
+/// shared by the whole traversal (no per-sibling copies).
+fn output_grammar_ok(v: &Value, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
+    fn walk<'a>(x: &'a Value, path: &mut Vec<Seg<'a>>, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
+        let declared = numeric.iter().find(|(p, _)| {
+            p.len() == path.len() && p.iter().zip(path.iter()).all(|(w, h)| w.matches(h))
+        });
+        if let Some((_, g)) = declared {
+            return grammar_ok(g, x);
         }
         match x {
             // A number without a declared grammar is never released.
-            Value::Number(_) => return false,
-            Value::Array(a) => {
-                for y in a {
-                    let mut p = path.clone();
-                    p.push("*");
-                    stack.push((y, p));
-                }
-            }
-            Value::Object(o) => {
-                for (k, y) in o {
-                    let mut p = path.clone();
-                    p.push(k.as_str());
-                    stack.push((y, p));
-                }
-            }
-            _ => {}
+            Value::Number(_) => false,
+            Value::Array(a) => a.iter().all(|y| {
+                path.push(Seg::Item);
+                let ok = walk(y, path, numeric);
+                path.pop();
+                ok
+            }),
+            Value::Object(o) => o.iter().all(|(k, y)| {
+                path.push(Seg::Key(k));
+                let ok = walk(y, path, numeric);
+                path.pop();
+                ok
+            }),
+            _ => true,
         }
     }
-    true
+    let mut path = Vec::with_capacity(MAX_RESULT_DEPTH);
+    walk(v, &mut path, numeric)
+}
+
+/// Serialized size of `v`, counted without storing it; stops with `Err` as
+/// soon as it exceeds `cap`, carrying the count reached (a lower bound).
+fn encoded_size(v: &Value, cap: u64) -> Result<u64, u64> {
+    struct Counter {
+        n: u64,
+        cap: u64,
+    }
+    impl Write for Counter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.n = self.n.saturating_add(b.len() as u64);
+            if self.n > self.cap {
+                return Err(std::io::Error::other("result exceeds reservation"));
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Counter { n: 0, cap };
+    match serde_json::to_writer(&mut c, v) {
+        Ok(()) => Ok(c.n),
+        Err(_) => Err(c.n),
+    }
 }
 
 enum Checked {
@@ -619,7 +761,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         let Ok(mut st) = shared.state.lock() else {
             return (json!({"error": "runtime_unavailable"}), op_deadline);
         };
-        shared.sweep(&mut st);
+        sweep_run(&mut st);
         if st.closed || Instant::now() >= op_deadline {
             st.stats.refused += 1;
             return (json!({"error": "deadline_exceeded"}), op_deadline);
@@ -661,65 +803,89 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
     let late = Instant::now() >= op_deadline;
     match result {
         Ok(out) => {
-            // Decide outside the lock; validate only what could be released.
+            // Decide outside the lock. Cheap refusals come first (no
+            // traversal or encoding of a result that cannot be released);
+            // the size is counted against the reservation, never buffered.
             let used_rows = out.rows;
-            let (used_bytes, checked) = if !depth_within(&out.value, MAX_RESULT_DEPTH) {
-                drop_iteratively(out.value);
-                (bytes, Checked::Refuse("result_too_large"))
+            let refused = if late {
+                Some("deadline_exceeded")
+            } else if used_rows > rows || !depth_within(&out.value, MAX_RESULT_DEPTH) {
+                Some("result_too_large")
             } else {
-                let size = out.value.to_string().len() as u64;
-                let checked = if late {
-                    Checked::Refuse("deadline_exceeded")
-                } else if used_rows > rows || size > bytes {
-                    Checked::Refuse("result_too_large")
-                } else if !output_grammar_ok(&out.value, &op.output_numeric)
-                    || instance::validate(&op.output, &out.value).is_err()
-                {
-                    Checked::Refuse("backend_error")
-                } else {
-                    Checked::Release(out.value)
-                };
-                (size, checked)
+                None
             };
-            if let Ok(mut st) = shared.state.lock() {
-                if let Ok((r, b)) = st.budget.settle(reservation, used_rows, used_bytes) {
-                    st.stats.rows = st.stats.rows.saturating_add(r);
-                    st.stats.bytes = st.stats.bytes.saturating_add(b);
+            let (used_bytes, checked) = match refused {
+                // Unknown size: the whole byte reservation stays charged.
+                Some(code) => {
+                    drop_iteratively(out.value);
+                    (bytes, Checked::Refuse(code))
                 }
-                st.outstanding -= 1;
-            }
+                None => match encoded_size(&out.value, bytes) {
+                    Err(at_least) => (at_least, Checked::Refuse("result_too_large")),
+                    Ok(size) => {
+                        let checked = if !output_grammar_ok(&out.value, &op.output_numeric)
+                            || instance::validate(&op.output, &out.value).is_err()
+                        {
+                            Checked::Refuse("backend_error")
+                        } else {
+                            Checked::Release(out.value)
+                        };
+                        (size, checked)
+                    }
+                },
+            };
+            // A value is released only after its usage is settled; a
+            // poisoned lock or a refused settlement withholds it and leaves
+            // the call unresolved, so the run is never published.
+            let settled = match shared.state.lock() {
+                Ok(mut st) => match st.budget.settle(reservation, used_rows, used_bytes) {
+                    Ok((r, b)) => {
+                        st.stats.rows = st.stats.rows.saturating_add(r);
+                        st.stats.bytes = st.stats.bytes.saturating_add(b);
+                        st.outstanding -= 1;
+                        true
+                    }
+                    Err(_) => {
+                        st.unsettled += 1;
+                        false
+                    }
+                },
+                Err(_) => false,
+            };
             match checked {
-                Checked::Release(v) => (json!({"value": v}), op_deadline),
+                Checked::Release(v) if settled => (json!({"value": v}), op_deadline),
+                Checked::Release(_) => (json!({"error": "runtime_unavailable"}), op_deadline),
                 Checked::Refuse(code) => (json!({"error": code}), op_deadline),
             }
         }
         Err(e) => {
+            // Runtime-wide holds do not depend on this run's accounting.
+            match e.settlement {
+                Settlement::PendingUntil(until) => shared.capacity.hold_until(until),
+                Settlement::Unknown => shared.capacity.hold_forever(),
+                Settlement::Done { .. } => {}
+            }
             if let Ok(mut st) = shared.state.lock() {
+                let charged = match e.settlement {
+                    Settlement::Done { rows: used } => st.budget.settle(reservation, used, 0),
+                    Settlement::PendingUntil(_) | Settlement::Unknown => {
+                        st.budget.forfeit(reservation)
+                    }
+                };
+                match charged {
+                    Ok((r, b)) => {
+                        st.stats.rows = st.stats.rows.saturating_add(r);
+                        st.stats.bytes = st.stats.bytes.saturating_add(b);
+                    }
+                    Err(_) => st.unsettled += 1,
+                }
                 match e.settlement {
-                    Settlement::Done { rows: used } => {
-                        if let Ok((r, b)) = st.budget.settle(reservation, used, 0) {
-                            st.stats.rows = st.stats.rows.saturating_add(r);
-                            st.stats.bytes = st.stats.bytes.saturating_add(b);
-                        }
-                        st.outstanding -= 1;
-                    }
-                    Settlement::PendingUntil(until) => {
-                        if let Ok((r, b)) = st.budget.forfeit(reservation) {
-                            st.stats.rows = st.stats.rows.saturating_add(r);
-                            st.stats.bytes = st.stats.bytes.saturating_add(b);
-                        }
-                        // Hold a runtime-wide permit until the guaranteed stop.
-                        shared.inflight.fetch_add(1, Ordering::SeqCst);
-                        st.pending.push(until);
-                    }
-                    Settlement::Unknown => {
-                        if let Ok((r, b)) = st.budget.forfeit(reservation) {
-                            st.stats.rows = st.stats.rows.saturating_add(r);
-                            st.stats.bytes = st.stats.bytes.saturating_add(b);
-                        }
-                        // Outstanding forever: this runtime's capacity shrinks.
-                        shared.inflight.fetch_add(1, Ordering::SeqCst);
-                    }
+                    // Completion evidence (only once actually settled).
+                    Settlement::Done { .. } if charged.is_ok() => st.outstanding -= 1,
+                    // Outstanding until the guaranteed stop.
+                    Settlement::PendingUntil(until) => st.pending.push(until),
+                    // Outstanding forever: this run is never published.
+                    _ => {}
                 }
             }
             let code = if HANDLER_CODES.contains(&e.code.as_str()) {
@@ -729,5 +895,40 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             };
             (json!({"error": code}), op_deadline)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_matches_array_items_only() {
+        let numeric = vec![(vec![Pat::Item], Grammar::Int53)];
+        assert!(output_grammar_ok(&json!([1, 2, null]), &numeric));
+        assert!(!output_grammar_ok(&json!([1.5]), &numeric));
+        // A literal `*` key is not an array item: its number is undeclared.
+        assert!(!output_grammar_ok(&json!({"*": 5}), &numeric));
+        assert!(output_grammar_ok(&json!({"*": "x"}), &numeric));
+        let keyed = vec![(
+            vec![Pat::Key("items".into()), Pat::Item, Pat::Key("n".into())],
+            Grammar::Int53,
+        )];
+        assert!(output_grammar_ok(
+            &json!({"items": [{"n": 1}, {"n": 2}]}),
+            &keyed
+        ));
+        assert!(!output_grammar_ok(
+            &json!({"items": {"*": {"n": 1}}}),
+            &keyed
+        ));
+    }
+
+    #[test]
+    fn encoded_size_stops_at_the_cap() {
+        let v = json!({"a": "x".repeat(100)});
+        let exact = v.to_string().len() as u64;
+        assert_eq!(encoded_size(&v, exact), Ok(exact));
+        assert!(encoded_size(&v, exact - 1).is_err());
     }
 }

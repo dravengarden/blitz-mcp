@@ -4,12 +4,14 @@ use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blitz_core::budget::RunBudget;
 use blitz_core::frame::mac;
 use blitz_core::ingress::Canon;
-use blitz_sandbox::broker::{Broker, CallContext, Handler, HandlerError, Output, Settlement};
+use blitz_sandbox::broker::{
+    Broker, CallContext, Capacity, Handler, HandlerError, MAX_CONNECTIONS, Output, Settlement,
+};
 use serde_json::{Value, json};
 
 struct Fixed;
@@ -24,6 +26,14 @@ impl Handler for Fixed {
                 code: "db timeout at 10.0.0.5".into(),
                 settlement: Settlement::Unknown,
             }),
+            // Completes after the operation deadline (timeout_ms 1000).
+            Canon::Obj(o) if o.get("id") == Some(&Canon::Str("slow".into())) => {
+                std::thread::sleep(Duration::from_millis(1100));
+                Ok(Output {
+                    value: json!({"ok": true}),
+                    rows: 1,
+                })
+            }
             _ => Ok(Output {
                 value: json!({"ok": true}),
                 rows: 1,
@@ -46,7 +56,26 @@ impl Drop for Dir {
     }
 }
 
+/// Fails every call with work guaranteed to stop at a fixed instant.
+struct Pending(Instant);
+impl Handler for Pending {
+    fn call(&self, _: &str, _: &Canon, _: &CallContext) -> Result<Output, HandlerError> {
+        Err(HandlerError {
+            code: "capacity".into(),
+            settlement: Settlement::PendingUntil(self.0),
+        })
+    }
+}
+
 fn start(calls: u64) -> (Broker, std::path::PathBuf, Dir) {
+    start_with(calls, Arc::new(Fixed), Arc::new(Capacity::default()))
+}
+
+fn start_with(
+    calls: u64,
+    handler: Arc<dyn Handler>,
+    capacity: Arc<Capacity>,
+) -> (Broker, std::path::PathBuf, Dir) {
     let mut b = [0u8; 6];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut b).unwrap();
     let dir = std::path::PathBuf::from("/tmp").join(format!("bb-{}", hex(&b)));
@@ -70,8 +99,8 @@ fn start(calls: u64) -> (Broker, std::path::PathBuf, Dir) {
         &manifest,
         RunBudget::new(calls, 1000, 1 << 20),
         Instant::now() + Duration::from_secs(30),
-        Arc::new(Fixed),
-        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        handler,
+        capacity,
     )
     .unwrap();
     (broker, path, Dir(dir))
@@ -88,16 +117,57 @@ fn post(path: &std::path::Path, call: u64, body: &str, good_mac: bool) -> Option
     let mut resp = String::new();
     s.read_to_string(&mut resp).unwrap();
     let (head, reply) = resp.split_once("\r\n\r\n")?;
-    let got_tag = head
-        .lines()
-        .find_map(|l| l.strip_prefix("x-blitz-mac: "))
-        .unwrap();
+    let header = |name: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(name))
+            .unwrap()
+            .to_owned()
+    };
     assert_eq!(
-        got_tag,
+        header("x-blitz-mac: "),
         hex(&mac(HOST, format!("{call}\n{reply}").as_bytes())),
         "reply must be signed for call {call}"
     );
-    Some(serde_json::from_str(reply).unwrap())
+    let expires = header("x-blitz-expires: ");
+    assert_eq!(
+        header("x-blitz-expires-mac: "),
+        hex(&mac(HOST, format!("{call}\nexpires {expires}").as_bytes())),
+        "expiry must be signed for call {call}"
+    );
+    let mut v: Value = serde_json::from_str(reply).unwrap();
+    // Value replies bind their absolute expiry into the signed body.
+    if let Some(o) = v.as_object_mut().filter(|o| o.contains_key("value")) {
+        let at = o.remove("expires_at_ms").and_then(|x| x.as_u64()).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(at >= now, "value released after its expiry");
+        assert_eq!(at.to_string(), expires);
+    }
+    Some(v)
+}
+
+/// Connect, send, and report whether any reply bytes came back.
+fn refused(path: &std::path::Path, call: u64, body: &str) -> bool {
+    let mut s = UnixStream::connect(path).unwrap();
+    let tag = hex(&mac(SANDBOX, format!("{call}\n{body}").as_bytes()));
+    let _ = write!(
+        s,
+        "POST /call HTTP/1.1\r\nx-blitz-mac: {tag}\r\nx-blitz-call: {call}\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut resp = Vec::new();
+    let _ = s.read_to_end(&mut resp);
+    resp.is_empty()
+}
+
+fn wait_for(cond: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !cond() {
+        assert!(Instant::now() < until, "condition not reached");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 fn req(op: &str, args: Value) -> String {
@@ -168,4 +238,48 @@ fn broker_protocol() {
     // The handler failure with Settlement::Unknown stays outstanding, so
     // the run must not be published as complete.
     assert_eq!(stats.unresolved, 1);
+}
+
+#[test]
+fn late_value_is_refused() {
+    let (broker, path, _dir) = start(4);
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "slow"})), true),
+        Some(json!({"error": "deadline_exceeded"}))
+    );
+    let stats = broker.finish();
+    assert_eq!((stats.calls, stats.unresolved), (1, 0));
+}
+
+#[test]
+fn expired_pending_work_releases_permits_for_later_brokers() {
+    let capacity = Arc::new(Capacity::default());
+    let until = Instant::now() + Duration::from_millis(1500);
+    let (a, path_a, _dir_a) = start_with(
+        MAX_CONNECTIONS as u64,
+        Arc::new(Pending(until)),
+        capacity.clone(),
+    );
+    for call in 1..=MAX_CONNECTIONS as u64 {
+        assert_eq!(
+            post(&path_a, call, &req("t.get", json!({"id": "a"})), true),
+            Some(json!({"error": "capacity"}))
+        );
+        // Only the pending holds remain once the connection is gone.
+        wait_for(|| capacity.in_use() == call as usize);
+    }
+    // The run cannot be published while its work may still be running.
+    assert_eq!(a.finish().unresolved, MAX_CONNECTIONS);
+    let (b, path_b, _dir_b) = start_with(4, Arc::new(Fixed), capacity.clone());
+    assert!(refused(&path_b, 1, &req("t.get", json!({"id": "a"}))));
+    while Instant::now() <= until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A later broker sweeps the expired holds recorded by the first one.
+    assert_eq!(
+        post(&path_b, 2, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    assert_eq!(b.finish().unresolved, 0);
+    assert_eq!(capacity.in_use(), 0);
 }

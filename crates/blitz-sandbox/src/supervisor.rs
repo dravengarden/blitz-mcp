@@ -8,9 +8,11 @@
 //! 2. The trusted launcher (this binary in `--launch` mode) moves itself into
 //!    the run cgroup and waits on a barrier byte-stream. The supervisor
 //!    releases it only after observing it inside the group and before the
-//!    deadline; the launcher checks the deadline again immediately before
-//!    `exec`, so a launcher suspended across the deadline never runs the
-//!    command. A launcher that loses its supervisor sees EOF and exits.
+//!    deadline; the launcher prepares the command first and checks the
+//!    deadline again immediately before `exec` (exiting with a dedicated
+//!    status on expiry), so a launcher suspended across the deadline never
+//!    runs the command. A launcher that loses its supervisor sees EOF and
+//!    exits. The launcher executable's identity is pinned at start-up.
 //! 3. Input is fed, stdout drained (stderr only when diagnostics are
 //!    requested) and the child polled concurrently against the deadline.
 //! 4. At exit or deadline it kills the group, verifies it recursively empty
@@ -20,17 +22,27 @@
 //!
 //! A group that cannot be emptied, or a launcher whose exit cannot be
 //! confirmed, makes the supervisor unhealthy: it refuses further runs and
-//! keeps retrying cleanup of what it retained until it succeeds.
+//! keeps retrying cleanup of what it retained until it succeeds. Every run
+//! group is addressed through a directory descriptor opened at creation, so
+//! repeated kills reach only the original group, and a directory is removed
+//! only while its path still names that same group.
 
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use rustix::fs::{Mode, OFlags};
+
 const CLEANUP: Duration = Duration::from_secs(2);
 const MAX_DIAGNOSTIC: u64 = 4096;
+/// Furthest permitted deadline from now, for every entry point.
+pub const MAX_HORIZON: Duration = Duration::from_secs(600);
+/// Launcher exit status: the deadline passed before `exec`.
+pub const LAUNCH_EXPIRED: i32 = 95;
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
 /// one absolute deadline can cross process boundaries.
@@ -75,19 +87,122 @@ pub enum Verdict {
     Deadline,
     OutputTooLarge,
     ContainmentFailure(&'static str),
+    /// The request itself is unacceptable (e.g. beyond the horizon).
+    Invalid(&'static str),
+}
+
+/// A cgroup created by this supervisor, held by a directory descriptor.
+struct Group {
+    path: PathBuf,
+    dir: std::fs::File,
+    dev: u64,
+    ino: u64,
+}
+
+impl Group {
+    fn create(path: PathBuf) -> Option<Self> {
+        std::fs::create_dir(&path).ok()?;
+        let opened = rustix::fs::open(
+            &path,
+            OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()
+        .map(std::fs::File::from)
+        .and_then(|dir| {
+            let m = dir.metadata().ok()?;
+            Some((dir, m.dev(), m.ino()))
+        });
+        match opened {
+            Some((dir, dev, ino)) => Some(Self {
+                path,
+                dir,
+                dev,
+                ino,
+            }),
+            None => {
+                let _ = std::fs::remove_dir(&path);
+                None
+            }
+        }
+    }
+
+    fn open(&self, name: &str, flags: OFlags) -> rustix::io::Result<std::fs::File> {
+        rustix::fs::openat(&self.dir, name, flags | OFlags::CLOEXEC, Mode::empty())
+            .map(std::fs::File::from)
+    }
+
+    fn write(&self, name: &str, value: &str) -> bool {
+        self.open(name, OFlags::WRONLY)
+            .ok()
+            .is_some_and(|mut f| f.write_all(value.as_bytes()).is_ok())
+    }
+
+    fn read(&self, name: &str) -> Option<String> {
+        let mut s = String::new();
+        self.open(name, OFlags::RDONLY)
+            .ok()?
+            .read_to_string(&mut s)
+            .ok()?;
+        Some(s)
+    }
+
+    fn kill(&self) -> bool {
+        self.write("cgroup.kill", "1")
+    }
+
+    fn populated(&self) -> Option<bool> {
+        self.read("cgroup.events")?
+            .lines()
+            .find_map(|l| l.strip_prefix("populated "))
+            .map(|v| v.trim() == "1")
+    }
+
+    fn contains(&self, pid: &str) -> bool {
+        self.read("cgroup.procs")
+            .is_some_and(|p| p.lines().any(|l| l.trim() == pid))
+    }
+
+    /// The path still names the group this descriptor was opened on.
+    fn at_path(&self) -> bool {
+        std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|m| m.dev() == self.dev && m.ino() == self.ino)
+    }
+
+    /// The original group no longer exists (only empty groups can be removed).
+    fn removed(&self) -> bool {
+        matches!(
+            self.open("cgroup.events", OFlags::RDONLY),
+            Err(e) if e == rustix::io::Errno::NOENT || e == rustix::io::Errno::NODEV
+        )
+    }
+
+    /// Release the group once it is verified empty: remove it while its path
+    /// still names it; a group moved away or already removed needs nothing.
+    fn release(&self) -> bool {
+        match self.populated() {
+            Some(false) if self.at_path() => std::fs::remove_dir(&self.path).is_ok(),
+            Some(false) => true,
+            Some(true) => false,
+            None => self.removed(),
+        }
+    }
 }
 
 /// A delegated cgroup subtree owned exclusively by this supervisor instance.
 pub struct Delegated {
     root: PathBuf,
     launcher: PathBuf,
+    /// (dev, inode) of the launcher executable recorded at start-up.
+    launcher_id: (u64, u64),
     instance: String,
     next: u64,
     healthy: bool,
     /// Launchers whose exit could not be confirmed.
     orphans: Vec<Child>,
-    /// Run groups that could not be emptied or removed.
-    failed_groups: Vec<PathBuf>,
+    /// Run groups that could not be emptied or removed; each keeps its
+    /// directory descriptor.
+    failed_groups: Vec<Group>,
 }
 
 fn random_hex(n: usize) -> Result<String, &'static str> {
@@ -96,14 +211,6 @@ fn random_hex(n: usize) -> Result<String, &'static str> {
         .and_then(|mut f| f.read_exact(&mut buf))
         .map_err(|_| "entropy_unavailable")?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn populated(group: &Path) -> Option<bool> {
-    let events = std::fs::read_to_string(group.join("cgroup.events")).ok()?;
-    events
-        .lines()
-        .find_map(|l| l.strip_prefix("populated "))
-        .map(|v| v.trim() == "1")
 }
 
 /// Any process anywhere below `dir` other than in `except`?
@@ -124,9 +231,9 @@ fn foreign_processes(dir: &Path, except: &Path) -> bool {
         .any(|e| foreign_processes(&e.path(), except))
 }
 
-fn wait_populated(group: &Path, want: bool, until: Instant) -> bool {
+fn wait_populated(group: &Group, want: bool, until: Instant) -> bool {
     loop {
-        if populated(group) == Some(want) {
+        if group.populated() == Some(want) {
             return true;
         }
         if Instant::now() >= until {
@@ -134,12 +241,6 @@ fn wait_populated(group: &Path, want: bool, until: Instant) -> bool {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-}
-
-fn in_group(procs: &Path, pid: &str) -> bool {
-    std::fs::read_to_string(procs)
-        .map(|p| p.lines().any(|l| l.trim() == pid))
-        .unwrap_or(false)
 }
 
 /// Reap a killed child within the cleanup window; true only on confirmed exit.
@@ -155,9 +256,14 @@ fn reap(child: &mut Child) -> bool {
     false
 }
 
-/// `--launch` mode: move into the run group, wait for the barrier token on
-/// stdin (read byte by byte so the payload that follows stays unread),
-/// re-check the absolute deadline, then exec the command.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// `--launch` mode: move into the run group, prepare the command, wait for
+/// the barrier token on stdin (read byte by byte so the payload that follows
+/// stays unread), re-check the absolute deadline, then exec the command.
+/// Exit 95: deadline passed; 96: usage; 97: placement; 98: barrier; 99: exec.
 pub fn launch_main(args: &[String]) -> ! {
     let (Some(procs), Some(deadline), Some(sep)) = (
         args.first(),
@@ -172,6 +278,10 @@ pub fn launch_main(args: &[String]) -> ! {
     if std::fs::write(procs, "0").is_err() {
         std::process::exit(97);
     }
+    use std::os::unix::process::CommandExt;
+    // Everything but the final check and `exec` happens before the barrier.
+    let mut command = Command::new(&args[3]);
+    command.args(&args[4..]);
     let mut token = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -181,12 +291,13 @@ pub fn launch_main(args: &[String]) -> ! {
             _ => std::process::exit(98),
         }
     }
-    if token != b"go" || monotonic_ns() >= deadline {
+    if token != b"go" {
         std::process::exit(98);
     }
-    use std::os::unix::process::CommandExt;
-    let err = Command::new(&args[3]).args(&args[4..]).exec();
-    let _ = err;
+    if monotonic_ns() >= deadline {
+        std::process::exit(LAUNCH_EXPIRED);
+    }
+    let _ = command.exec();
     std::process::exit(99)
 }
 
@@ -194,10 +305,11 @@ impl Delegated {
     /// Take over the cgroup this process runs in, which must be a fresh,
     /// exclusively delegated subtree, and obtain positive evidence that
     /// `cgroup.kill` empties a populated group before reporting ready.
-    pub fn init() -> Result<Self, &'static str> {
-        let launcher = std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map_err(|_| "launcher_unavailable")?;
+    /// `launcher` is the trusted executable implementing `--launch`; its
+    /// identity is recorded now and every launch refuses a changed file.
+    pub fn init(launcher: &Path) -> Result<Self, &'static str> {
+        let launcher = std::fs::canonicalize(launcher).map_err(|_| "launcher_unavailable")?;
+        let launcher_id = file_id(&launcher).ok_or("launcher_unavailable")?;
         let own = std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "no_proc_cgroup")?;
         let rel = own
             .lines()
@@ -217,6 +329,7 @@ impl Delegated {
         let d = Self {
             root,
             launcher,
+            launcher_id,
             instance: random_hex(8)?,
             next: 0,
             healthy: true,
@@ -231,10 +344,10 @@ impl Delegated {
     /// group, observe the group populated, kill it solely through
     /// `cgroup.kill`, and require exit by SIGKILL and the group's emptiness.
     fn kill_probe(&self) -> Result<(), &'static str> {
-        let group = self.root.join(format!("probe-{}", self.instance));
-        std::fs::create_dir(&group).map_err(|_| "kill_probe_failed")?;
+        let group = Group::create(self.root.join(format!("probe-{}", self.instance)))
+            .ok_or("kill_probe_failed")?;
         let result = (|| {
-            let procs = group.join("cgroup.procs");
+            let procs = group.path.join("cgroup.procs");
             let mut child = Command::new("/bin/sh")
                 .arg("-c")
                 .arg("echo 0 > \"$1\" || exit 97; read -r x; exit 0")
@@ -249,12 +362,12 @@ impl Delegated {
             let _hold = child.stdin.take();
             let pid = child.id().to_string();
             let until = Instant::now() + CLEANUP;
-            while !in_group(&procs, &pid) && Instant::now() < until {
+            while !group.contains(&pid) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let evidence = in_group(&procs, &pid)
-                && populated(&group) == Some(true)
-                && std::fs::write(group.join("cgroup.kill"), "1").is_ok()
+            let evidence = group.contains(&pid)
+                && group.populated() == Some(true)
+                && group.kill()
                 && reap(&mut child)
                 && matches!(child.try_wait(), Ok(Some(s)) if s.signal() == Some(9))
                 && wait_populated(&group, false, Instant::now() + CLEANUP);
@@ -265,7 +378,9 @@ impl Delegated {
             }
             Ok(())
         })();
-        let _ = std::fs::remove_dir(&group);
+        if !group.release() && result.is_ok() {
+            return Err("kill_probe_failed");
+        }
         result
     }
 
@@ -283,8 +398,9 @@ impl Delegated {
                 !matches!(c.try_wait(), Ok(Some(_)))
             });
             self.failed_groups.retain(|g| {
-                let _ = std::fs::write(g.join("cgroup.kill"), "1");
-                !(populated(g) == Some(false) && std::fs::remove_dir(g).is_ok())
+                // Through the retained descriptor: never a replacement group.
+                let _ = g.kill();
+                !g.release()
             });
             if self.orphans.is_empty() && self.failed_groups.is_empty() {
                 return true;
@@ -301,17 +417,25 @@ impl Delegated {
         if !self.healthy() {
             return Verdict::ContainmentFailure("supervisor_unhealthy");
         }
+        let now = monotonic_ns();
+        if limits.deadline_ns > now.saturating_add(MAX_HORIZON.as_nanos() as u64) {
+            return Verdict::Invalid("deadline_beyond_horizon");
+        }
         let deadline = instant_at(limits.deadline_ns);
         if Instant::now() >= deadline {
             return Verdict::Deadline;
         }
-        self.next += 1;
-        let group = self
-            .root
-            .join(format!("run-{}-{}", self.instance, self.next));
-        if std::fs::create_dir(&group).is_err() {
-            return Verdict::ContainmentFailure("cgroup_create");
+        if file_id(&self.launcher) != Some(self.launcher_id) {
+            self.healthy = false;
+            return Verdict::ContainmentFailure("launcher_changed");
         }
+        self.next += 1;
+        let Some(group) = Group::create(
+            self.root
+                .join(format!("run-{}-{}", self.instance, self.next)),
+        ) else {
+            return Verdict::ContainmentFailure("cgroup_create");
+        };
         let writes = [
             ("memory.max", limits.memory_bytes.to_string()),
             ("memory.swap.max", "0".to_owned()),
@@ -322,8 +446,11 @@ impl Delegated {
             ),
         ];
         for (file, value) in writes {
-            if std::fs::write(group.join(file), value).is_err() {
-                let _ = std::fs::remove_dir(&group);
+            if !group.write(file, &value) {
+                if !group.release() {
+                    self.healthy = false;
+                    self.failed_groups.push(group);
+                }
                 return Verdict::ContainmentFailure("cgroup_limits");
             }
         }
@@ -336,10 +463,9 @@ impl Delegated {
             deadline,
             &mut self.orphans,
         );
-        let kill_ok = std::fs::write(group.join("cgroup.kill"), "1").is_ok();
-        if !kill_ok
+        if !group.kill()
             || !wait_populated(&group, false, Instant::now() + CLEANUP)
-            || std::fs::remove_dir(&group).is_err()
+            || !group.release()
         {
             self.healthy = false;
             self.failed_groups.push(group);
@@ -355,11 +481,15 @@ impl Delegated {
     }
 }
 
+/// Capture at most `cap + 1` bytes, then keep draining to EOF so a writer
+/// past the cap never sees EPIPE/SIGPIPE (which would change its status).
 fn read_bounded<R: Read + Send + 'static>(r: R, cap: u64) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = r.take(cap + 1).read_to_end(&mut buf);
+        let mut limited = r.take(cap + 1);
+        let _ = limited.read_to_end(&mut buf);
+        let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
         let _ = tx.send(buf);
     });
     rx
@@ -367,14 +497,14 @@ fn read_bounded<R: Read + Send + 'static>(r: R, cap: u64) -> mpsc::Receiver<Vec<
 
 fn launch_and_wait(
     launcher: &Path,
-    group: &Path,
+    group: &Group,
     argv: &[String],
     stdin: &[u8],
     limits: &Limits,
     deadline: Instant,
     orphans: &mut Vec<Child>,
 ) -> Verdict {
-    let procs = group.join("cgroup.procs");
+    let procs = group.path.join("cgroup.procs");
     let spawned = Command::new(launcher)
         .arg("--launch")
         .arg(&procs)
@@ -397,7 +527,7 @@ fn launch_and_wait(
 
     // Launch barrier: release only once the launcher is inside the run group.
     let placed = loop {
-        if in_group(&procs, &pid) {
+        if group.contains(&pid) {
             break true;
         }
         if Instant::now() >= deadline || matches!(child.try_wait(), Ok(Some(_))) {
@@ -444,7 +574,7 @@ fn launch_and_wait(
         }
     };
     let Some(status) = status else {
-        let killed = std::fs::write(group.join("cgroup.kill"), "1").is_ok();
+        let killed = group.kill();
         let _ = child.kill();
         if !reap(&mut child) || !killed {
             orphans.push(child);
@@ -453,7 +583,7 @@ fn launch_and_wait(
         return Verdict::Deadline;
     };
     // Close before draining so no descendant keeps the pipes open.
-    let _ = std::fs::write(group.join("cgroup.kill"), "1");
+    let _ = group.kill();
     let wrote = wrx.recv_timeout(CLEANUP).unwrap_or(false);
     let Ok(output) = out.recv_timeout(CLEANUP) else {
         return Verdict::ContainmentFailure("output_not_closed");
@@ -471,7 +601,9 @@ fn launch_and_wait(
     if output.len() > limits.max_output {
         return Verdict::OutputTooLarge;
     }
-    if !wrote && Instant::now() >= deadline {
+    // A launcher that saw the deadline pass before `exec` (the supervisor's
+    // clock agrees by now) or a barrier write cut off by it is a deadline.
+    if Instant::now() >= deadline && (!wrote || status.code() == Some(LAUNCH_EXPIRED)) {
         return Verdict::Deadline;
     }
     if status.success() && wrote {

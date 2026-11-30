@@ -29,6 +29,23 @@ function depthOf(text) {
   return max;
 }
 
+/**
+ * Depth of a parsed value counting scalar leaves (a scalar is depth 1),
+ * matching the broker's result depth; iterative, and stops past `max`.
+ */
+function valueDepthWithin(value, max) {
+  const stack = [[value, 1]];
+  while (stack.length > 0) {
+    const [v, d] = stack.pop();
+    if (d > max) return false;
+    if (v !== null && typeof v === "object") {
+      const children = Array.isArray(v) ? v : Object.values(v);
+      for (let i = 0; i < children.length; i++) stack.push([children[i], d + 1]);
+    }
+  }
+  return true;
+}
+
 async function readBounded(stream, limit) {
   if (!stream) return "";
   const reader = stream.getReader();
@@ -66,7 +83,9 @@ export default {
       } else {
         const p = JSON.parse(text);
         if (p && p.ok === true && Object.hasOwn(p, "value") && Object.keys(p).length === 2) {
-          envelope = { ok: true, value: p.value };
+          // The text pre-scan bounds containers; the payload bound also
+          // counts scalar leaves.
+          envelope = valueDepthWithin(p.value, MAX_DEPTH) ? { ok: true, value: p.value } : fail("result_too_large");
         } else if (p && p.ok === false && typeof p.code === "string") {
           let code = /^[a-z][a-z0-9_]{0,39}$/.test(p.code) ? p.code : "program_error";
           if (!PROGRAM_CODES.has(code)) {
@@ -74,7 +93,9 @@ export default {
             if (q.issued !== true) code = "program_error";
           }
           // The core renders the public path from the manifest schema.
-          const path = typeof p.path === "string" && p.path.length <= MAX_PATH ? p.path : null;
+          // Ill-formed Unicode would make the envelope unparseable upstream.
+          const path =
+            typeof p.path === "string" && p.path.length <= MAX_PATH && p.path.isWellFormed() ? p.path : null;
           envelope = fail(code, path);
         } else {
           envelope = fail("program_error");

@@ -7,16 +7,54 @@
 //! verdict per stdout line, correlated by `id`.
 
 use std::io::{BufRead, Read, Write};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use blitz_sandbox::supervisor::{Delegated, Limits, Verdict, launch_main, monotonic_ns};
+use blitz_sandbox::supervisor::{
+    Delegated, Limits, MAX_HORIZON, Verdict, launch_main, monotonic_ns,
+};
 use serde_json::{Value, json};
 
 /// Program source is capped at 32 KiB by the profile; leave room for base64
 /// and framing.
 const MAX_REQUEST: u64 = 256 * 1024;
-/// Furthest permitted deadline from now.
-const MAX_HORIZON_NS: u64 = 600 * 1_000_000_000;
+/// Cleanup retry period while retained processes or groups remain.
+const CLEANUP_TICK: Duration = Duration::from_millis(200);
+
+enum Control {
+    Line(Vec<u8>),
+    /// Oversized or unterminated frame.
+    Invalid,
+    Closed,
+}
+
+/// Read bounded control lines on their own thread, so cleanup is driven by
+/// a timer rather than by control traffic.
+fn control_reader() -> mpsc::Receiver<Control> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            let mut line = Vec::new();
+            let msg = match (&mut input)
+                .take(MAX_REQUEST + 1)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) | Err(_) => Control::Closed,
+                Ok(_) if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') => {
+                    Control::Invalid
+                }
+                Ok(_) => Control::Line(line),
+            };
+            let last = !matches!(msg, Control::Line(_));
+            if tx.send(msg).is_err() || last {
+                break;
+            }
+        }
+    });
+    rx
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,7 +62,12 @@ fn main() {
         launch_main(&args[1..]);
     }
     let mut out = std::io::stdout().lock();
-    let mut sup = match Delegated::init() {
+    // This executable implements `--launch`; its identity is pinned by init.
+    let launcher = std::env::current_exe();
+    let mut sup = match launcher
+        .map_err(|_| "launcher_unavailable")
+        .and_then(|l| Delegated::init(&l))
+    {
         Ok(s) => s,
         Err(code) => {
             let _ = writeln!(out, "{}", json!({"ready": false, "error": code}));
@@ -33,21 +76,24 @@ fn main() {
     };
     let _ = writeln!(out, "{}", json!({"ready": true}));
     let _ = out.flush();
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
+    let control = control_reader();
     loop {
-        let mut line = Vec::new();
-        match (&mut input)
-            .take(MAX_REQUEST + 1)
-            .read_until(b'\n', &mut line)
-        {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') {
-            let _ = writeln!(out, "{}", json!({"verdict": "invalid_request"}));
-            break;
-        }
+        let line = match control.recv_timeout(CLEANUP_TICK) {
+            Ok(Control::Line(line)) => line,
+            Ok(Control::Invalid) => {
+                let _ = writeln!(out, "{}", json!({"verdict": "invalid_request"}));
+                let _ = out.flush();
+                break;
+            }
+            Ok(Control::Closed) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                // Idle: keep retrying cleanup of anything retained.
+                if !sup.healthy() {
+                    sup.cleanup(Instant::now() + Duration::from_millis(50));
+                }
+                continue;
+            }
+        };
         let reply = match serde_json::from_slice::<Value>(&line) {
             Ok(req) => {
                 let mut v = handle(&mut sup, &req);
@@ -59,8 +105,6 @@ fn main() {
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
         if !sup.healthy() {
-            // Keep trying to clean up retained processes and groups between
-            // requests; runs stay refused.
             sup.cleanup(Instant::now() + Duration::from_millis(50));
         }
     }
@@ -89,11 +133,13 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
             pids: bounded(l, "pids", 1, 1024)?,
             cpu_quota_us: bounded(l, "cpu_quota_us", 1_000, 10_000_000)?,
             cpu_period_us: bounded(l, "cpu_period_us", 1_000, 1_000_000)?,
+            // Any past instant is a valid (elapsed) deadline; only the
+            // horizon bounds it from above.
             deadline_ns: bounded(
                 l,
                 "deadline_ns",
-                now.saturating_add(1),
-                now.saturating_add(MAX_HORIZON_NS),
+                1,
+                now.saturating_add(MAX_HORIZON.as_nanos() as u64),
             )?,
             max_output: bounded(l, "max_output", 1, 16 << 20)? as usize,
             diagnostics: l["diagnostics"].as_bool().unwrap_or(false),
@@ -106,6 +152,10 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
     else {
         return json!({"verdict": "invalid_request"});
     };
+    // A valid request that expired in transit is a deadline, not malformed.
+    if monotonic_ns() >= limits.deadline_ns {
+        return json!({"verdict": "deadline"});
+    }
     match sup.run(&argv, &stdin, &limits) {
         Verdict::Completed { output } => {
             json!({"verdict": "completed", "output_b64": blitz_sandbox::b64::encode(&output)})
@@ -120,5 +170,6 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
         Verdict::Deadline => json!({"verdict": "deadline"}),
         Verdict::OutputTooLarge => json!({"verdict": "output_too_large"}),
         Verdict::ContainmentFailure(e) => json!({"verdict": "containment_failure", "error": e}),
+        Verdict::Invalid(e) => json!({"verdict": "invalid_request", "error": e}),
     }
 }

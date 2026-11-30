@@ -71,3 +71,14 @@ fn overrun_debt_survives_concurrent_refunds() {
     assert_eq!(b.remaining().1, 0);
     assert_eq!(b.debt().0, 0);
 }
+
+#[test]
+fn streamed_consumption_rejects_overflow() {
+    let mut b = RunBudget::new(1, u64::MAX, u64::MAX);
+    let r = b.dispatch(u64::MAX, u64::MAX).unwrap();
+    assert_eq!(b.consume(r, u64::MAX, 0), Ok(()));
+    // One more row overflows; saturation would have accepted it.
+    assert_eq!(b.consume(r, 1, 0), Err(BudgetError::Exceeded));
+    assert_eq!(b.consume(r, 0, u64::MAX), Ok(()));
+    assert_eq!(b.consume(r, 0, 1), Err(BudgetError::Exceeded));
+}
