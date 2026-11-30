@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "numeric": {
+    "/input/limit": "int53",
+    "/input/id": "id_string",
+    "/input/amount": "decimal_string"
+  },
+  "note": "Each case is a JS expression evaluated inside the program; its value is passed as the arguments of a broker binding. Validation happens on the native value before any serialization.",
+  "vectors": [
+    {
+      "id": "ok",
+      "expression": "({id:'o-1',limit:10})",
+      "expect": "accept"
+    },
+    {
+      "id": "nan",
+      "expression": "({limit:NaN})",
+      "expect": "reject:non_finite"
+    },
+    {
+      "id": "inf",
+      "expression": "({limit:Infinity})",
+      "expect": "reject:non_finite"
+    },
+    {
+      "id": "neg-zero",
+      "expression": "({limit:-0})",
+      "expect": "reject:negative_zero"
+    },
+    {
+      "id": "fraction",
+      "expression": "({limit:1.5})",
+      "expect": "reject:not_int53"
+    },
+    {
+      "id": "unsafe-int",
+      "expression": "({limit:2**53})",
+      "expect": "reject:int53_out_of_range"
+    },
+    {
+      "id": "undefined-field",
+      "expression": "({id:undefined})",
+      "expect": "reject:undefined"
+    },
+    {
+      "id": "undefined-in-array",
+      "expression": "({ids:[1,undefined]})",
+      "expect": "reject:undefined"
+    },
+    {
+      "id": "bigint",
+      "expression": "({limit:10n})",
+      "expect": "reject:bigint"
+    },
+    {
+      "id": "function",
+      "expression": "({id:()=>1})",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "symbol",
+      "expression": "({id:Symbol('x')})",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "date",
+      "expression": "({id:new Date(0)})",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "map",
+      "expression": "({id:new Map()})",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "typed-array",
+      "expression": "({id:new Uint8Array(1)})",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "class-instance",
+      "expression": "(()=>{class A{};return {id:new A()}})()",
+      "expect": "reject:non_plain"
+    },
+    {
+      "id": "getter",
+      "expression": "({get id(){return 'x'}})",
+      "expect": "reject:accessor"
+    },
+    {
+      "id": "non-enumerable",
+      "expression": "Object.defineProperty({}, 'id', {value:'x', enumerable:false})",
+      "expect": "reject:non_enumerable"
+    },
+    {
+      "id": "cycle",
+      "expression": "(()=>{const o={};o.self=o;return o})()",
+      "expect": "reject:cycle"
+    },
+    {
+      "id": "proto-pollution",
+      "expression": "JSON.parse('{\"__proto__\":{\"x\":1}}')",
+      "expect": "accept:own_property_named___proto__"
+    },
+    {
+      "id": "number-for-decimal",
+      "expression": "({amount:12.5})",
+      "expect": "reject:number_for_string_field"
+    }
+  ]
+}

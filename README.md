@@ -52,7 +52,8 @@ flat tools and existing code-mode implementations.
 | [`docs/evals.md`](docs/evals.md), [`docs/field-observation.md`](docs/field-observation.md) | Evals toolbox and field observation |
 | [`docs/skills.md`](docs/skills.md), [`docs/blitz-memory.md`](docs/blitz-memory.md) | Skills and the reference server |
 | [`docs/frontier-2026-11.md`](docs/frontier-2026-11.md) | Landscape snapshot behind the design |
-| [`spec/`](spec/) | Machine-readable schemas and test vectors (P0) |
+| [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
+| [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |
 
 ## Name
 

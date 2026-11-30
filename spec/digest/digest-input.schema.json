@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Digest input v1 (draft)",
+  "type": "object",
+  "required": [
+    "v",
+    "operation",
+    "arguments"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "operation": {
+      "type": "string"
+    },
+    "arguments": {
+      "type": "object",
+      "description": "Canonical arguments after raw-ingress validation"
+    },
+    "expected": {
+      "description": "Optional caller precondition, digested when present"
+    }
+  }
+}

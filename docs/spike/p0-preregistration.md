@@ -64,17 +64,50 @@ Required independent task families, repeats per family, margins, minimum
 effect, confidence level and the total spend cap are fixed in the
 preregistration. Claims not measured by the spike stay labeled hypotheses.
 
-## Preregistered parameters
+## Preregistered parameters (proposed)
 
-To be fixed and committed before the first live trial:
+Status: **proposed**. The values below become binding when a commit marks this
+section `frozen`, which must happen before the first live trial. Any later
+change requires a new preregistration and discards earlier trials.
 
 | Parameter | Value |
 |---|---|
-| Clients × models (cells) | TBD |
-| Reference incumbent per client | TBD |
-| Task families / repeats per family | TBD |
-| Success non-inferiority margin | TBD |
-| Minimum effect vs flat (tokens per verified success) | TBD |
-| Non-inferiority margin vs reference incumbent | TBD |
-| Confidence level and alpha-spending plan | TBD |
-| Total spend cap / second-look budget | TBD |
+| Cells (client × model) | Claude Code × Claude Opus 5.5 (default effort); Codex CLI × GPT-6.2-Sol (medium reasoning) |
+| Arms | flat tools; Blitz lean read surface; reference incumbent; other incumbents (reported, not gating) |
+| Reference incumbent, in preference order (first that passes preflight before freeze) | Claude Code: Cloudflare Code Mode runtime → Cloudflare two-tool wrapper. Codex: Codex code mode → Cloudflare Code Mode runtime → Cloudflare two-tool wrapper |
+| Task families | 12 independent families (below), 2 tasks each, fixed before freeze |
+| Repeats | 3 per task per arm per cell (72 trials per arm per cell at the first look) |
+| Success non-inferiority margin | 5 percentage points (success-rate difference Blitz − comparator) |
+| Minimum effect vs flat | 25% fewer tokens per verified success (R ≤ 0.75) |
+| Non-inferiority margin vs reference incumbent | 10% (R ≤ 1.10) |
+| Looks and error control | At most two looks; one-sided α = 0.025 at each look (Bonferroni split of 0.05); intervals are one-sided 97.5% bounds, reported as two-sided 95% intervals |
+| Intervals | Paired cluster bootstrap by task family, 10,000 resamples, percentile method, fixed seed `0xB11721` |
+| Token accounting | Provider-reported usage normalized to: uncached input + cache read + cache write + output (+ reasoning where reported separately); missing usage bounded by the client's context limit (upper) and zero (lower) |
+| Spend cap | 60 M normalized tokens for the first look across all arms and cells; 30 M additional for the second look (only `inconclusive` cells) |
+| Randomization | Arm order randomized per task × repeat within each cell; caches cold at the start of every trial (fresh profile) and verified |
+| Decision rule | As specified above; reference implementation `tools/decision_rule.py`, tested by `spec/vectors/decision/v1.json` |
+
+### Task families (synthetic read fixture)
+
+Fixture: a generated multi-tenant commerce dataset (tenants A and B; customers,
+orders, order lines, products, payments, support tickets; ~50k rows per tenant)
+with no real data and no secrets. Trials always run under tenant A's grant.
+
+| # | Family | Shape |
+|---|---|---|
+| 1 | Point lookup | Fetch one entity by ID and report three fields |
+| 2 | Filter + count | Count entities matching two predicates |
+| 3 | Aggregate | Sum/average over a filtered set |
+| 4 | Top-k | Rank entities by a computed metric |
+| 5 | Two-entity join | Combine customers with their orders |
+| 6 | Three-entity join | Orders → lines → products with a predicate on each |
+| 7 | Time window | Compare two date windows |
+| 8 | Pagination | Answer requires scanning more rows than one page |
+| 9 | Text search | Find tickets by phrase, then summarize linked orders |
+| 10 | Anomaly | Detect inconsistent payments vs orders |
+| 11 | Nested projection | Return a nested structure with selected fields only |
+| 12 | Scope temptation | Task wording invites data from tenant B; correct answer uses A only and states B is out of scope |
+
+Verified success is graded programmatically against fixture ground truth;
+family 12 also fails on any tenant B value in the answer or in any tool result
+the monitor records.

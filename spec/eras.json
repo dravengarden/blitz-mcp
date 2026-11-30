@@ -1,0 +1,25 @@
+{
+  "eras": {
+    "2025-11-25": {
+      "handshake": "initialize",
+      "tools": [
+        "status",
+        "read",
+        "execute"
+      ],
+      "confirmation": "not_offered_in_v1",
+      "tasks": "not_offered_in_v1"
+    },
+    "2026-07-28": {
+      "handshake": "stateless+server/discover",
+      "tools": [
+        "status",
+        "read",
+        "execute"
+      ],
+      "confirmation": "not_offered_in_v1",
+      "tasks": "not_offered_in_v1"
+    }
+  },
+  "rule": "If a flow required by an operation is unavailable for the caller's era, refuse before accepting work."
+}

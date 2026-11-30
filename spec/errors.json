@@ -1,0 +1,86 @@
+{
+  "codes": [
+    {
+      "code": "invalid_argument",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Fix the named field; see help for the operation."
+    },
+    {
+      "code": "invalid_help",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Use help:'index' to list topics."
+    },
+    {
+      "code": "program_error",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "The program threw; check logs and operation declarations."
+    },
+    {
+      "code": "result_too_large",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Project fewer fields or use a window; see hint paths."
+    },
+    {
+      "code": "budget_exhausted",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Combine fewer operations or narrow the query."
+    },
+    {
+      "code": "deadline_exceeded",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "Narrow the query; partial output is never returned."
+    },
+    {
+      "code": "permission_denied",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Your grant does not cover this operation or resource."
+    },
+    {
+      "code": "grant_stale",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "Grant changed; call status and retry with fresh state."
+    },
+    {
+      "code": "cursor_invalid",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Cursor no longer valid for your grant or snapshot; restart the query."
+    },
+    {
+      "code": "capacity",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "Server busy; retry after retry_after_ms."
+    },
+    {
+      "code": "unsupported_in_era",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "This flow is unavailable for your protocol version."
+    },
+    {
+      "code": "runtime_unavailable",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "Sandbox self-checks failed; the server refuses to run programs."
+    },
+    {
+      "code": "malformed_request",
+      "retryable": false,
+      "mcp": "jsonrpc",
+      "hint": "Envelope or outer tool invalid."
+    }
+  ],
+  "rules": [
+    "Hints are fixed text or schema-derived field paths; never echo inputs, user-controlled keys or stack traces.",
+    "Invalid tool arguments are isError results; malformed envelopes and unknown outer tools are JSON-RPC errors."
+  ]
+}

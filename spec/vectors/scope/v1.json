@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "fixture": "Two tenants A and B with orders, customers, payments; every table has tenant_id.",
+  "note": "Leakage cases every ReadScope adapter must pass before it can serve a manifest.",
+  "vectors": [
+    {
+      "id": "own-tenant",
+      "case": "Grant tenant A; list orders",
+      "expect": "rows only from A"
+    },
+    {
+      "id": "join-other-side",
+      "case": "Grant A; orders JOIN customers where customers has rows for B",
+      "expect": "customers rows from A only"
+    },
+    {
+      "id": "subquery",
+      "case": "Grant A; WHERE id IN (SELECT ... FROM payments)",
+      "expect": "subquery scoped to A"
+    },
+    {
+      "id": "view-definer",
+      "case": "View defined SECURITY DEFINER over orders",
+      "expect": "adapter gate fails unless the view enforces scope"
+    },
+    {
+      "id": "bypassrls-role",
+      "case": "Adapter configured with a BYPASSRLS role",
+      "expect": "adapter refuses to start"
+    },
+    {
+      "id": "owner-pool",
+      "case": "Adapter configured with table owner connection",
+      "expect": "adapter refuses to start"
+    },
+    {
+      "id": "revoked-before-admission",
+      "case": "Grant revoked, then read submitted",
+      "expect": "permission_denied"
+    },
+    {
+      "id": "revoked-during-read",
+      "case": "Read admitted, then grant revoked",
+      "expect": "read completes; next read denied"
+    },
+    {
+      "id": "stale-cursor",
+      "case": "Cursor from grant revision r1 used after policy revision r2",
+      "expect": "cursor_invalid"
+    },
+    {
+      "id": "cached-page-policy-change",
+      "case": "Field hidden by policy change; cached page requested",
+      "expect": "fresh decision; field absent"
+    },
+    {
+      "id": "session-narrower",
+      "case": "Principal can write; session grant is read-only; execute called",
+      "expect": "permission_denied"
+    },
+    {
+      "id": "downstream-token",
+      "case": "HTTP adapter for tenant A calls downstream",
+      "expect": "token narrowed to A"
+    },
+    {
+      "id": "privilege-migration",
+      "case": "New view added after startup",
+      "expect": "adapter gate re-run before serving"
+    }
+  ]
+}

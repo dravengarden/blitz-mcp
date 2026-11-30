@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "numeric": {
+    "/input/limit": "int53",
+    "/input/ids/*": "int53",
+    "/input/amount": "decimal_string",
+    "/input/id": "id_string",
+    "/input/progress": "protocol_number"
+  },
+  "vectors": [
+    {
+      "id": "simple",
+      "description": "basic accept",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"o-1\",\"limit\":10}",
+      "expect": "accept",
+      "canonical": "{\"id\":\"o-1\",\"limit\":10}",
+      "digest": "sha256:73b200dd48a6ce77869466d232e1d70d6015845f469b440b4aad16d86761d24d"
+    },
+    {
+      "id": "key-order",
+      "description": "key order does not change digest",
+      "operation": "orders.find",
+      "raw": "{\"limit\":10,\"id\":\"o-1\"}",
+      "expect": "accept",
+      "canonical": "{\"id\":\"o-1\",\"limit\":10}",
+      "digest": "sha256:73b200dd48a6ce77869466d232e1d70d6015845f469b440b4aad16d86761d24d"
+    },
+    {
+      "id": "unicode",
+      "description": "non-ASCII strings pass through as UTF-8",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"订单-é\",\"limit\":1}",
+      "expect": "accept",
+      "canonical": "{\"id\":\"订单-é\",\"limit\":1}",
+      "digest": "sha256:92d146cd7be74d4e4ee2828a849e03b513453cd7650b8f93f20d5f6262464205"
+    },
+    {
+      "id": "utf16-key-order",
+      "description": "keys sorted by UTF-16 code units (U+FFFF sorts after U+1F600 surrogate pair)",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"x\",\"\\uffff\":\"a\",\"\\ud83d\\ude00\":\"b\"}",
+      "expect": "accept",
+      "canonical": "{\"id\":\"x\",\"😀\":\"b\",\"￿\":\"a\"}",
+      "digest": "sha256:fdffa7a80d1e43ef476a4ab8a304a29a038002dae995df675ee40da0766acd00"
+    },
+    {
+      "id": "escapes",
+      "description": "control characters are escaped canonically",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"a\\u0001b\\nc\"}",
+      "expect": "accept",
+      "canonical": "{\"id\":\"a\\u0001b\\nc\"}",
+      "digest": "sha256:f553fe545d7fa7f061cfeb34d276dd0d7d0a50aac163f5627f72d4f1608cc627"
+    },
+    {
+      "id": "int53-max",
+      "description": "largest accepted integer",
+      "operation": "orders.find",
+      "raw": "{\"limit\":9007199254740991}",
+      "expect": "accept",
+      "canonical": "{\"limit\":9007199254740991}",
+      "digest": "sha256:bc5dcd240346a143b17dbb5f827c612b81c7fc051c9b1ab682a8f45c87dce96e"
+    },
+    {
+      "id": "int53-min",
+      "description": "smallest accepted integer",
+      "operation": "orders.find",
+      "raw": "{\"limit\":-9007199254740991}",
+      "expect": "accept",
+      "canonical": "{\"limit\":-9007199254740991}",
+      "digest": "sha256:a0a778fe7513ef7d2c83b25c76fe93f6d671515fb40d9b9b75030b5eb031237e"
+    },
+    {
+      "id": "int-array",
+      "description": "wildcard grammar on array items",
+      "operation": "orders.find",
+      "raw": "{\"ids\":[1,2,3]}",
+      "expect": "accept",
+      "canonical": "{\"ids\":[1,2,3]}",
+      "digest": "sha256:9adcc990dd39afc163a1359ae5d42ad01cec77fb6a67ab82a7d160f9fe17de15"
+    },
+    {
+      "id": "decimal-string",
+      "description": "decimal amounts are strings",
+      "operation": "orders.find",
+      "raw": "{\"amount\":\"12.50\"}",
+      "expect": "accept",
+      "canonical": "{\"amount\":\"12.50\"}",
+      "digest": "sha256:c681e89312a2b6c4db26f0c06c4940c28bea679a539ae6487d012040e8291453"
+    },
+    {
+      "id": "null-vs-missing",
+      "description": "null is a value distinct from a missing field",
+      "operation": "orders.find",
+      "raw": "{\"id\":null}",
+      "expect": "accept",
+      "canonical": "{\"id\":null}",
+      "digest": "sha256:658237d8d202f9d45a6f0c7d61b97f1e9fc2c1f60446d899037ba5ca911c3956"
+    },
+    {
+      "id": "dup-key",
+      "description": "duplicate key rejected",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"a\",\"id\":\"b\"}",
+      "expect": "reject",
+      "reason": "duplicate_key"
+    },
+    {
+      "id": "dup-key-nested",
+      "description": "duplicate key rejected at depth",
+      "operation": "orders.find",
+      "raw": "{\"filter\":{\"x\":1,\"x\":2}}",
+      "expect": "reject",
+      "reason": "duplicate_key"
+    },
+    {
+      "id": "lone-surrogate",
+      "description": "lone high surrogate rejected",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"\\ud800\"}",
+      "expect": "reject",
+      "reason": "lone_surrogate"
+    },
+    {
+      "id": "lone-surrogate-key",
+      "description": "lone surrogate in a key rejected",
+      "operation": "orders.find",
+      "raw": "{\"\\udc00\":\"a\"}",
+      "expect": "reject",
+      "reason": "lone_surrogate"
+    },
+    {
+      "id": "int53-overflow",
+      "description": "2^53 rejected",
+      "operation": "orders.find",
+      "raw": "{\"limit\":9007199254740992}",
+      "expect": "reject",
+      "reason": "int53_out_of_range"
+    },
+    {
+      "id": "fraction-rounds",
+      "description": "fractional literal that binary64 would round to an allowed integer",
+      "operation": "orders.find",
+      "raw": "{\"limit\":9007199254740990.5}",
+      "expect": "reject",
+      "reason": "not_int53"
+    },
+    {
+      "id": "one-point-zero",
+      "description": "1.0 is not an int53 literal",
+      "operation": "orders.find",
+      "raw": "{\"limit\":1.0}",
+      "expect": "reject",
+      "reason": "not_int53"
+    },
+    {
+      "id": "exponent",
+      "description": "exponent form rejected",
+      "operation": "orders.find",
+      "raw": "{\"limit\":1e3}",
+      "expect": "reject",
+      "reason": "not_int53"
+    },
+    {
+      "id": "negative-zero",
+      "description": "-0 rejected",
+      "operation": "orders.find",
+      "raw": "{\"limit\":-0}",
+      "expect": "reject",
+      "reason": "negative_zero"
+    },
+    {
+      "id": "nan-literal",
+      "description": "non-JSON NaN rejected",
+      "operation": "orders.find",
+      "raw": "{\"limit\":NaN}",
+      "expect": "reject",
+      "reason": "non_json_constant"
+    },
+    {
+      "id": "undeclared-number",
+      "description": "number in a field without grammar rejected",
+      "operation": "orders.find",
+      "raw": "{\"other\":5}",
+      "expect": "reject",
+      "reason": "undeclared_number"
+    },
+    {
+      "id": "number-for-decimal",
+      "description": "number given for a decimal_string field",
+      "operation": "orders.find",
+      "raw": "{\"amount\":12.5}",
+      "expect": "reject",
+      "reason": "number_for_string_field"
+    },
+    {
+      "id": "bad-decimal",
+      "description": "malformed decimal string",
+      "operation": "orders.find",
+      "raw": "{\"amount\":\"1e5\"}",
+      "expect": "reject",
+      "reason": "not_decimal_string"
+    },
+    {
+      "id": "string-for-int",
+      "description": "string given for an int53 field",
+      "operation": "orders.find",
+      "raw": "{\"limit\":\"10\"}",
+      "expect": "reject",
+      "reason": "string_for_number_field"
+    },
+    {
+      "id": "protocol-number",
+      "description": "protocol numbers are never digested",
+      "operation": "orders.find",
+      "raw": "{\"progress\":0.5}",
+      "expect": "reject",
+      "reason": "protocol_number_not_digestible"
+    },
+    {
+      "id": "not-object",
+      "description": "arguments must be an object",
+      "operation": "orders.find",
+      "raw": "[1,2]",
+      "expect": "reject",
+      "reason": "arguments_not_object"
+    },
+    {
+      "id": "too-deep",
+      "description": "nesting deeper than 64",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"x\",\"n\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "expect": "reject",
+      "reason": "too_deep"
+    },
+    {
+      "id": "invalid-utf8",
+      "description": "invalid UTF-8 bytes rejected",
+      "operation": "orders.find",
+      "raw_base64": "eyJpZCI6Iv8ifQ==",
+      "expect": "reject",
+      "reason": "invalid_utf8"
+    }
+  ]
+}

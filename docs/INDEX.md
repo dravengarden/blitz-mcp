@@ -32,6 +32,11 @@ material**; the profile is a draft proposal, not yet a normative contract.
 - [ADR 0003: Aggressive version tracking behind explicit opt-in](adr/0003-version-policy.md)
 - [ADR 0004: Independent supervisor owns program lifecycle](adr/0004-sandbox-supervisor.md)
 
+## Contracts (draft)
+
+- [Machine-readable spec and vectors](../spec/README.md)
+- [Digest and numeric grammar v1](../spec/digest/v1.md)
+
 ## Plans and research
 
 - [Roadmap](roadmap.md)
