@@ -458,6 +458,12 @@ impl Runtime {
                 seccomp: false,
             },
         };
+        rt.checks.seccomp = crate::seccomp::SUPPORTED && rt.seccomp_probe();
+        if crate::seccomp::SUPPORTED && !rt.checks.seccomp {
+            // Every launch installs the filter; a failed probe means runs
+            // cannot be trusted (or cannot start) in any mode.
+            return Err("runtime_unavailable: seccomp_probe_failed".into());
+        }
         rt.checks.egress = rt.egress_probe();
         match rt.checks.egress {
             Egress::Reachable => return Err("runtime_unavailable: egress_reachable".into()),
@@ -476,6 +482,43 @@ impl Runtime {
             return Err(format!("runtime_unavailable: {}", missing.join(",")));
         }
         Ok(rt)
+    }
+
+    /// Positive evidence that the filter is in force inside the sandbox: the
+    /// sandboxed compiler embeds its own `/proc/self/status` as text, which
+    /// must report seccomp filter mode with at least one filter.
+    fn seccomp_probe(&mut self) -> bool {
+        let argv = self.bwrap(
+            &self.esbuild_mounts,
+            &[],
+            &[
+                self.tools.esbuild.display().to_string(),
+                "--bundle".into(),
+                "--format=esm".into(),
+                "--log-level=error".into(),
+                "--loader:=text".into(),
+            ],
+        );
+        let deadline = monotonic_ns().saturating_add(10_000_000_000);
+        let v = self.supervise(
+            &argv,
+            b"import s from \"/proc/self/status\"; export default s;\n",
+            256 << 20,
+            deadline,
+            1 << 20,
+            false,
+        );
+        if v["verdict"] != "completed" {
+            return false;
+        }
+        let Some(out) = b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
+            .and_then(|b| String::from_utf8(b).ok())
+        else {
+            return false;
+        };
+        // esbuild renders the file as a JS string literal with `\t`/`\n`.
+        let text = out.replace("\\t", "\t").replace("\\n", "\n");
+        crate::seccomp::status_reports_filter(&text)
     }
 
     /// Denied only if a listener on the host's non-loopback address is
@@ -613,6 +656,8 @@ impl Runtime {
             "--clearenv",
             "--cap-drop",
             "ALL",
+            "--seccomp",
+            crate::seccomp::FD_PLACEHOLDER,
             "--proc",
             "/proc",
             "--dev",

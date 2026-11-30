@@ -9,4 +9,6 @@ repository = "https://github.com/dravengarden/blitz-mcp"
 rust-version = "1.99"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# deny, not forbid: the only exemption is the seccomp filter test, which
+# must install the filter in a forked child. Production code has no unsafe.
+unsafe_code = "deny"

@@ -115,12 +115,13 @@ fn sandbox_end_to_end() {
         return;
     }
     let root = Root::new();
-    let refused = runtime(Mode::Production, &root).err().unwrap_or_default();
-    assert!(refused.contains("seccomp"), "{refused}");
-
-    let mut rt = runtime(Mode::Dev, &root).expect("dev runtime");
+    // Production requires every check: delegated cgroup, denied egress and a
+    // seccomp filter observed in force inside the sandbox.
+    let mut rt = runtime(Mode::Production, &root).expect("production runtime");
     assert!(
-        rt.checks.cgroup && rt.checks.egress == blitz_sandbox::runtime::Egress::Denied,
+        rt.checks.cgroup
+            && rt.checks.seccomp
+            && rt.checks.egress == blitz_sandbox::runtime::Egress::Denied,
         "{:?}",
         rt.checks
     );

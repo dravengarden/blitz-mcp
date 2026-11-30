@@ -43,6 +43,8 @@ const MAX_DIAGNOSTIC: u64 = 4096;
 pub const MAX_HORIZON: Duration = Duration::from_secs(600);
 /// Launcher exit status: the deadline passed before `exec`.
 pub const LAUNCH_EXPIRED: i32 = 95;
+/// The launcher could not prepare the seccomp filter descriptor.
+pub const LAUNCH_SECCOMP: i32 = 94;
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
 /// one absolute deadline can cross process boundaries.
@@ -280,8 +282,25 @@ pub fn launch_main(args: &[String]) -> ! {
     }
     use std::os::unix::process::CommandExt;
     // Everything but the final check and `exec` happens before the barrier.
-    let mut command = Command::new(&args[3]);
-    command.args(&args[4..]);
+    // A seccomp placeholder becomes an inheritable memfd holding the filter;
+    // the descriptor must stay open until `exec`.
+    let mut filter_fd = None;
+    let mut argv: Vec<String> = args[3..].to_vec();
+    if argv.iter().any(|a| a == crate::seccomp::FD_PLACEHOLDER) {
+        let Some(fd) = filter_memfd() else {
+            std::process::exit(LAUNCH_SECCOMP)
+        };
+        let n = std::os::fd::AsRawFd::as_raw_fd(&fd).to_string();
+        for a in argv
+            .iter_mut()
+            .filter(|a| *a == crate::seccomp::FD_PLACEHOLDER)
+        {
+            *a = n.clone();
+        }
+        filter_fd = Some(fd);
+    }
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
     let mut token = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -298,7 +317,24 @@ pub fn launch_main(args: &[String]) -> ! {
         std::process::exit(LAUNCH_EXPIRED);
     }
     let _ = command.exec();
+    drop(filter_fd);
     std::process::exit(99)
+}
+
+/// A memfd without `CLOEXEC`, positioned at 0, holding the seccomp program.
+fn filter_memfd() -> Option<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, SeekFrom, memfd_create, seek};
+    let bytes = crate::seccomp::program()?;
+    let fd = memfd_create("blitz-seccomp", MemfdFlags::empty()).ok()?;
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        match rustix::io::write(&fd, rest) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => rest = &rest[n..],
+        }
+    }
+    seek(&fd, SeekFrom::Start(0)).ok()?;
+    Some(fd)
 }
 
 impl Delegated {

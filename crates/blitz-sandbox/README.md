@@ -84,11 +84,34 @@ missing positive control (no non-loopback address) is tolerated, and only in
 `Mode::Dev`. Egress is denied when a listener on the host's non-loopback address
 must be reachable from the host (positive control) yet unreachable from the
 sandbox, a loopback listener must be unreachable too, and neither may see a
-connection. **seccomp is not
-implemented**, so `Mode::Production` refuses to start; only the explicitly
-unsafe `Mode::Dev` runs.
+connection.
+
+Every sandboxed process runs under a seccomp-BPF filter (`src/seccomp.rs`).
+The trusted launcher builds the program, hands it to bubblewrap as an
+inheritable memfd (`--seccomp FD`), and bubblewrap installs it with
+`no_new_privs` after its own setup and immediately before `exec`. The policy
+is default-allow with a fixed denylist of kernel surface a read program never
+needs: a foreign syscall ABI (other `AUDIT_ARCH`, x32) kills the process;
+namespace, mount, module, keyring, `bpf`, `perf_event_open`, `io_uring`,
+`ptrace`, `process_vm_*`, `userfaultfd`, clock-setting and similar calls fail
+with `EPERM`; `clone` with any namespace flag fails with `EPERM` and `clone3`
+with `ENOSYS`; `socket` outside `AF_UNIX`/`AF_INET`/`AF_INET6`/`AF_NETLINK`
+fails with `EAFNOSUPPORT`; `ioctl` `TIOCSTI`/`TIOCLINUX` and non-query
+`personality` fail with `EPERM`. At start-up the runtime requires positive
+evidence that the filter is in force inside the sandbox (the sandboxed
+compiler embeds its own `/proc/self/status`, which must report filter mode
+with at least one filter); without it the runtime refuses to start in every
+mode. Only x86-64 and aarch64 have a filter; elsewhere `Mode::Production`
+refuses to start and only the explicitly unsafe `Mode::Dev` runs.
+
+`Mode::Production` requires a delegated cgroup, denied egress (a positive
+control) and the observed filter.
 
 ## Not yet guaranteed (provisional)
+
+- The seccomp policy is a denylist, not an allowlist derived from workerd's
+  actual syscall profile; it narrows kernel attack surface but does not
+  prove the remaining allowed set minimal.
 
 - Gates for delayed launch, delayed timer, caller loss, supervisor loss and
   overlapping supervisor generations are not yet automated tests. The run

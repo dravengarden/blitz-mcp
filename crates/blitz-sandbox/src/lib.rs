@@ -7,12 +7,13 @@
 //! - [`broker`]: HMAC-authenticated broker endpoint using the core's strict
 //!   ingress, call-id and budget rules.
 //!
-//! Not yet implemented: seccomp filtering (reported by the self-check; the
-//! runtime therefore refuses production mode).
+//! - [`seccomp`]: the seccomp-BPF denylist every sandboxed process runs
+//!   under; the runtime verifies it is in force before production use.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod b64;
 pub mod broker;
 pub mod runtime;
+pub mod seccomp;
 pub mod supervisor;

@@ -57,7 +57,7 @@ flat tools and existing code-mode implementations.
 | [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
 | [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
 | [`crates/blitz-core/`](crates/blitz-core/) | Trusted core building blocks (P1, in progress): strict raw ingress and digests, authenticated frame protocol, run budgets |
-| [`crates/blitz-sandbox/`](crates/blitz-sandbox/) | Supervisor, workerd runtime in bubblewrap, JS shim and broker (P1, in progress; production mode blocked on seccomp) |
+| [`crates/blitz-sandbox/`](crates/blitz-sandbox/) | Supervisor, workerd runtime in bubblewrap, JS shim and broker (P1, in progress; production mode with seccomp denylist, pending consolidated review) |
 | [`crates/blitz-server/`](crates/blitz-server/) | MCP server (rmcp 3.12): `status` and `read`, both protocol eras |
 | [`crates/blitz-commerce-demo/`](crates/blitz-commerce-demo/) | Runnable demo server over the synthetic commerce fixture |
 | [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation and the reference generator (`blitz-gen`) for program-facing TS declarations and help |
