@@ -8,6 +8,9 @@ const PROGRAM_CODES = new Set([
   "program_error", "undefined", "non_finite", "negative_zero", "not_int53", "int53_out_of_range", "bigint",
   "non_plain", "accessor", "non_enumerable", "cycle", "undeclared_number", "number_for_string_field",
   "string_for_number_field", "not_decimal_string", "id_too_long", "lone_surrogate", "arguments_not_object",
+  // Native validation of a grammar-declared pointer holding a non-grammar
+  // value kind (mirrors the broker's check).
+  "invalid_argument",
 ]);
 const MAX_PATH = 512;
 const MAX_DEPTH = 64;

@@ -93,11 +93,56 @@ fn plain_absolute(p: &Path) -> Option<String> {
     ok.then(|| p.to_str().map(str::to_owned)).flatten()
 }
 
+/// Which host objects a stage may mount. Read-only tool mounts must be
+/// canonical store paths; binds may only place run files (inside the run
+/// root) at the fixed run locations, or the host CA bundle at its path.
+pub struct MountPolicy {
+    pub store: PathBuf,
+    pub run_root: PathBuf,
+    pub ca: Option<PathBuf>,
+}
+
+/// Fixed in-sandbox locations for run files.
+pub const RUN_FILES: &str = "/run/blitz";
+pub const BROKER_SOCKET: &str = "/sock/broker.sock";
+pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+impl MountPolicy {
+    /// `path` exactly as given is canonical and strictly inside `root`.
+    fn canonical_within(path: &Path, root: &Path) -> bool {
+        path != root
+            && path.starts_with(root)
+            && std::fs::canonicalize(path).is_ok_and(|c| c == path)
+    }
+
+    fn allows(&self, stage: &Stage) -> bool {
+        let ro = stage
+            .ro
+            .iter()
+            .all(|m| Self::canonical_within(m, &self.store));
+        let binds = stage.binds.iter().all(|(src, dst)| match dst.to_str() {
+            Some(RUN_FILES | BROKER_SOCKET) => Self::canonical_within(src, &self.run_root),
+            Some(CA_BUNDLE) => self.ca.as_deref() == Some(src.as_path()),
+            _ => false,
+        });
+        // The command must come from a mounted tool closure.
+        let command = stage
+            .command
+            .first()
+            .is_some_and(|c| stage.ro.iter().any(|m| Path::new(c).starts_with(m)));
+        ro && binds && command
+    }
+}
+
 impl Stage {
-    /// The bubblewrap command line: pinned binary, fixed containment
-    /// options, read-only mounts, then the command.
-    fn argv(&self, bwrap: &Path) -> Option<Vec<String>> {
-        let mut a = vec![bwrap.to_str()?.to_owned()];
+    /// The bubblewrap command line: pinned binary (a descriptor path),
+    /// fixed containment options, authorized read-only mounts, then the
+    /// command.
+    fn argv(&self, bwrap: &str, policy: &MountPolicy) -> Option<Vec<String>> {
+        if !policy.allows(self) {
+            return None;
+        }
+        let mut a = vec![bwrap.to_owned()];
         a.extend(CONTAINMENT.iter().map(|s| (*s).to_owned()));
         let unique: std::collections::BTreeSet<&PathBuf> = self.ro.iter().collect();
         for m in unique {
@@ -120,11 +165,28 @@ impl Stage {
     }
 }
 
-/// Whether `path` is a native ELF executable (a script would run through an
-/// interpreter that cannot reopen a close-on-exec descriptor path).
+/// Whether `file` is an executable ELF image for this host: 64-bit,
+/// little-endian, `ET_EXEC`/`ET_DYN`, this machine, with an execute bit (a
+/// script would run through an interpreter that cannot reopen a
+/// close-on-exec descriptor path; a foreign image through a binfmt handler).
 fn is_elf(file: &std::fs::File) -> bool {
-    let mut magic = [0u8; 4];
-    rustix::io::pread(file, &mut magic, 0).is_ok_and(|n| n == 4) && magic == *b"\x7fELF"
+    #[cfg(target_arch = "x86_64")]
+    const MACHINE: u16 = 62;
+    #[cfg(target_arch = "aarch64")]
+    const MACHINE: u16 = 183;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const MACHINE: u16 = u16::MAX;
+    let mut h = [0u8; 20];
+    let read = rustix::io::pread(file, &mut h, 0).is_ok_and(|n| n == h.len());
+    let e_type = u16::from_le_bytes([h[16], h[17]]);
+    let e_machine = u16::from_le_bytes([h[18], h[19]]);
+    let exec = file.metadata().is_ok_and(|m| m.mode() & 0o111 != 0);
+    read && h[..4] == *b"\x7fELF"
+        && h[4] == 2
+        && h[5] == 1
+        && matches!(e_type, 2 | 3)
+        && e_machine == MACHINE
+        && exec
 }
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
@@ -278,8 +340,10 @@ pub struct Delegated {
     launcher: PathBuf,
     /// (dev, inode) of the launcher executable recorded at start-up.
     launcher_id: (u64, u64),
-    /// Canonical bubblewrap executable pinned at start-up.
-    bwrap: PathBuf,
+    /// Bubblewrap opened at start-up without close-on-exec: launchers inherit
+    /// it and execute that inode through `/proc/self/fd`.
+    bwrap: std::os::fd::OwnedFd,
+    mounts: MountPolicy,
     /// The launcher opened at start-up; every launch executes this inode
     /// through `/proc/self/fd`, never a re-resolved path.
     launcher_file: std::fs::File,
@@ -351,26 +415,43 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// `--launch` mode: move into the run group, prepare the command, wait for
 /// the barrier token on stdin (read byte by byte so the payload that follows
 /// stays unread), re-check the absolute deadline, then exec the command.
-/// Exit 94: seccomp filter, descriptor or watchdog preparation; 95: deadline
+/// Exit 94: seccomp filter or descriptor preparation; 95: deadline
 /// passed; 96: usage; 97: placement; 98: barrier; 99: exec.
-/// `--watchdog` mode: sleep until the absolute CLOCK_MONOTONIC instant,
-/// then kill the run group through `cgroup.kill`.
+/// `--watchdog` mode: hold the run group's `cgroup.kill` (an inherited
+/// descriptor, reopened through `/proc/self/fd` so the kill reaches that
+/// exact group even if its path changes), report `armed`, sleep until the
+/// absolute CLOCK_MONOTONIC instant, then kill the group (retrying).
 pub fn watchdog_main(args: &[String]) -> ! {
-    let (Some(kill), Some(at)) = (
-        args.first(),
+    let (Some(fd), Some(at)) = (
+        args.first().and_then(|d| d.parse::<u32>().ok()),
         args.get(1).and_then(|d| d.parse::<u64>().ok()),
     ) else {
         std::process::exit(96)
     };
-    loop {
-        let now = monotonic_ns();
-        if now >= at {
-            break;
-        }
-        std::thread::sleep(Duration::from_nanos(at - now));
+    let Ok(mut kill) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/self/fd/{fd}"))
+    else {
+        std::process::exit(97)
+    };
+    let mut out = std::io::stdout();
+    if out.write_all(b"armed\n").and_then(|_| out.flush()).is_err() {
+        std::process::exit(97)
     }
-    let _ = std::fs::write(kill, "1");
-    std::process::exit(0)
+    let ts = rustix::time::Timespec {
+        tv_sec: (at / 1_000_000_000) as i64,
+        tv_nsec: (at % 1_000_000_000) as _,
+    };
+    while monotonic_ns() < at {
+        let _ = rustix::thread::clock_nanosleep_absolute(rustix::thread::ClockId::Monotonic, &ts);
+    }
+    for _ in 0..50 {
+        if kill.write_all(b"1").is_ok() {
+            std::process::exit(0)
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::process::exit(1)
 }
 
 pub fn launch_main(args: &[String]) -> ! {
@@ -391,44 +472,27 @@ pub fn launch_main(args: &[String]) -> ! {
     // Everything but the final check and `exec` happens before the barrier.
     // A seccomp placeholder becomes an inheritable memfd holding the filter;
     // the descriptor must stay open until `exec`.
-    // Every launch is filtered: a command without the placeholder is refused.
+    // Every launch is filtered: the supervisor-owned argument after the
+    // first `--seccomp` must be the placeholder; nothing else is rewritten.
     let mut argv: Vec<String> = args[3..].to_vec();
-    if !argv.iter().any(|a| a == crate::seccomp::FD_PLACEHOLDER) {
+    let Some(slot) = argv
+        .iter()
+        .position(|a| a == "--seccomp")
+        .map(|i| i + 1)
+        .filter(|&i| {
+            argv.get(i)
+                .is_some_and(|a| a == crate::seccomp::FD_PLACEHOLDER)
+        })
+    else {
         std::process::exit(LAUNCH_SECCOMP)
-    }
+    };
     let Some(filter_fd) = filter_memfd() else {
         std::process::exit(LAUNCH_SECCOMP)
     };
     let raw = std::os::fd::AsRawFd::as_raw_fd(&filter_fd);
-    for a in argv
-        .iter_mut()
-        .filter(|a| *a == crate::seccomp::FD_PLACEHOLDER)
-    {
-        *a = raw.to_string();
-    }
+    argv[slot] = raw.to_string();
     // Nothing but stdio and the filter crosses `exec`.
     if !cloexec_except(raw) {
-        std::process::exit(LAUNCH_SECCOMP)
-    }
-    // An independent run-wide deadline that holds even if the supervisor
-    // stalls: a watchdog in the run group (invisible from the sandbox's PID
-    // namespace) kills the whole group shortly after the deadline. The
-    // supervisor's own kill at the deadline normally removes it first.
-    let kill = Path::new(procs).with_file_name("cgroup.kill");
-    let watchdog = Command::new("/proc/self/exe")
-        .arg("--watchdog")
-        .arg(&kill)
-        .arg(
-            deadline
-                .saturating_add(WATCHDOG_GRACE.as_nanos() as u64)
-                .to_string(),
-        )
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if watchdog.is_err() {
         std::process::exit(LAUNCH_SECCOMP)
     }
     let mut command = Command::new(&argv[0]);
@@ -507,11 +571,21 @@ impl Delegated {
     /// `cgroup.kill` empties a populated group before reporting ready.
     /// `launcher` is the trusted executable implementing `--launch`; its
     /// identity is recorded now and every launch refuses a changed file.
-    pub fn init(launcher: &Path, bwrap: &Path) -> Result<Self, &'static str> {
+    pub fn init(launcher: &Path, bwrap: &Path, run_root: &Path) -> Result<Self, &'static str> {
         let bwrap = std::fs::canonicalize(bwrap).map_err(|_| "bwrap_unavailable")?;
-        if !std::fs::File::open(&bwrap).is_ok_and(|f| is_elf(&f)) {
+        let bwrap: std::os::fd::OwnedFd = rustix::fs::open(&bwrap, OFlags::RDONLY, Mode::empty())
+            .map_err(|_| "bwrap_unavailable")?;
+        let bwrap_file = std::fs::File::from(bwrap.try_clone().map_err(|_| "bwrap_unavailable")?);
+        if !is_elf(&bwrap_file) {
             return Err("bwrap_unavailable");
         }
+        drop(bwrap_file);
+        let run_root = std::fs::canonicalize(run_root).map_err(|_| "run_root_unavailable")?;
+        let mounts = MountPolicy {
+            store: PathBuf::from("/nix/store"),
+            run_root,
+            ca: std::fs::canonicalize(CA_BUNDLE).ok(),
+        };
         let launcher = std::fs::canonicalize(launcher).map_err(|_| "launcher_unavailable")?;
         let launcher_id = file_id(&launcher).ok_or("launcher_unavailable")?;
         let launcher_file = std::fs::File::open(&launcher).map_err(|_| "launcher_unavailable")?;
@@ -547,6 +621,7 @@ impl Delegated {
             launcher_id,
             launcher_file,
             bwrap,
+            mounts,
             instance: random_hex(8)?,
             next: 0,
             healthy: true,
@@ -646,7 +721,11 @@ impl Delegated {
             return Verdict::Invalid("max_output");
         }
         // Containment is built here, never taken from the caller.
-        let Some(argv) = stage.argv(&self.bwrap) else {
+        let bwrap = format!(
+            "/proc/self/fd/{}",
+            std::os::fd::AsRawFd::as_raw_fd(&self.bwrap)
+        );
+        let Some(argv) = stage.argv(&bwrap, &self.mounts) else {
             return Verdict::Invalid("stage");
         };
         if file_id(&self.launcher) != Some(self.launcher_id) {
@@ -682,6 +761,15 @@ impl Delegated {
             "/proc/self/fd/{}",
             std::os::fd::AsRawFd::as_raw_fd(&self.launcher_file)
         ));
+        // The watchdog runs in this supervisor's own cgroup (outside the
+        // run's limits and OOM domain) and must be armed before launch.
+        let Some(mut watchdog) = arm_watchdog(&held, &group, limits.deadline_ns, deadline) else {
+            if !group.release() {
+                self.healthy = false;
+                self.failed_groups.push(group);
+            }
+            return Verdict::ContainmentFailure("watchdog");
+        };
         let candidate = launch_and_wait(
             &held,
             &group,
@@ -691,6 +779,10 @@ impl Delegated {
             deadline,
             &mut self.orphans,
         );
+        let _ = watchdog.kill();
+        if !reap(&mut watchdog) {
+            self.orphans.push(watchdog);
+        }
         if !group.kill()
             || !wait_populated(&group, false, Instant::now() + CLEANUP)
             || !group.release()
@@ -721,6 +813,53 @@ fn read_bounded<R: Read + Send + 'static>(r: R, cap: u64) -> mpsc::Receiver<Vec<
         let _ = tx.send(buf);
     });
     rx
+}
+
+/// Spawn the watchdog holding the group's `cgroup.kill` (opened through the
+/// held group directory; the only inheritable copy is closed right after the
+/// spawn) and wait for it to report `armed`.
+fn arm_watchdog(
+    launcher: &Path,
+    group: &Group,
+    deadline_ns: u64,
+    deadline: Instant,
+) -> Option<Child> {
+    let kill: std::os::fd::OwnedFd =
+        rustix::fs::openat(&group.dir, "cgroup.kill", OFlags::WRONLY, Mode::empty()).ok()?;
+    let at = deadline_ns.saturating_add(WATCHDOG_GRACE.as_nanos() as u64);
+    let spawned = Command::new(launcher)
+        .arg("--watchdog")
+        .arg(std::os::fd::AsRawFd::as_raw_fd(&kill).to_string())
+        .arg(at.to_string())
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    drop(kill);
+    let mut child = spawned.ok()?;
+    // Read exactly the readiness line; the watchdog keeps running (and its
+    // stdout open) afterwards.
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = [0u8; 6];
+        let _ = tx.send(stdout.read_exact(&mut line).is_ok() && &line == b"armed\n");
+    });
+    let armed = rx
+        .recv_timeout(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(CLEANUP),
+        )
+        .unwrap_or(false);
+    if armed {
+        Some(child)
+    } else {
+        let _ = child.kill();
+        let _ = reap(&mut child);
+        None
+    }
 }
 
 fn launch_and_wait(
@@ -849,31 +988,62 @@ fn launch_and_wait(
 mod tests {
     use super::*;
 
-    fn stage(ro: &[&str], binds: &[(&str, &str)], command: &[&str]) -> Stage {
-        Stage {
-            ro: ro.iter().map(PathBuf::from).collect(),
-            binds: binds
-                .iter()
-                .map(|(s, d)| (PathBuf::from(s), PathBuf::from(d)))
-                .collect(),
-            command: command.iter().map(|c| (*c).to_owned()).collect(),
+    struct Fixture {
+        root: PathBuf,
+        policy: MountPolicy,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("blitz-stage-{}", random_hex(8).unwrap()));
+            std::fs::create_dir(&root).unwrap();
+            let root = std::fs::canonicalize(&root).unwrap();
+            for d in ["store/tool/bin", "runs/r/code", "runs/r/sock", "elsewhere"] {
+                std::fs::create_dir_all(root.join(d)).unwrap();
+            }
+            let policy = MountPolicy {
+                store: root.join("store"),
+                run_root: root.join("runs"),
+                ca: None,
+            };
+            Self { root, policy }
+        }
+        fn p(&self, rel: &str) -> String {
+            self.root.join(rel).display().to_string()
+        }
+        fn stage(&self, ro: &[&str], binds: &[(&str, &str)], command: &[&str]) -> Stage {
+            Stage {
+                ro: ro.iter().map(|r| PathBuf::from(self.p(r))).collect(),
+                binds: binds
+                    .iter()
+                    .map(|(s, d)| (PathBuf::from(self.p(s)), PathBuf::from(d)))
+                    .collect(),
+                command: command.iter().map(|c| self.p(c)).collect(),
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
     #[test]
     fn stages_always_start_with_the_fixed_containment() {
-        let argv = stage(
-            &["/nix/store/x"],
-            &[("/run/a", "/b")],
-            &["/nix/store/x/bin/t", "--share-net"],
-        )
-        .argv(Path::new("/nix/store/bw/bin/bwrap"))
-        .unwrap();
-        assert_eq!(argv[0], "/nix/store/bw/bin/bwrap");
+        let f = Fixture::new();
+        let mut st = f.stage(
+            &["store/tool"],
+            &[("runs/r/code", RUN_FILES)],
+            &["store/tool/bin"],
+        );
+        st.command.push("--share-net".into());
+        let argv = st.argv("/proc/self/fd/7", &f.policy).unwrap();
+        assert_eq!(argv[0], "/proc/self/fd/7");
         assert_eq!(&argv[1..=CONTAINMENT.len()], CONTAINMENT.map(str::to_owned));
-        // Caller-supplied words only appear after the command path.
-        let cmd = argv.iter().position(|a| a == "/nix/store/x/bin/t").unwrap();
-        assert_eq!(&argv[cmd..], ["/nix/store/x/bin/t", "--share-net"]);
+        let exe = f.p("store/tool/bin");
+        let cmd = argv.iter().position(|a| *a == exe).unwrap();
+        assert_eq!(argv[cmd + 1], "--share-net");
         assert!(
             argv[..cmd].iter().filter(|a| a.starts_with("--")).all(|a| {
                 CONTAINMENT.contains(&a.as_str()) || a == "--ro-bind" || a == "--chdir"
@@ -882,12 +1052,56 @@ mod tests {
     }
 
     #[test]
-    fn stages_refuse_relative_or_dotted_paths() {
-        let bw = Path::new("/bin/bwrap");
-        assert!(stage(&["nix/store"], &[], &["/t"]).argv(bw).is_none());
-        assert!(stage(&["/nix/../etc"], &[], &["/t"]).argv(bw).is_none());
-        assert!(stage(&[], &[("/a", "b")], &["/t"]).argv(bw).is_none());
-        assert!(stage(&[], &[], &["t"]).argv(bw).is_none());
-        assert!(stage(&[], &[], &[]).argv(bw).is_none());
+    fn stages_mount_only_authorized_objects() {
+        let f = Fixture::new();
+        let bw = "/proc/self/fd/7";
+        let ok = |st: Stage| st.argv(bw, &f.policy).is_some();
+        assert!(ok(f.stage(
+            &["store/tool"],
+            &[("runs/r/sock", BROKER_SOCKET)],
+            &["store/tool/bin"]
+        )));
+        // Outside the store, the store root itself, or a dotted path.
+        assert!(!ok(f.stage(&["elsewhere"], &[], &["elsewhere"])));
+        assert!(!ok(f.stage(&["store"], &[], &["store/tool/bin"])));
+        assert!(!ok(f.stage(
+            &["store/tool/../tool"],
+            &[],
+            &["store/tool/bin"]
+        )));
+        // Binds: only run files, only at the fixed destinations.
+        assert!(!ok(f.stage(
+            &["store/tool"],
+            &[("elsewhere", RUN_FILES)],
+            &["store/tool/bin"]
+        )));
+        assert!(!ok(f.stage(
+            &["store/tool"],
+            &[("runs/r/code", "/proc")],
+            &["store/tool/bin"]
+        )));
+        assert!(!ok(f.stage(
+            &["store/tool"],
+            &[("runs", RUN_FILES)],
+            &["store/tool/bin"]
+        )));
+        assert!(!ok(f.stage(
+            &["store/tool"],
+            &[("runs/r/code", CA_BUNDLE)],
+            &["store/tool/bin"]
+        )));
+        // The command must come from a mounted closure.
+        assert!(!ok(f.stage(&["store/tool"], &[], &["elsewhere"])));
+        assert!(!ok(f.stage(&["store/tool"], &[], &[])));
+    }
+
+    #[test]
+    fn only_native_executables_pass_the_elf_check() {
+        let exe = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert!(is_elf(&exe));
+        let f = Fixture::new();
+        let script = f.root.join("script");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        assert!(!is_elf(&std::fs::File::open(&script).unwrap()));
     }
 }

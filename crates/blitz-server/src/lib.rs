@@ -15,9 +15,10 @@
 use std::sync::{Arc, Mutex};
 
 use blitz_manifest::Manifest;
-/// The authenticated session grant this server serves: reported by `status`
-/// and bound into every run, so the integrator's grant decisions are made
-/// for (and intersected with) exactly this session's grant.
+/// The authenticated session grant: resolved from the server's
+/// [`GrantProvider`] for every `status` and at the start of every run, and
+/// bound into that run, so the integrator's grant decisions are made for
+/// (and intersected with) exactly that snapshot of the session's grant.
 pub use blitz_sandbox::broker::Grant;
 use blitz_sandbox::broker::Handler;
 use blitz_sandbox::runtime::{Outcome, RunLimits, Runtime};
@@ -67,13 +68,29 @@ pub fn error_payload(code: &str, path: Option<&str>) -> Value {
     json!({ "error": error })
 }
 
+/// Source of the session's current authenticated grant. Consulted for every
+/// `status` and once at the start of every run (after the run is admitted to
+/// the runtime), so a grant revision change (narrowing, revocation) applies
+/// to the next run; a run keeps the snapshot it started with. Must be cheap
+/// and must not block for long: it runs on the request path.
+pub trait GrantProvider: Send + Sync {
+    fn current(&self) -> Grant;
+}
+
+/// A fixed grant (for example a demo or a single-session stdio process).
+impl GrantProvider for Grant {
+    fn current(&self) -> Grant {
+        self.clone()
+    }
+}
+
 pub struct BlitzServer {
     manifest: Manifest,
     help: Value,
     runtime: Arc<Mutex<Runtime>>,
     handler: Arc<dyn Handler>,
     limits: RunLimits,
-    grant: Grant,
+    grants: Arc<dyn GrantProvider>,
 }
 
 impl BlitzServer {
@@ -82,7 +99,7 @@ impl BlitzServer {
         runtime: Runtime,
         handler: Arc<dyn Handler>,
         limits: RunLimits,
-        grant: Grant,
+        grants: Arc<dyn GrantProvider>,
     ) -> Self {
         let help = blitz_manifest::help(&manifest);
         Self {
@@ -91,17 +108,12 @@ impl BlitzServer {
             runtime: Arc::new(Mutex::new(runtime)),
             handler,
             limits,
-            grant,
+            grants,
         }
     }
 
     fn status(&self) -> Value {
-        json!({
-            "server_revision": self.manifest.server_revision,
-            "help_revision": self.manifest.revision,
-            "features": {"read": true, "execute": false},
-            "grant": {"mode": "read", "revision": self.grant.revision, "scopes": self.grant.scopes},
-        })
+        status_payload(&self.manifest, &self.grants.current())
     }
 
     /// `help` topics: "index", or one topic name from the index.
@@ -139,15 +151,19 @@ impl BlitzServer {
                     return error_payload("invalid_argument", None);
                 }
                 let (program, language) = (p.to_owned(), language.to_owned());
-                let (runtime, handler, limits, manifest, grant) = (
+                let (runtime, handler, limits, manifest, grants) = (
                     self.runtime.clone(),
                     self.handler.clone(),
                     self.limits.clone(),
                     self.manifest.clone(),
-                    self.grant.clone(),
+                    self.grants.clone(),
                 );
                 let outcome = tokio::task::spawn_blocking(move || {
                     let mut rt = runtime.lock().map_err(|_| ())?;
+                    // Resolved once the run holds the runtime, so a run
+                    // queued behind another sees the latest revision; the
+                    // snapshot then stays fixed for the whole run.
+                    let grant = grants.current();
                     Ok::<_, ()>(rt.run(&program, &language, &manifest, handler, &grant, &limits))
                 })
                 .await;
@@ -166,6 +182,16 @@ impl BlitzServer {
             }
         }
     }
+}
+
+/// `status` payload for one resolved grant.
+fn status_payload(manifest: &Manifest, grant: &Grant) -> Value {
+    json!({
+        "server_revision": manifest.server_revision,
+        "help_revision": manifest.revision,
+        "features": {"read": true, "execute": false},
+        "grant": {"mode": "read", "revision": grant.revision, "scopes": grant.scopes},
+    })
 }
 
 fn result(v: Value) -> CallToolResponse {
@@ -206,5 +232,47 @@ impl ServerHandler for BlitzServer {
             "read" => Ok(result(self.read(&args).await)),
             _ => Err(ErrorData::invalid_params("unknown tool", None)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::RwLock;
+
+    /// A provider whose grant the test changes between requests.
+    struct Live(RwLock<Grant>);
+
+    impl GrantProvider for Live {
+        fn current(&self) -> Grant {
+            self.0.read().unwrap().clone()
+        }
+    }
+
+    fn grant(revision: &str, scopes: &[&str]) -> Grant {
+        Grant {
+            session: "s".into(),
+            revision: revision.into(),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn status_follows_the_current_grant_revision() {
+        let manifest =
+            blitz_manifest::parse(include_bytes!("../../../examples/commerce/manifest.json"))
+                .unwrap();
+        let live = Live(RwLock::new(grant("1", &["tenant:A"])));
+        let s = status_payload(&manifest, &live.current());
+        assert_eq!(s["grant"]["revision"], "1");
+        assert_eq!(s["grant"]["scopes"], json!(["tenant:A"]));
+        // A revocation is visible at the next resolution.
+        *live.0.write().unwrap() = grant("2", &[]);
+        let s = status_payload(&manifest, &live.current());
+        assert_eq!(s["grant"]["revision"], "2");
+        assert_eq!(s["grant"]["scopes"], json!([]));
+        // A fixed grant is its own provider.
+        let fixed: Arc<dyn GrantProvider> = Arc::new(grant("3", &["x"]));
+        assert_eq!(fixed.current().revision, "3");
     }
 }

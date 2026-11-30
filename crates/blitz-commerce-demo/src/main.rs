@@ -11,8 +11,10 @@
 //! returns). One usage counter per call accumulates every row and backend
 //! byte read across all of its statements (including rows read but not
 //! returned, such as a paginator's lookahead row) and is reported on success
-//! and on every failure. This is a demo adapter, not a gated ReadScope
-//! adapter.
+//! and on every failure. Each fetched row is measured whole, as borrowed
+//! cells, and checked against the call's reservation before any cell is
+//! copied into host memory; a deterministic overrun is `result_too_large`.
+//! This is a demo adapter, not a gated ReadScope adapter.
 
 #![forbid(unsafe_code)]
 
@@ -143,29 +145,41 @@ impl Commerce {
             match rows.next() {
                 Ok(Some(row)) => {
                     usage.rows += 1;
-                    let mut obj = Map::new();
+                    // Measure the whole fetched row as borrowed cells first,
+                    // so every column is charged whatever fails later.
+                    let mut cells = Vec::with_capacity(columns.len());
+                    let mut unreadable = false;
                     for (i, c) in columns.iter().enumerate() {
-                        // Charge the cell as read, before any conversion
-                        // can fail.
-                        let cell = row.get_ref(i).map_err(|_| usage.fail("backend_error"))?;
-                        usage.bytes = usage.bytes.saturating_add(cell_bytes(c, cell));
-                        obj.insert(
-                            (*c).to_owned(),
-                            match cell {
-                                ValueRef::Null => Value::Null,
-                                ValueRef::Integer(n) => json!(n),
-                                ValueRef::Text(t) => match std::str::from_utf8(t) {
-                                    Ok(t) => json!(t),
-                                    Err(_) => return Err(usage.fail("backend_error")),
-                                },
-                                _ => return Err(usage.fail("backend_error")),
+                        match row.get_ref(i) {
+                            Ok(cell) => {
+                                usage.bytes = usage.bytes.saturating_add(cell_bytes(c, cell));
+                                cells.push(cell);
+                            }
+                            Err(_) => unreadable = true,
+                        }
+                    }
+                    if unreadable {
+                        return Err(usage.fail("backend_error"));
+                    }
+                    // Enforce the reservation before copying anything: the
+                    // overrun is a property of the data, not of capacity.
+                    if usage.rows > ctx.max_rows || usage.bytes > ctx.max_bytes {
+                        return Err(usage.fail("result_too_large"));
+                    }
+                    let mut obj = Map::new();
+                    for (c, cell) in columns.iter().zip(cells) {
+                        let v = match cell {
+                            ValueRef::Null => Value::Null,
+                            ValueRef::Integer(n) => json!(n),
+                            ValueRef::Text(t) => match std::str::from_utf8(t) {
+                                Ok(t) => json!(t),
+                                Err(_) => return Err(usage.fail("backend_error")),
                             },
-                        );
+                            _ => return Err(usage.fail("backend_error")),
+                        };
+                        obj.insert((*c).to_owned(), v);
                     }
                     out.push(Value::Object(obj));
-                    if usage.rows > ctx.max_rows || usage.bytes > ctx.max_bytes {
-                        return Err(usage.fail("capacity"));
-                    }
                 }
                 Ok(None) => return Ok(out),
                 // Interrupted by the deadline: the query has stopped.
@@ -181,12 +195,18 @@ impl Commerce {
         ctx: &CallContext,
         usage: &mut Usage,
     ) -> Result<Output, HandlerError> {
+        // The page plus its lookahead row must fit the row reservation.
+        // With a single granted row there is no room for a lookahead: page
+        // one row at a time and offer a cursor whenever the page is full
+        // (the next page may then be empty).
+        let max_rows = i64::try_from(ctx.max_rows).unwrap_or(i64::MAX);
         let limit = args
             .get("limit")
             .and_then(Value::as_i64)
             .unwrap_or(DEFAULT_LIMIT)
             .clamp(1, 500)
-            .min(ctx.max_rows.saturating_sub(1).max(1) as i64);
+            .min(max_rows.saturating_sub(1).max(1));
+        let lookahead = limit < max_rows;
         let offset: i64 = match args.get("cursor").and_then(Value::as_str) {
             None => 0,
             Some(c) => c
@@ -206,12 +226,14 @@ impl Commerce {
             params.push(v);
         }
         sql.push_str(" ORDER BY id LIMIT ? OFFSET ?");
-        params.push(Sql::Integer(limit + 1));
+        params.push(Sql::Integer(if lookahead { limit + 1 } else { limit }));
         params.push(Sql::Integer(offset));
         let mut items = self.rows(&sql, params, f.columns, ctx, usage)?;
         // The lookahead row is discarded here but stays in `usage`.
         let next = if items.len() as i64 > limit {
             items.truncate(limit as usize);
+            Some(format!("c{}", offset + limit))
+        } else if !lookahead && items.len() as i64 == limit {
             Some(format!("c{}", offset + limit))
         } else {
             None
@@ -426,12 +448,11 @@ impl Handler for Commerce {
     }
 }
 
-struct RootGuard(PathBuf);
-
-impl Drop for RootGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// `$XDG_RUNTIME_DIR/blitz-demo` (the per-user runtime directory is private
+/// to the user and survives process restarts within a login session).
+fn default_root() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    base.is_absolute().then(|| base.join("blitz-demo"))
 }
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -447,16 +468,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = arg(&args, "--fixture").ok_or("--fixture is required")?;
     let manifest_path = arg(&args, "--manifest").ok_or("--manifest is required")?;
     let tenant = arg(&args, "--tenant").unwrap_or_else(|| "A".into());
-    let explicit_root = arg(&args, "--root").map(PathBuf::from);
-    let default_root = explicit_root.is_none().then(|| {
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/tmp".into());
-        base.join(format!("blitz-demo-{}", std::process::id()))
-    });
-    let root = explicit_root.or(default_root.clone()).expect("one root");
-    // A default root is ours: remove it when the server exits normally.
-    let _cleanup = default_root.map(RootGuard);
+    // A stable private per-user root, so a restarted server finds (and the
+    // runtime sweeps) the run directories a previous process left behind.
+    // `Runtime::start` creates it 0700 and refuses one that is not a
+    // private directory owned by this user.
+    let root = match arg(&args, "--root") {
+        Some(r) => PathBuf::from(r),
+        None => default_root().ok_or("--root is required when XDG_RUNTIME_DIR is unset")?,
+    };
     let manifest = blitz_manifest::parse(&std::fs::read(&manifest_path)?)
         .map_err(|p| format!("manifest: {p:?}"))?;
     let db = Connection::open_with_flags(
@@ -481,12 +500,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime,
         handler,
         RunLimits::default(),
-        Grant {
-            // One stdio client per process: the process is the session.
+        // One stdio client per process: the process is the session, and its
+        // grant never changes.
+        Arc::new(Grant {
             session: format!("stdio-{}", std::process::id()),
             revision: "demo-1".into(),
             scopes: vec![format!("tenant:{tenant}")],
-        },
+        }),
     );
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
@@ -516,6 +536,8 @@ mod tests {
             scope: Scope {
                 scopes: vec!["tenant:A".into()],
             },
+            session: "s".into(),
+            grant_revision: "1".into(),
         }
     }
 
@@ -583,6 +605,87 @@ mod tests {
             Settlement::Done { rows, bytes } => assert!(rows == 2 && bytes > 40, "{rows} {bytes}"),
             _ => panic!("settled"),
         }
+    }
+
+    fn done(e: HandlerError) -> (String, u64, u64) {
+        match e.settlement {
+            Settlement::Done { rows, bytes } => (e.code, rows, bytes),
+            _ => panic!("settled"),
+        }
+    }
+
+    #[test]
+    fn rows_are_measured_whole_before_they_are_copied() {
+        // A large cell beyond the byte reservation is refused before it is
+        // copied, as a deterministic overrun, with the whole row charged.
+        let big = "x".repeat(10_000);
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1','c1','2024-01-01','{big}');"
+        ));
+        let mut small = ctx();
+        small.max_bytes = 1000;
+        let e = c
+            .call("orders.find", &args(&[]), &small)
+            .err()
+            .expect("overrun");
+        let (code, rows, bytes) = done(e);
+        assert_eq!((code.as_str(), rows), ("result_too_large", 1));
+        assert!(bytes > 10_000, "{bytes}");
+        // A conversion failure in an early column still charges the later
+        // columns of the same row.
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1',X'0102','2024-01-01','{big}');"
+        ));
+        let (code, rows, bytes) = done(
+            c.call("orders.find", &args(&[]), &ctx())
+                .err()
+                .expect("conversion fails"),
+        );
+        assert_eq!((code.as_str(), rows), ("backend_error", 1));
+        assert!(bytes > 10_000, "{bytes}");
+    }
+
+    #[test]
+    fn the_lookahead_row_fits_the_row_reservation() {
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1','c1','2024-01-01','paid'), ('A','o2','c1','2024-01-02','paid');"
+        ));
+        let mut one = ctx();
+        one.max_rows = 1;
+        // One granted row: no lookahead, a full page offers a cursor.
+        let out = c
+            .call("orders.find", &args(&[]), &one)
+            .unwrap_or_else(|_| panic!("find"));
+        assert_eq!(out.rows, 1);
+        assert_eq!(out.value["items"].as_array().unwrap().len(), 1);
+        assert_eq!(out.value["next_cursor"], "c1");
+        let out = c
+            .call(
+                "orders.find",
+                &args(&[("cursor", Canon::Str("c1".into()))]),
+                &one,
+            )
+            .unwrap_or_else(|_| panic!("find"));
+        assert_eq!(out.rows, 1);
+        assert_eq!(out.value["next_cursor"], "c2");
+        let out = c
+            .call(
+                "orders.find",
+                &args(&[("cursor", Canon::Str("c2".into()))]),
+                &one,
+            )
+            .unwrap_or_else(|_| panic!("find"));
+        assert_eq!(out.rows, 0);
+        assert_eq!(out.value["next_cursor"], Value::Null);
+        // Two granted rows: one item plus the lookahead row.
+        let mut two = ctx();
+        two.max_rows = 2;
+        let out = c
+            .call("orders.find", &args(&[]), &two)
+            .unwrap_or_else(|_| panic!("find"));
+        assert_eq!(out.rows, 2);
+        assert_eq!(out.value["items"].as_array().unwrap().len(), 1);
+        assert_eq!(out.value["next_cursor"], "c1");
     }
 
     #[test]

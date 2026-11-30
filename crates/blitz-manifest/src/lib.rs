@@ -567,12 +567,14 @@ fn literal_stars(
         numeric: &BTreeMap<String, Grammar>,
         out: &mut BTreeSet<String>,
     ) {
-        let Some(o) = s.as_object() else {
-            return;
-        };
+        // Checked before the subschema's form: a boolean (`true`)
+        // subschema behind a literal `*` collides just the same.
         if literal && numeric.contains_key(pointer) {
             out.insert(pointer.to_owned());
         }
+        let Some(o) = s.as_object() else {
+            return;
+        };
         if let Some(props) = o.get("properties").and_then(Value::as_object) {
             for (name, sub) in props {
                 let p = format!("{pointer}/{}", esc(name));

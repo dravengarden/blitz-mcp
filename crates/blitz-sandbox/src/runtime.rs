@@ -205,7 +205,7 @@ struct SupervisorLink {
 }
 
 impl SupervisorLink {
-    fn start(path: &Path, bwrap: &Path) -> Result<Self, String> {
+    fn start(path: &Path, bwrap: &Path, run_root: &Path) -> Result<Self, String> {
         let mut child = Command::new("systemd-run")
             .args([
                 "--user",
@@ -219,6 +219,8 @@ impl SupervisorLink {
             .arg(path)
             .arg("--bwrap")
             .arg(bwrap)
+            .arg("--run-root")
+            .arg(run_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -346,9 +348,28 @@ fn sweep_stale_runs(root: &Path) {
         let mut mark = [0u8; 16];
         let marked = rustix::io::read(&fd, &mut mark).is_ok_and(|n| &mark[..n] == LEASE_MARK);
         if marked && flock(&fd, FlockOperation::NonBlockingLockExclusive).is_ok() {
-            let _ = std::fs::remove_dir_all(e.path());
+            remove_run(&e.path());
         }
     }
+}
+
+/// Remove a run directory, its lease last, so an interrupted removal still
+/// leaves a marked lease for the next sweep. The caller holds the lease lock.
+fn remove_run(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name() == LEASE {
+                continue;
+            }
+            let _ = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                std::fs::remove_dir_all(e.path())
+            } else {
+                std::fs::remove_file(e.path())
+            };
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(LEASE));
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// A run directory: created with its lease held, removed on every exit path.
@@ -379,7 +400,7 @@ impl RunDir {
 
 impl Drop for RunDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        remove_run(&self.0);
     }
 }
 
@@ -554,7 +575,7 @@ impl Runtime {
         let baseline = std::fs::read_to_string("/proc/thread-self/status")
             .ok()
             .and_then(|s| crate::seccomp::filter_count(&s));
-        let mut sup = SupervisorLink::start(&tools.supervisor, &tools.bwrap)?;
+        let mut sup = SupervisorLink::start(&tools.supervisor, &tools.bwrap, &root)?;
         let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
             sup.detach();
@@ -682,7 +703,9 @@ impl Runtime {
             Err(()) => return Egress::Failed,
         };
         // The loopback check runs even without a positive control.
-        let Ok(local) = TcpListener::bind("127.0.0.1:0") else {
+        // IPv4 loopback, or IPv6 loopback on a host without IPv4.
+        let Ok(local) = TcpListener::bind("127.0.0.1:0").or_else(|_| TcpListener::bind("[::1]:0"))
+        else {
             return Egress::Failed;
         };
         let public = match ip.map(|ip| TcpListener::bind((ip, 0))) {
@@ -1132,9 +1155,8 @@ mod tests {
 
     #[test]
     fn sweep_removes_only_unlocked_blitz_runs() {
-        let root = std::env::temp_dir().join(format!("blitz-sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = std::env::temp_dir().join(format!("blitz-sweep-{}", random_hex(8).unwrap()));
+        std::fs::create_dir(&root).unwrap();
         // A crashed run: marked lease, no holder.
         let dead = root.join("00000000000000aa");
         std::fs::create_dir(&dead).unwrap();

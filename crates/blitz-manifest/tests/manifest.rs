@@ -182,6 +182,16 @@ fn grammars_behind_a_literal_star_property_are_rejected() {
         json!({"/input/*/n": "int53"}),
     );
     assert!(codes(&with_op(nested)).contains(&"ambiguous_literal_star"));
+    // Also when the literal `*` property is a boolean subschema (the
+    // pointer is otherwise recorded through `items` of another variant).
+    let boolean = read_op(
+        "x.a",
+        json!({"type": "object", "properties": {"m": {"anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "object", "properties": {"*": true}}]}}}),
+        json!({"/input/m/*": "decimal_string"}),
+    );
+    assert!(codes(&with_op(boolean)).contains(&"ambiguous_literal_star"));
     // The same pointer reached through `items` alone is fine, as is a
     // literal `*` key without a grammar.
     let items = read_op(

@@ -14,9 +14,6 @@ pub fn canonical(v: &Value) -> String {
 
 fn write(v: &Value, out: &mut String) {
     match v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
         Value::String(s) => string(s, out),
         Value::Array(a) => {
             out.push('[');
@@ -42,7 +39,24 @@ fn write(v: &Value, out: &mut String) {
             }
             out.push('}');
         }
+        scalar => write_scalar(scalar, out),
     }
+}
+
+/// Null, a boolean or a number (containers and strings are written by
+/// their own functions; anything else writes nothing).
+pub(crate) fn write_scalar(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        _ => {}
+    }
+}
+
+/// A canonical string literal.
+pub(crate) fn write_string(s: &str, out: &mut String) {
+    string(s, out);
 }
 
 fn string(s: &str, out: &mut String) {

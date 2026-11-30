@@ -60,15 +60,23 @@ Program sandbox for the lean read profile (P1, development mode only).
   retired on first authenticated use, one strict parse of the original bytes,
   read operations only, input grammar validated over a borrowed tree with a
   typed segment stack under a work budget (`*` matches array items only;
-  deadline checked during traversal) and schema validation sharing one
-  metered work allowance and the call deadline; admission eligibility and
+  a grammar-declared pointer admits only the grammar's type or null, never
+  a boolean, array or object, whatever the schema allows; deadline checked
+  during traversal) and schema validation sharing one metered work
+  allowance and the call deadline (`anyOf` stops at the first match;
+  `uniqueItems` keys are charged while built and the scan stops at the first
+  duplicate); admission eligibility and
   the run's single in-flight slot first, then a fresh `Handler::authorize`
   decision bound to the run's session `Grant` (session, revision, scopes;
   the effective scope is intersected with the grant) under the call
-  deadline, then the reservation (fail-closed; every refusal releases the
-  slot; the scope reaches the handler), at most one call in flight
-  per run (so aggregate backend time stays within the run horizon), exact
-  per-call row/byte
+  deadline, then the reservation (deadline re-checked under the accounting
+  lock; fail-closed; every refusal releases the slot; the scope and the
+  grant's session and revision reach the handler in `CallContext`), at most
+  one call in flight per run (so aggregate backend time stays within the
+  run horizon *if the adapter honors its call deadline*: a synchronous
+  handler cannot be interrupted, and `PendingUntil` may name an expiry past
+  the run deadline; either keeps the slot and the run unpublishable instead),
+  exact per-call row/byte
   reservations (refused when unusable), deadlines from ingress, late results
   suppressed, output depth/size/grammar/schema checks (late or row-exceeding
   results are refused before any traversal; size is counted against the
@@ -82,7 +90,8 @@ Program sandbox for the lean read profile (P1, development mode only).
   wall-clock expiry (`expires_at_ms`) inside the signed body; the gateway
   refuses an expired value after verifying the complete body, and a signed
   `x-blitz-expires` header classifies a transfer cut off at the deadline as
-  `deadline_exceeded`. Handler error codes outside a fixed list become
+  `deadline_exceeded`. Handler error codes outside a fixed list (which
+  includes `result_too_large` for deterministic overruns) become
   `backend_error`.
 
 ## Self-checks and mode
@@ -116,11 +125,16 @@ refuses to start.
 
 The filter is required at every layer: callers describe a *stage*
 (read-only mounts and a command), and only the supervisor builds the
-bubblewrap command line: the bubblewrap binary pinned at supervisor start,
-then a fixed option prefix (all namespaces with user and cgroup mandatory,
+bubblewrap command line: the bubblewrap inode opened (and checked to be a native ELF
+executable) at supervisor start and executed through an inherited
+descriptor, then a fixed option prefix (all namespaces with user and cgroup mandatory,
 `--die-with-parent`, `--new-session`, `--clearenv`, `--cap-drop ALL`,
-`--seccomp`, private `/proc`, `/dev`, `/tmp`), then only `--ro-bind` mounts of
-absolute normalized paths, then the command, which bubblewrap never parses.
+`--seccomp`, private `/proc`, `/dev`, `/tmp`), then only `--ro-bind` mounts,
+then the command, which bubblewrap never parses. The supervisor authorizes
+every mount: tool mounts must be canonical paths strictly inside the Nix
+store, binds may only place run files from inside the run root at
+`/run/blitz` or `/sock/broker.sock`, or the host CA bundle at its fixed
+path, and the command must come from a mounted closure.
 The launcher refuses to `exec` without building the filter. At start-up the runtime requires positive evidence that *this* filter is
 in force: the sandboxed compiler embeds its own `/proc/self/status`, which
 must report filter mode with exactly one more filter than the thread that
@@ -129,19 +143,23 @@ inherited host or container filter cannot satisfy the check). Without it the run
 every mode.
 
 The launcher also marks every descriptor except stdio and the filter memfd
-close-on-exec, and starts an in-group watchdog (invisible from the sandbox's
-PID namespace) that kills the whole run group through `cgroup.kill` two
-seconds after the deadline, so a stalled supervisor cannot leave a payload
-running; the supervisor's own kill at the deadline normally removes it
-first. The launcher is executed through a descriptor opened at supervisor
+close-on-exec. Before each launch the supervisor starts a watchdog in its
+own cgroup (outside the run's limits and OOM domain) that holds the run
+group's `cgroup.kill` through a descriptor opened from the held group
+directory, and waits for it to report armed; it sleeps until an absolute
+CLOCK_MONOTONIC instant two seconds after the deadline and then kills the
+group (retrying), so a stalled or dead supervisor cannot leave a payload
+running. The supervisor kills it after the run. The launcher is executed through a descriptor opened at supervisor
 start-up rather than a re-resolved path; launcher and bubblewrap must be
 native ELF executables.
 
 Every run directory holds a marked `lease` file locked (`flock`) by its
 owner for the run's life. Before every run and at start-up the runtime
 removes run directories whose lease is marked and unlocked (the kernel drops
-the lock when the owner dies), and nothing else; `run_root` must be a
-directory dedicated to Blitz.
+the lock when the owner dies), and nothing else; the lease is removed last,
+so an interrupted removal is retried. `run_root` must be a directory
+dedicated to Blitz. Run directories created by versions before leases have
+no lease and must be removed offline once.
 
 `Mode::Production` requires a delegated cgroup, denied egress (a positive
 control) and the observed filter.
@@ -150,6 +168,10 @@ control) and the observed filter.
 
 - The stalled-supervisor watchdog is not covered by an automated test (it
   needs a supervisor stopped mid-run).
+- The egress positive control is the source address of a route to a
+  documentation prefix (IPv4, then IPv6); a host whose usable address has
+  no such route is treated as having no control (`Inconclusive`, refused in
+  production).
 - A directory left by a crash between its creation and its lease being
   locked carries no lease and is never swept (it holds no run files yet).
 - The seccomp probe proves that exactly one filter was added inside the
@@ -186,6 +208,9 @@ control) and the observed filter.
 - `Handler::authorize` cannot be interrupted: a hook that ignores its
   deadline holds its run's slot and a connection permit until it returns
   (its late decision is refused).
+- `Handler::call` cannot be interrupted either: the run's aggregate backend
+  time is bounded by the run horizon only if the adapter honors
+  `CallContext::deadline` and reports a `PendingUntil` expiry within it.
 - Authorization is decided at admission; a revocation between `authorize`
   and the handler's backend access is not re-checked by the broker (the
   handler sees the scope and may re-check).

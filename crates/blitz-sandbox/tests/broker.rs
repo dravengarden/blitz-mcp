@@ -927,3 +927,90 @@ fn literal_star_grammars_are_refused_at_registration() {
     // Nothing was bound.
     assert!(!dir.join("b.sock").exists());
 }
+
+/// Records the grant identity each call carries; fails with a deterministic
+/// overrun for `id: "big"`.
+#[derive(Default)]
+struct Identity(Mutex<Vec<(String, String)>>);
+impl Handler for Identity {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
+        allow()
+    }
+
+    fn call(&self, _: &str, args: &Canon, ctx: &CallContext) -> Result<Output, HandlerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((ctx.session.clone(), ctx.grant_revision.clone()));
+        match args {
+            Canon::Obj(o) if o.get("id") == Some(&Canon::Str("big".into())) => Err(HandlerError {
+                code: "result_too_large".into(),
+                settlement: Settlement::Done { rows: 1, bytes: 10 },
+            }),
+            _ => Ok(Output {
+                value: json!({"ok": true}),
+                rows: 1,
+                bytes_read: 0,
+            }),
+        }
+    }
+}
+
+#[test]
+fn calls_carry_the_admitting_grant_and_deterministic_overruns() {
+    let handler = Arc::new(Identity::default());
+    let mut g = session("s-id", &["tenant:t"]);
+    g.revision = "rev-7".into();
+    let (broker, path, _dir) = start_full(
+        manifest(),
+        RunBudget::new(4, 1000, 1 << 20),
+        handler.clone(),
+        g,
+        Arc::new(Capacity::default()),
+    );
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    // A handler's deterministic overrun reaches the program as such.
+    assert_eq!(
+        post(&path, 2, &req("t.get", json!({"id": "big"})), true),
+        Some(json!({"error": "result_too_large"}))
+    );
+    assert_eq!(
+        *handler.0.lock().unwrap(),
+        vec![
+            ("s-id".to_owned(), "rev-7".to_owned()),
+            ("s-id".to_owned(), "rev-7".to_owned())
+        ]
+    );
+    assert_eq!(broker.finish().unresolved, 0);
+}
+
+#[test]
+fn grammar_declared_fields_refuse_other_value_kinds() {
+    // The schema permits a boolean alternative; the declared grammar does
+    // not, so only decimal strings (or null) are admitted there.
+    let m = json!({"manifest_version": "1", "server": {"name": "t", "revision": "1"}, "operations": [
+        {"name": "t.get", "kind": "read", "summary": "s",
+         "input": {"type": "object", "properties": {"id": {"type": "string"},
+             "amount": {"type": ["string", "boolean", "null"]}}},
+         "output": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "additionalProperties": false},
+         "numeric": {"/input/amount": "decimal_string"}, "scope": {"resource": "t"},
+         "budgets": {"max_rows": 10, "max_bytes": 1000, "timeout_ms": 1000}}]});
+    let (broker, path, _dir) = start_manifest(m, 4, Arc::new(Fixed), Arc::new(Capacity::default()));
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"amount": true})), true),
+        Some(json!({"error": "invalid_argument"}))
+    );
+    assert_eq!(
+        post(&path, 2, &req("t.get", json!({"amount": "1.50"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    assert_eq!(
+        post(&path, 3, &req("t.get", json!({"amount": null})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    let stats = broker.finish();
+    assert_eq!((stats.calls, stats.refused), (2, 1));
+}

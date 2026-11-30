@@ -5,7 +5,9 @@
 //! values are validated with [`validate_metered`]: every visited node, enum
 //! or const comparison, string length scan, map lookup and unique-item key is
 //! charged against a work allowance ([`Meter`]) whose deadline is checked as
-//! work accrues. The current location is one shared segment stack (no
+//! work accrues. Unique-item keys are charged while they are built (nodes,
+//! bytes written and key sorting before it happens), and the set of seen
+//! keys grows one item at a time, stopping at the first duplicate. The current location is one shared segment stack (no
 //! per-item path strings); a JSON Pointer is built only for a failure that is
 //! reported, never inside `oneOf`/`anyOf` variant trials.
 
@@ -219,7 +221,9 @@ impl<'a> Check<'_, 'a> {
                             return Err(stop);
                         }
                     }
-                    if key == "oneOf" && n > 1 {
+                    // `oneOf` is decided by a second match, `anyOf` by the
+                    // first.
+                    if (key == "oneOf" && n > 1) || (key == "anyOf" && n >= 1) {
                         break;
                     }
                 }
@@ -275,11 +279,16 @@ impl<'a> Check<'_, 'a> {
             }
             if o.get("uniqueItems") == Some(&Value::Bool(true)) {
                 // Linear: canonical (key-sorted) serializations in a hash
-                // set, each charged by its length.
-                let mut seen = std::collections::HashSet::with_capacity(a.len());
+                // set that grows per item (no up-front allocation for the
+                // whole array). Each key is charged while it is built, so
+                // work stops mid-item, and the scan stops at the first
+                // duplicate.
+                let mut seen = std::collections::HashSet::new();
                 for (i, x) in a.iter().enumerate() {
-                    let key = crate::canonical(x);
-                    self.meter.charge(1 + key.len() as u64 / 16)?;
+                    let mut key = String::new();
+                    canonical_metered(x, &mut key, self.meter)?;
+                    // Hashing and storing the key: one more pass over it.
+                    self.meter.charge(1 + key.len() as u64)?;
                     if !seen.insert(key) {
                         return self.fail_at(Seg::Index(i));
                     }
@@ -326,6 +335,64 @@ impl<'a> Check<'_, 'a> {
 
 fn esc(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
+}
+
+/// [`crate::canonical`] into `out`, charging `meter` before or while each
+/// part is produced: one unit per node, every byte written (a string's raw
+/// length before it is escaped, any escape growth after), and an object's
+/// key sort (`(n + key bytes) x (1 + log2 n)`, an upper bound on merge-sort
+/// comparison work) before sorting. Recursion follows the value's depth,
+/// which callers bound (as for validation itself).
+fn canonical_metered(v: &Value, out: &mut String, meter: &mut Meter) -> Result<(), Stop> {
+    meter.charge(1)?;
+    match v {
+        Value::String(s) => string_metered(s, out, meter)?,
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_metered(x, out, meter)?;
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            let n = o.len() as u64;
+            let key_bytes: u64 = o.keys().map(|k| k.len() as u64).sum();
+            let log = u64::from(64 - n.leading_zeros());
+            meter.charge(n.saturating_add(key_bytes).saturating_mul(1 + log))?;
+            let mut keys: Vec<&String> = o.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                string_metered(k, out, meter)?;
+                out.push(':');
+                canonical_metered(&o[k], out, meter)?;
+            }
+            out.push('}');
+        }
+        // Null, booleans and integers: at most a few dozen bytes each.
+        x => {
+            let before = out.len();
+            crate::jcs::write_scalar(x, out);
+            meter.charge((out.len() - before) as u64)?;
+        }
+    }
+    Ok(())
+}
+
+/// One canonical string: its raw length (plus quotes) is charged before it
+/// is written, any escape growth after.
+fn string_metered(s: &str, out: &mut String, meter: &mut Meter) -> Result<(), Stop> {
+    let raw = 2 + s.len() as u64;
+    meter.charge(raw)?;
+    let before = out.len();
+    crate::jcs::write_string(s, out);
+    meter.charge(((out.len() - before) as u64).saturating_sub(raw))
 }
 
 #[cfg(test)]
@@ -391,6 +458,59 @@ mod tests {
             validate_metered(&any, &v, &mut Meter::new(100, None)),
             Err(Error::Stopped(Stop::Work))
         );
+    }
+
+    #[test]
+    fn unique_items_stop_at_the_first_duplicate_and_meter_key_building() {
+        let u = json!({"type":"array","uniqueItems":true});
+        // A duplicate among the first items stops the scan: the work does
+        // not depend on the rest of the array.
+        let mut big = vec![json!("a"), json!("a")];
+        big.extend((0..200_000).map(|i| json!(i)));
+        let v = json!(big);
+        let mut m = Meter::new(u64::MAX, None);
+        assert_eq!(
+            validate_metered(&u, &v, &mut m),
+            Err(Error::Invalid("/1".into()))
+        );
+        assert!(m.used() < 100, "{}", m.used());
+        // One huge item: key construction is charged before the string is
+        // copied, so a small allowance stops before the copy.
+        let huge = json!([{"b": "x".repeat(1 << 20), "a": 1}]);
+        let mut m = Meter::new(10_000, None);
+        assert_eq!(
+            validate_metered(&u, &huge, &mut m),
+            Err(Error::Stopped(Stop::Work))
+        );
+        // Key sorting is charged before it happens.
+        let wide: serde_json::Map<String, serde_json::Value> = (0..10_000)
+            .map(|i| (format!("k{i}"), json!(null)))
+            .collect();
+        let mut m = Meter::new(50_000, None);
+        assert_eq!(
+            validate_metered(&u, &json!([wide]), &mut m),
+            Err(Error::Stopped(Stop::Work))
+        );
+        // Escapes and key order still follow RFC 8785.
+        assert_eq!(
+            validate(&u, &json!([{"b": "\u{1}", "a": 1}, {"a": 1, "b": "\u{1}"}])),
+            Err("/1".into())
+        );
+        assert!(validate(&u, &json!([{"a": 1}, {"a": "1"}, [1], "1", 1, null, true])).is_ok());
+    }
+
+    #[test]
+    fn any_of_stops_at_the_first_match() {
+        let any = json!({"anyOf":[{"type":"string"},{"enum": vec!["y"; 1000]}]});
+        let mut m = Meter::new(u64::MAX, None);
+        assert!(validate_metered(&any, &json!("x"), &mut m).is_ok());
+        // The second variant's enum scan never runs.
+        assert!(m.used() < 10, "{}", m.used());
+        // `oneOf` still needs every variant to rule out a second match.
+        let one = json!({"oneOf":[{"type":"string"},{"enum": vec!["y"; 1000]}]});
+        let mut m = Meter::new(u64::MAX, None);
+        assert!(validate_metered(&one, &json!("x"), &mut m).is_ok());
+        assert!(m.used() > 1000, "{}", m.used());
     }
 
     #[test]

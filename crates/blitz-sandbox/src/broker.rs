@@ -14,7 +14,7 @@
 //! [`Grant`] and the call deadline) intersected with that grant's scopes,
 //! and only then a reservation against the run budget. The call is handed to
 //! the integrator's [`Handler`] with its deadline, allowances and effective
-//! scope. Releasable results are depth-, size-, grammar- and schema-checked
+//! scope, plus the admitting grant's session and revision. Releasable results are depth-, size-, grammar- and schema-checked
 //! outside the lock (sized by a counting encoder that stops at the
 //! reservation, after cheaper refusals such as lateness or excess rows);
 //! every successful result of unknown size closes byte spending for the run;
@@ -66,9 +66,16 @@ const MAX_OUTPUT_WORK: u64 = 1 << 24;
 /// failed without completion evidence). The run budget has no time
 /// dimension, so instead of reserving backend time each call waits (within
 /// its own deadline, which covers queueing) until the previous one has
-/// settled. Since every call's deadline falls within the run deadline, the
-/// aggregate backend time of a run's calls cannot exceed the run horizon,
-/// whereas concurrent calls could each use the entire remaining duration.
+/// settled. Concurrent calls could each use the entire remaining duration;
+/// serialized calls whose deadlines fall within the run deadline cannot
+/// together exceed the run horizon *provided the adapter honors
+/// `CallContext::deadline`*. The broker cannot interrupt a synchronous
+/// [`Handler::call`]: a handler that ignores its deadline keeps the slot
+/// (and its backend work) past the run deadline, and a failure may report
+/// `Settlement::PendingUntil` with an expiry after the run deadline. Neither
+/// releases the slot early: the run stays unpublishable until the handler
+/// returns or the reported expiry passes, so the bound is conditional on the
+/// adapter, not enforced by the broker.
 const MAX_RUN_INFLIGHT: usize = 1;
 /// Longest single wait for an in-flight call, so pending expiries are swept.
 const INFLIGHT_POLL: Duration = Duration::from_millis(20);
@@ -83,6 +90,7 @@ const HANDLER_CODES: &[&str] = &[
     "permission_denied",
     "deadline_exceeded",
     "capacity",
+    "result_too_large",
     "backend_error",
 ];
 
@@ -184,14 +192,20 @@ pub struct Grant {
     pub scopes: Vec<String>,
 }
 
-/// Per-call limits handed to the integrator: exactly what was reserved, and
-/// the scope the grant decision for this call admitted.
+/// Per-call limits handed to the integrator: exactly what was reserved, the
+/// scope the grant decision for this call admitted, and the identity of the
+/// grant that decision was made under (session and revision), so backend
+/// work can be bound to (or re-checked against) exactly that grant.
 pub struct CallContext {
     /// Covers queueing and all backend work for this call.
     pub deadline: Instant,
     pub max_rows: u64,
     pub max_bytes: u64,
     pub scope: Scope,
+    /// [`Grant::session`] of the run whose grant admitted this call.
+    pub session: String,
+    /// [`Grant::revision`] the admitting decision was made under.
+    pub grant_revision: String,
 }
 
 pub struct Output {
@@ -476,9 +490,18 @@ impl Drop for Permit {
 /// Drop a value of unknown depth without recursion (deep values would
 /// overflow the stack). Children are consumed in place from their own
 /// buffers; the only extra memory is one iterator per level of the current
-/// path (no width-sized worklist). A value already known to be within
-/// [`MAX_RESULT_DEPTH`] is dropped normally instead.
+/// path (no width-sized worklist). A container's last child is a tail step:
+/// its exhausted parent iterator (and buffer) is released before descending,
+/// so a chain of single-element containers holds O(1) iterators. A value
+/// already known to be within [`MAX_RESULT_DEPTH`] is dropped normally
+/// instead.
 fn drop_iteratively(v: Value) {
+    drop_iteratively_peak(v);
+}
+
+/// [`drop_iteratively`], returning the largest number of iterators held at
+/// once.
+fn drop_iteratively_peak(v: Value) -> usize {
     enum It {
         Arr(std::vec::IntoIter<Value>),
         Obj(serde_json::map::IntoIter),
@@ -491,18 +514,22 @@ fn drop_iteratively(v: Value) {
         }
     }
     let mut stack: Vec<It> = open(v).into_iter().collect();
+    let mut peak = stack.len();
     while let Some(top) = stack.last_mut() {
-        let next = match top {
-            It::Arr(i) => i.next(),
-            It::Obj(i) => i.next().map(|(_, y)| y),
+        let (next, exhausted) = match top {
+            It::Arr(i) => (i.next(), i.len() == 0),
+            It::Obj(i) => (i.next().map(|(_, y)| y), i.len() == 0),
         };
-        match next {
-            None => {
-                stack.pop();
-            }
-            Some(x) => stack.extend(open(x)),
+        if exhausted {
+            // Last child taken (or none left): release the parent first.
+            stack.pop();
+        }
+        if let Some(x) = next {
+            stack.extend(open(x));
+            peak = peak.max(stack.len());
         }
     }
+    peak
 }
 
 impl Broker {
@@ -946,8 +973,21 @@ fn stop_code(s: Stop) -> &'static str {
 }
 
 impl InputCheck<'_, '_> {
+    /// A grammar-declared pointer holds only a value of the grammar's type
+    /// (or null): a boolean, array or object there is refused, whatever
+    /// alternatives the schema permits.
+    fn undeclared_here(&mut self) -> Result<(), &'static str> {
+        match self.matcher.declared(self.meter).map_err(stop_code)? {
+            None => Ok(()),
+            Some(_) => Err("invalid_argument"),
+        }
+    }
+
     fn walk(&mut self, v: &Raw) -> Result<Canon, &'static str> {
         self.meter.charge(1).map_err(stop_code)?;
+        if matches!(v, Raw::Bool(_) | Raw::Arr(_) | Raw::Obj(_)) {
+            self.undeclared_here()?;
+        }
         Ok(match v {
             Raw::Null => Canon::Null,
             Raw::Bool(b) => Canon::Bool(*b),
@@ -1226,7 +1266,10 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             shared.idle.notify_all();
             (json!({"error": code}), op_deadline)
         };
-        if st.closed {
+        // The deadline is re-checked here, under the accounting lock and
+        // together with `closed`: a call that expired during authorization
+        // releases its slot and never reaches dispatch.
+        if st.closed || Instant::now() >= op_deadline {
             return refuse_held(&mut st, "deadline_exceeded");
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
@@ -1252,6 +1295,8 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         max_rows: rows,
         max_bytes: bytes,
         scope,
+        session: grant.session.clone(),
+        grant_revision: grant.revision.clone(),
     };
     // A panicking handler gives no evidence about its backend work.
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -1528,6 +1573,18 @@ mod tests {
             Err("id_too_long")
         );
         assert_eq!(check(r#"{"x": 1}"#), Err("undeclared_number"));
+        // A grammar-declared pointer holds only the grammar's type (or
+        // null), whatever alternatives its schema permits.
+        for body in [
+            r#"{"d": true}"#,
+            r#"{"d": ["1"]}"#,
+            r#"{"d": {"a": "1"}}"#,
+            r#"{"n": false}"#,
+            r#"{"i": {}}"#,
+        ] {
+            assert_eq!(check(body), Err("invalid_argument"), "{body}");
+        }
+        assert!(check(r#"{"d": null, "n": null, "x": true}"#).is_ok());
     }
 
     #[test]
@@ -1566,6 +1623,25 @@ mod tests {
         assert!(depth_within(&json!(1), 1));
         assert!(!depth_within(&json!(1), 0));
         drop_iteratively(wide);
+    }
+
+    #[test]
+    fn single_child_chains_drop_with_constant_iterators() {
+        // Every container's only child is a tail step: exhausted parents
+        // are released before descending.
+        let mut v = json!(1);
+        for i in 0..100_000 {
+            v = if i % 2 == 0 {
+                Value::Array(vec![v])
+            } else {
+                // Built directly: `json!` would serialize `v` recursively.
+                Value::Object(serde_json::Map::from_iter([("k".to_owned(), v)]))
+            };
+        }
+        assert_eq!(drop_iteratively_peak(v), 1);
+        // A non-last child keeps its parent: one iterator per open level.
+        let v = json!([[[1, 2], 3], 4]);
+        assert_eq!(drop_iteratively_peak(v), 3);
     }
 
     #[test]

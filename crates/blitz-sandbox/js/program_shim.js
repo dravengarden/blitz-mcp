@@ -73,7 +73,13 @@ const esc = (s) => s.replaceAll("~", "~0").replaceAll("/", "~1");
 /** Validate a native value and return an inert plain-data snapshot of it. */
 export function validate(value, path, numeric, seen = new Set(), segs = create(null), depth = 0) {
   if (value === undefined) throw new Reject("undefined", path);
-  if (value === null || typeof value === "boolean") return value;
+  if (value === null) return value;
+  // A grammar-declared pointer holds only the grammar's type (or null), as
+  // the broker enforces: never a boolean, array or object.
+  if (typeof value === "boolean") {
+    if (grammarAt(numeric, segs, depth) !== null) throw new Reject("invalid_argument", path);
+    return value;
+  }
   if (typeof value === "string") {
     if (!wellFormed(value)) throw new Reject("lone_surrogate", path);
     const g = grammarAt(numeric, segs, depth);
@@ -107,6 +113,8 @@ export function validate(value, path, numeric, seen = new Set(), segs = create(n
       if (key === "length") continue;
       if (typeof key === "symbol" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= len) throw new Reject("non_plain", path);
     }
+    // A plain array at a grammar-declared pointer (after plainness checks).
+    if (grammarAt(numeric, segs, depth) !== null) throw new Reject("invalid_argument", path);
     out = create(null);
     out.length = len;
     markArray(out);
@@ -120,6 +128,7 @@ export function validate(value, path, numeric, seen = new Set(), segs = create(n
     }
   } else {
     if (proto !== ObjectProto && proto !== null) throw new Reject("non_plain", path);
+    if (grammarAt(numeric, segs, depth) !== null) throw new Reject("invalid_argument", path);
     out = create(null);
     for (let k = 0; k < keys.length; k++) {
       const key = keys[k];

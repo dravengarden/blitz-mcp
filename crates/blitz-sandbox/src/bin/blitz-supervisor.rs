@@ -72,7 +72,9 @@ fn main() {
         match launcher
             .map_err(|_| "launcher_unavailable")
             .and_then(|l| match args.as_slice() {
-                [flag, bwrap] if flag == "--bwrap" => Delegated::init(&l, Path::new(bwrap)),
+                [f1, bwrap, f2, root] if f1 == "--bwrap" && f2 == "--run-root" => {
+                    Delegated::init(&l, Path::new(bwrap), Path::new(root))
+                }
                 _ => Err("usage"),
             }) {
             Ok(s) => s,
