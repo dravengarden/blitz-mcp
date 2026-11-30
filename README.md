@@ -43,6 +43,7 @@ flat tools and existing code-mode implementations.
 
 | Path | Contents |
 |---|---|
+| [`docs/INDEX.md`](docs/INDEX.md) | Documentation index and reading order |
 | [`docs/profile/v1.md`](docs/profile/v1.md) | Lean CodeAct read profile v1 (draft, normative once accepted) |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
 | [`docs/spike/`](docs/spike/) | P0 spike preregistration |
