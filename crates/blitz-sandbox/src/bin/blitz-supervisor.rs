@@ -1,15 +1,19 @@
 //! blitz-supervisor: long-lived run supervisor.
 //!
-//! Started by the core inside its own delegated systemd scope, so it lives
-//! outside the core's cgroup and keeps enforcing deadlines if the core dies.
-//! Protocol: one JSON request per stdin line, one JSON verdict per stdout line.
-//! Request: {"argv":[...],"stdin_b64":"...","limits":{...}}.
+//! Started by the runtime inside its own fresh delegated systemd scope, so it
+//! lives outside the caller's cgroup and keeps enforcing deadlines if the
+//! caller dies. Protocol: one bounded JSON request per stdin line, one JSON
+//! verdict per stdout line. Request: {"argv":[...],"stdin_b64":"...","limits":{...}}.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 use blitz_sandbox::supervisor::{Delegated, Limits, Verdict};
 use serde_json::{Value, json};
+
+/// Program source is capped at 32 KiB by the profile; leave room for base64
+/// and framing.
+const MAX_REQUEST: u64 = 256 * 1024;
 
 fn main() {
     let mut out = std::io::stdout().lock();
@@ -22,15 +26,37 @@ fn main() {
     };
     let _ = writeln!(out, "{}", json!({"ready": true}));
     let _ = out.flush();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(req) => handle(&mut sup, &req),
-            Err(_) => json!({"verdict": "invalid_request"}),
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    loop {
+        let mut line = Vec::new();
+        match (&mut input)
+            .take(MAX_REQUEST + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let reply = if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') {
+            // Oversized or truncated control frame: stop serving (fail closed).
+            let _ = writeln!(out, "{}", json!({"verdict": "invalid_request"}));
+            break;
+        } else {
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(req) => handle(&mut sup, &req),
+                Err(_) => json!({"verdict": "invalid_request"}),
+            }
         };
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
+        if !sup.healthy() {
+            break;
+        }
     }
+}
+
+fn bounded(l: &Value, key: &str, min: u64, max: u64) -> Option<u64> {
+    l[key].as_u64().filter(|v| (min..=max).contains(v))
 }
 
 fn handle(sup: &mut Delegated, req: &Value) -> Value {
@@ -42,20 +68,24 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let stdin = blitz_sandbox::b64::decode(req["stdin_b64"].as_str().unwrap_or(""));
     let l = &req["limits"];
-    let get = |k: &str, d: u64| l[k].as_u64().unwrap_or(d);
-    let limits = Limits {
-        memory_bytes: get("memory_bytes", 256 << 20),
-        pids: get("pids", 32),
-        cpu_quota_us: get("cpu_quota_us", 100_000),
-        cpu_period_us: get("cpu_period_us", 100_000),
-        timeout: Duration::from_millis(get("timeout_ms", 2_000)),
-        max_output: get("max_output", 1 << 20) as usize,
-    };
-    if argv.is_empty() {
+    let limits = (|| {
+        Some(Limits {
+            memory_bytes: bounded(l, "memory_bytes", 16 << 20, 4 << 30)?,
+            pids: bounded(l, "pids", 1, 1024)?,
+            cpu_quota_us: bounded(l, "cpu_quota_us", 1_000, 10_000_000)?,
+            cpu_period_us: bounded(l, "cpu_period_us", 1_000, 1_000_000)?,
+            timeout: Duration::from_millis(bounded(l, "timeout_ms", 1, 600_000)?),
+            max_output: bounded(l, "max_output", 1, 16 << 20)? as usize,
+        })
+    })();
+    let (Some(limits), false) = (limits, argv.is_empty()) else {
         return json!({"verdict": "invalid_request"});
-    }
+    };
+    let Some(stdin) = blitz_sandbox::b64::decode_strict(req["stdin_b64"].as_str().unwrap_or(""))
+    else {
+        return json!({"verdict": "invalid_request"});
+    };
     match sup.run(&argv, &stdin, &limits) {
         Verdict::Completed { output } => {
             json!({"verdict": "completed", "output_b64": blitz_sandbox::b64::encode(&output)})

@@ -73,6 +73,18 @@
       "hint": "Sandbox self-checks failed; the server refuses to run programs."
     },
     {
+      "code": "not_found",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "The requested entity does not exist in your scope."
+    },
+    {
+      "code": "backend_error",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "The backend failed; details are not disclosed. Retry later or narrow the query."
+    },
+    {
       "code": "malformed_request",
       "retryable": false,
       "mcp": "jsonrpc",

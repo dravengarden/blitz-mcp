@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod instance;
 mod jcs;
 mod ts;
 
@@ -77,6 +78,14 @@ pub struct Operation {
     pub numeric: BTreeMap<String, Grammar>,
     /// `none` or `idempotent_by_scoped_id` for actions.
     pub guarantee: Option<String>,
+    pub budgets: Budgets,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Budgets {
+    pub max_rows: u64,
+    pub max_bytes: u64,
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -359,8 +368,14 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
         }
         None => c.add(format!("{base}/scope"), "missing"),
     }
+    let mut budgets = Budgets::default();
     match o.get("budgets").and_then(Value::as_object) {
         Some(b) => {
+            budgets = Budgets {
+                max_rows: b.get("max_rows").and_then(Value::as_u64).unwrap_or(0),
+                max_bytes: b.get("max_bytes").and_then(Value::as_u64).unwrap_or(0),
+                timeout_ms: b.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0),
+            };
             for (key, max) in [
                 ("max_rows", 100_000),
                 ("max_bytes", 16_777_216),
@@ -397,6 +412,7 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
         output: output.clone(),
         numeric,
         guarantee,
+        budgets,
     })
 }
 

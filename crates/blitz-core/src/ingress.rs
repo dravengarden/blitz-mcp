@@ -68,6 +68,16 @@ impl Grammar {
 /// Validate raw `arguments` bytes against a numeric grammar map whose keys are
 /// pointers under `/input` (`*` matches any array index).
 pub fn ingest(raw: &[u8], numeric: &BTreeMap<String, Grammar>) -> Result<Canon, Reject> {
+    let value = parse(raw)?;
+    if !matches!(value, Raw::Obj(_)) {
+        return reject("arguments_not_object", "");
+    }
+    apply(&value, "/input", numeric)
+}
+
+/// Strictly parse raw bytes once (size, UTF-8, duplicate keys, surrogates,
+/// depth, non-JSON constants) keeping number literals.
+pub fn parse(raw: &[u8]) -> Result<Raw, Reject> {
     if raw.len() > MAX_BYTES {
         return reject("too_large", "");
     }
@@ -82,10 +92,16 @@ pub fn ingest(raw: &[u8], numeric: &BTreeMap<String, Grammar>) -> Result<Canon, 
     if p.i != p.s.len() {
         return reject("malformed_json", "");
     }
-    if !matches!(value, Raw::Obj(_)) {
-        return reject("arguments_not_object", "");
-    }
-    apply(&value, "/input", numeric)
+    Ok(value)
+}
+
+/// Apply a numeric grammar map to an already parsed tree rooted at `root`.
+pub fn apply_grammar(
+    value: &Raw,
+    root: &str,
+    numeric: &BTreeMap<String, Grammar>,
+) -> Result<Canon, Reject> {
+    apply(value, root, numeric)
 }
 
 struct Parser<'a> {
@@ -469,4 +485,18 @@ pub fn digest(operation: &str, arguments: &Canon) -> String {
         "sha256:{}",
         hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
     )
+}
+
+/// Convert canonical arguments to a `serde_json::Value` (integers stay exact).
+pub fn to_json(v: &Canon) -> serde_json::Value {
+    match v {
+        Canon::Null => serde_json::Value::Null,
+        Canon::Bool(b) => serde_json::Value::Bool(*b),
+        Canon::Int(n) => serde_json::Value::from(*n),
+        Canon::Str(s) => serde_json::Value::String(s.clone()),
+        Canon::Arr(a) => serde_json::Value::Array(a.iter().map(to_json).collect()),
+        Canon::Obj(o) => {
+            serde_json::Value::Object(o.iter().map(|(k, x)| (k.clone(), to_json(x))).collect())
+        }
+    }
 }

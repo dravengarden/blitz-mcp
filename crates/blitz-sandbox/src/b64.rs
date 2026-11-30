@@ -40,6 +40,19 @@ pub fn decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// Decode, rejecting characters outside the alphabet and bad lengths.
+pub fn decode_strict(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if !b.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = b.iter().rev().take_while(|c| **c == b'=').count();
+    if pad > 2 || b[..b.len() - pad].iter().any(|c| !T.contains(c)) {
+        return None;
+    }
+    Some(decode(s))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -48,5 +61,8 @@ mod tests {
             assert_eq!(super::decode(&super::encode(s.as_bytes())), s.as_bytes());
         }
         assert_eq!(super::encode(b"ab"), "YWI=");
+        assert_eq!(super::decode_strict("YWI="), Some(b"ab".to_vec()));
+        assert_eq!(super::decode_strict("YW*="), None);
+        assert_eq!(super::decode_strict("YWI"), None);
     }
 }

@@ -1,6 +1,7 @@
-// Blitz sandbox shim. Runs one program, validates every value passed to a
-// broker binding as a native value before serialization, and prints exactly
-// one BLITZ_RESULT or BLITZ_ERROR line.
+// Untrusted program worker. Holds only the GATEWAY binding: no secrets, no
+// broker, no terminal reporting. Native validation here is an early,
+// best-effort check for well-behaved programs; the trusted gateway and the
+// core re-validate everything.
 import manifest from "./operations.json";
 import program from "./program.js";
 
@@ -23,17 +24,18 @@ function grammarAt(numeric, path) {
   return null;
 }
 
-function esc(s) {
-  return s.replaceAll("~", "~0").replaceAll("/", "~1");
-}
+const esc = (s) => s.replaceAll("~", "~0").replaceAll("/", "~1");
+const wellFormed = (s) => s.isWellFormed();
 
 export function validate(value, path, numeric, seen = new Set()) {
   if (value === undefined) throw new Reject("undefined", path);
   if (value === null || typeof value === "boolean") return;
   if (typeof value === "string") {
+    if (!wellFormed(value)) throw new Reject("lone_surrogate", path);
     const g = grammarAt(numeric, path);
     if (g === "int53") throw new Reject("string_for_number_field", path);
     if (g === "decimal_string" && !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)) throw new Reject("not_decimal_string", path);
+    if (g === "id_string" && new TextEncoder().encode(value).length > 128) throw new Reject("id_too_long", path);
     return;
   }
   if (typeof value === "number") {
@@ -51,16 +53,26 @@ export function validate(value, path, numeric, seen = new Set()) {
   if (seen.has(value)) throw new Reject("cycle", path);
   seen.add(value);
   const proto = Object.getPrototypeOf(value);
+  const keys = Reflect.ownKeys(value);
   if (Array.isArray(value)) {
     if (proto !== Array.prototype) throw new Reject("non_plain", path);
-    for (let i = 0; i < value.length; i++) {
-      if (!Object.prototype.hasOwnProperty.call(value, i)) throw new Reject("undefined", `${path}/${i}`);
-      validate(value[i], `${path}/${i}`, numeric, seen);
+    const len = value.length;
+    for (const key of keys) {
+      if (key === "length") continue;
+      if (typeof key === "symbol" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= len) throw new Reject("non_plain", path);
+    }
+    for (let i = 0; i < len; i++) {
+      const d = Object.getOwnPropertyDescriptor(value, i);
+      if (d === undefined) throw new Reject("undefined", `${path}/${i}`);
+      if (d.get || d.set) throw new Reject("accessor", `${path}/${i}`);
+      if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${i}`);
+      validate(d.value, `${path}/${i}`, numeric, seen);
     }
   } else {
     if (proto !== Object.prototype && proto !== null) throw new Reject("non_plain", path);
-    for (const key of Reflect.ownKeys(value)) {
+    for (const key of keys) {
       if (typeof key === "symbol") throw new Reject("non_plain", path);
+      if (!wellFormed(key)) throw new Reject("lone_surrogate", path);
       const d = Object.getOwnPropertyDescriptor(value, key);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${esc(key)}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${esc(key)}`);
@@ -70,26 +82,21 @@ export function validate(value, path, numeric, seen = new Set()) {
   seen.delete(value);
 }
 
-function hex(buf) {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function buildApi(env, state) {
+function buildApi(env) {
   const api = {};
   for (const op of manifest.operations) {
     const parts = op.name.split(".");
     let node = api;
     for (const p of parts.slice(0, -1)) node = node[p] ??= {};
     node[parts.at(-1)] = async (args) => {
-      validate(args, "/input", op.numeric);
       if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Reject("arguments_not_object", "/input");
-      const call = ++state.call;
-      const body = JSON.stringify({ call, operation: op.name, arguments: args });
-      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-      const tag = hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
-      const res = await env.BROKER.fetch("http://broker/call", { method: "POST", body, headers: { "x-blitz-mac": tag } });
+      validate(args, "/input", op.numeric);
+      const res = await env.GATEWAY.fetch("http://gateway/call", {
+        method: "POST",
+        body: JSON.stringify({ operation: op.name, arguments: args }),
+      });
       const out = await res.json();
-      if (out.error) throw new Reject(out.error, "/broker");
+      if (out.error) throw new Reject(out.error, out.path ?? null);
       return out.value;
     };
   }
@@ -97,14 +104,12 @@ function buildApi(env, state) {
 }
 
 export default {
-  async test(_ctrl, env) {
-    const state = { call: 0 };
+  async fetch(_req, env) {
     try {
-      const value = await program({ api: buildApi(env, state) });
-      console.log("BLITZ_RESULT " + env.NONCE + " " + JSON.stringify({ value: value === undefined ? null : value, calls: state.call }));
+      const value = await program({ api: buildApi(env) });
+      return Response.json({ ok: true, value: value === undefined ? null : value });
     } catch (e) {
-      const code = e instanceof Reject ? e.code : "program_error";
-      console.log("BLITZ_ERROR " + env.NONCE + " " + JSON.stringify({ code, path: e instanceof Reject ? e.path : null }));
+      return Response.json({ ok: false, code: e instanceof Reject ? e.code : "program_error", path: e instanceof Reject ? e.path : null });
     }
   },
 };

@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 blitz-core = { path = "../blitz-core" }
+blitz-manifest = { path = "../blitz-manifest" }
 serde_json = "=1.0.154"
 
 [lints]

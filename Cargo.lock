@@ -24,6 +24,7 @@ name = "blitz-sandbox"
 version = "0.0.1"
 dependencies = [
  "blitz-core",
+ "blitz-manifest",
  "serde_json",
 ]
 
