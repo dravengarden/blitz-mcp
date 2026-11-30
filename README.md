@@ -53,6 +53,7 @@ flat tools and existing code-mode implementations.
 | [`docs/skills.md`](docs/skills.md), [`docs/blitz-memory.md`](docs/blitz-memory.md) | Skills and the reference server |
 | [`docs/frontier-2026-11.md`](docs/frontier-2026-11.md) | Landscape snapshot behind the design |
 | [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
+| [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
 | [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |
 
 ## Name

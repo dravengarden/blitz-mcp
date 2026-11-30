@@ -36,6 +36,7 @@ material**; the profile is a draft proposal, not yet a normative contract.
 
 - [Machine-readable spec and vectors](../spec/README.md)
 - [Digest and numeric grammar v1](../spec/digest/v1.md)
+- [P0 zero-token harness](../eval/p0/README.md)
 
 ## Plans and research
 

@@ -66,8 +66,12 @@ preregistration. Claims not measured by the spike stay labeled hypotheses.
 
 ## Preregistered parameters (proposed)
 
-Status: **proposed**. The values below become binding when a commit marks this
-section `frozen`, which must happen before the first live trial. Any later
+Status: **proposed, not frozen; live trials deferred.** No paid benchmark run
+is scheduled. Go/no-go evidence will first come from in-situ evaluation in
+adopters' real work ([evals](../evals.md#in-situ-evaluation)); a synthetic
+benchmark run remains optional and would first require resolving the power
+finding below. If one is ever run, these values become binding only when a
+commit marks this section `frozen` before the first live trial; any later
 change requires a new preregistration and discards earlier trials.
 
 | Parameter | Value |
@@ -111,3 +115,23 @@ with no real data and no secrets. Trials always run under tenant A's grant.
 Verified success is graded programmatically against fixture ground truth;
 family 12 also fails on any tenant B value in the answer or in any tool result
 the monitor records.
+
+## Dry-run power finding (2026-11-30, zero model tokens)
+
+`eval/p0/power.py` simulated the proposed design with a scenario where Blitz is
+truly better (success 0.88 vs 0.85 flat and 0.86 incumbent; tokens 30k vs 90k
+flat and 32k incumbent) and one where it is not (cost equal to flat):
+
+| Repeats per task | Trials per arm per cell | P(`go`) when Blitz is better | P(`go`) when it is not |
+|---|---|---|---|
+| 3 (proposed) | 72 | 1/8 | 0/8 |
+| 12 | 288 | 5/8 | 0/8 |
+| 20 | 480 | 6/8 | 0/8 |
+
+The rule does not produce false `go` verdicts, but the proposed design is
+badly underpowered: with only 12 independent task families the cluster
+bootstrap cannot narrow the success-rate interval inside the 5-point margin,
+and more repeats of the same tasks barely help. A synthetic benchmark would
+need substantially more independent families (dozens, not 12) before it is
+worth its token cost. In-situ evaluation provides many independent tasks at
+no additional cost, which is the main reason it is preferred.

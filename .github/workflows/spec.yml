@@ -15,3 +15,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check spec and vectors
         run: python3 tools/check_spec.py
+      - name: P0 harness tests (zero model tokens)
+        run: python3 -m unittest discover -s eval/p0

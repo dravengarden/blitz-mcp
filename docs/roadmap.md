@@ -18,7 +18,7 @@
 
 | Phase | Deliverables |
 |---|---|
-| P0 | Apache-2.0 license, public skeleton; profile v1 with tool schemas, protocol-era table and canonical encoding vectors; manifest + reference generator; ADRs. **Go/no-go spike** ([preregistration](spike/p0-preregistration.md)). |
+| P0 | Done: Apache-2.0 license, public skeleton, draft profile with machine-readable tool schemas, manifest schema, protocol-era table, error catalog and vectors; reference digest validator and decision rule; zero-token harness (fixture, tasks, graders, statistics, power simulation). Remaining: accept the profile (move from draft to normative), manifest → TS declaration/help generator, then go/no-go evidence via in-situ evaluation in adopters' work ([evals](evals.md#in-situ-evaluation)); the synthetic spike ([preregistration](spike/p0-preregistration.md)) is optional and deferred. |
 | P1 | Rust core with policy decision point, read scope kernel, budget reservation, frame protocol, sandbox with independent deadline supervisor and fenced reaping; optional `execute` pass-through; Rust and TS hosts; L0 + L1 gating on native Rust and the real TS sidecar; dual-era support |
 | P2 | Evals L2–L4 with statistics, validation/holdout discipline and per-trial client sandboxes (powered release gate starts here); OTel; transcript parsers for Claude Code and Codex with coverage matrix; Blitz Memory (Rust, TS); local skills |
 | P3 | Go and Python hosts (same kernel and vectors); parsers for Antigravity, Grok Build, DeepSeek harness, opencode; remote skills where clients demonstrably load them; Blitz Memory in Go and Python |

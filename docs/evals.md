@@ -80,3 +80,33 @@ Contamination control:
   CI exports.
 - Real-agent runs are always launched through the eval runner with an
   explicit trial record; no untracked background agent processes.
+
+## In-situ evaluation
+
+Paid synthetic benchmarks are optional. The default evidence source is
+**in-situ evaluation**: adopters run the server in their everyday agent work,
+which happens anyway and therefore costs no additional model tokens.
+
+- **Interleaved assignment**: each new agent session is assigned a surface
+  (flat tools or the lean Blitz surface, optionally other variants) by a
+  seeded random draw recorded at session start. The assignment never changes
+  inside a session.
+- **Measurement** uses the field-observation pipeline (server telemetry plus
+  client transcript parsers) and the same metric schema as the evals:
+  normalized tokens, calls, error codes, retries, help re-reads, result
+  sizes, wall time.
+- **Success proxies** (real tasks have no ground truth): task completed
+  without abandonment, no immediate user correction or redo of the same
+  request, no follow-up error recovery loop; each proxy is reported
+  separately, never merged into one score.
+- **Analysis**: stratify by task type and client × model; report tokens per
+  successful session and per tool-using turn with cluster bootstrap by
+  session; many independent real tasks give far more statistical power than a
+  small synthetic suite.
+- **Limits**: tasks differ between arms, so results are observational
+  comparisons under randomization, not paired task-level contrasts; reports
+  say so explicitly. Safety signals (scope violations, sandbox limits) are
+  handled exactly as in trials: any confirmed Blitz scope violation stops the
+  evaluation.
+- **Privacy**: field-observation rules apply (explicit session selection,
+  local allowlisted extraction, no raw transcripts leaving the adopter).
