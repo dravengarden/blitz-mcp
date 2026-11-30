@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/blitz-manifest"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/dravengarden/blitz-mcp"
+rust-version = "1.99"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

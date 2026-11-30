@@ -1,0 +1,60 @@
+{
+  "index": [
+    {
+      "actions": 0,
+      "reads": 2,
+      "topic": "customers"
+    },
+    {
+      "actions": 0,
+      "reads": 4,
+      "topic": "orders"
+    },
+    {
+      "actions": 0,
+      "reads": 1,
+      "topic": "payments"
+    },
+    {
+      "actions": 0,
+      "reads": 1,
+      "topic": "products"
+    },
+    {
+      "actions": 1,
+      "reads": 1,
+      "topic": "tickets"
+    }
+  ],
+  "revision": "sha256:6ece34fc49f5f6712f7c4f92c9c654e81a8fb514e509467fa463bdc66ae07c26",
+  "topics": {
+    "customers": {
+      "actions": [],
+      "declarations": "declare namespace api {\n  namespace customers {\n    /** One customer by id. */\n    function get(input: { id: string }): Promise<{ country: string; created: string; id: string; name: string; tier: \"free\" | \"pro\" | \"enterprise\" } | null>;\n    /** Customers filtered by country and tier, paged by cursor. */\n    function find(input: { country?: string; cursor?: string; limit?: number; tier?: \"free\" | \"pro\" | \"enterprise\" }): Promise<{ items: Array<{ country: string; created: string; id: string; name: string; tier: \"free\" | \"pro\" | \"enterprise\" }>; next_cursor: string | null }>;\n  }\n}\n"
+    },
+    "orders": {
+      "actions": [],
+      "declarations": "declare namespace api {\n  namespace orders {\n    /** One order with its lines. */\n    function get(input: { id: string }): Promise<{ lines: Array<{ product_id: string; qty: number; unit_cents: number }>; order: { created: string; customer_id: string; id: string; status: \"paid\" | \"shipped\" | \"refunded\" | \"cancelled\" } } | null>;\n    /** Orders filtered by customer, status and created date range (inclusive, YYYY-MM-DD), paged by cursor. */\n    function find(input: { created_from?: string; created_to?: string; cursor?: string; customer_id?: string; limit?: number; status?: \"paid\" | \"shipped\" | \"refunded\" | \"cancelled\" }): Promise<{ items: Array<{ created: string; customer_id: string; id: string; status: \"paid\" | \"shipped\" | \"refunded\" | \"cancelled\" }>; next_cursor: string | null }>;\n    /** Count orders matching the same filters as orders.find. */\n    function count(input: { created_from?: string; created_to?: string; customer_id?: string; status?: \"paid\" | \"shipped\" | \"refunded\" | \"cancelled\" }): Promise<{ count: number }>;\n    /** Lines of many orders at once (up to 200 order ids). */\n    function lines(input: { order_ids: string[] }): Promise<{ items: Array<{ order_id: string; product_id: string; qty: number; unit_cents: number }> }>;\n  }\n}\n"
+    },
+    "payments": {
+      "actions": [],
+      "declarations": "declare namespace api {\n  namespace payments {\n    /** Payments filtered by order, method and paid date range, paged by cursor. */\n    function find(input: { cursor?: string; limit?: number; method?: \"card\" | \"bank\" | \"wallet\"; order_id?: string; paid_from?: string; paid_to?: string }): Promise<{ items: Array<{ amount_cents: number; id: string; method: \"card\" | \"bank\" | \"wallet\"; order_id: string; paid: string }>; next_cursor: string | null }>;\n  }\n}\n"
+    },
+    "products": {
+      "actions": [],
+      "declarations": "declare namespace api {\n  namespace products {\n    /** Products filtered by category, paged by cursor. */\n    function find(input: { category?: string; cursor?: string; limit?: number }): Promise<{ items: Array<{ category: string; id: string; name: string; price_cents: number }>; next_cursor: string | null }>;\n  }\n}\n"
+    },
+    "tickets": {
+      "actions": [
+        {
+          "arguments": "{ note_id: string; text: string; ticket_id: string }",
+          "guarantee": "idempotent_by_scoped_id",
+          "name": "tickets.note",
+          "retry": "replay allowed with the same scoped id",
+          "summary": "Attach an internal note to a ticket; idempotent by note_id."
+        }
+      ],
+      "declarations": "declare namespace api {\n  namespace tickets {\n    /** Support tickets whose subject or body contains the text, paged by cursor. */\n    function search(input: { cursor?: string; limit?: number; text: string }): Promise<{ items: Array<{ body: string; customer_id: string; id: string; opened: string; order_id: string; subject: string }>; next_cursor: string | null }>;\n  }\n}\n"
+    }
+  }
+}

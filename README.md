@@ -1,7 +1,8 @@
 # Blitz MCP
 
-**Status: pre-alpha, phase P0 (specification and go/no-go spike). No code is
-published yet; nothing here is stable.**
+**Status: pre-alpha, phase P0. Specification drafts, a manifest generator and a
+zero-token evaluation harness exist; no server runtime yet. Nothing here is
+stable.**
 
 Blitz MCP is an aggressive, bleeding-edge toolkit for building extremely
 token-efficient [Model Context Protocol](https://modelcontextprotocol.io)
@@ -54,6 +55,8 @@ flat tools and existing code-mode implementations.
 | [`docs/frontier-2026-11.md`](docs/frontier-2026-11.md) | Landscape snapshot behind the design |
 | [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
 | [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
+| [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation and the reference generator (`blitz-gen`) for program-facing TS declarations and help |
+| [`examples/commerce/`](examples/commerce/) | Example manifest with generated `api.d.ts` and `help.json` |
 | [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |
 
 ## Name

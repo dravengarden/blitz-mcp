@@ -1,0 +1,816 @@
+{
+  "manifest_version": "1",
+  "server": {
+    "name": "commerce-demo",
+    "revision": "p0-1"
+  },
+  "operations": [
+    {
+      "name": "customers.get",
+      "kind": "read",
+      "summary": "One customer by id.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "country": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "free",
+                  "pro",
+                  "enterprise"
+                ]
+              },
+              "created": {
+                "type": "string",
+                "format": "date"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "country",
+              "tier",
+              "created"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "numeric": {},
+      "scope": {
+        "resource": "customers"
+      },
+      "budgets": {
+        "max_rows": 1,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "customers.find",
+      "kind": "read",
+      "summary": "Customers filtered by country and tier, paged by cursor.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "country": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "free",
+              "pro",
+              "enterprise"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "country": {
+                  "type": "string"
+                },
+                "tier": {
+                  "enum": [
+                    "free",
+                    "pro",
+                    "enterprise"
+                  ]
+                },
+                "created": {
+                  "type": "string",
+                  "format": "date"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "country",
+                "tier",
+                "created"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/input/limit": "int53"
+      },
+      "scope": {
+        "resource": "customers"
+      },
+      "budgets": {
+        "max_rows": 500,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "products.find",
+      "kind": "read",
+      "summary": "Products filtered by category, paged by cursor.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "category": {
+                  "type": "string"
+                },
+                "price_cents": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "category",
+                "price_cents"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/input/limit": "int53",
+        "/output/items/*/price_cents": "int53"
+      },
+      "scope": {
+        "resource": "products"
+      },
+      "budgets": {
+        "max_rows": 500,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "orders.get",
+      "kind": "read",
+      "summary": "One order with its lines.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "order": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "customer_id": {
+                    "type": "string"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "status": {
+                    "enum": [
+                      "paid",
+                      "shipped",
+                      "refunded",
+                      "cancelled"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "customer_id",
+                  "created",
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "product_id": {
+                      "type": "string"
+                    },
+                    "qty": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unit_cents": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "product_id",
+                    "qty",
+                    "unit_cents"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "order",
+              "lines"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "numeric": {
+        "/output/lines/*/qty": "int53",
+        "/output/lines/*/unit_cents": "int53"
+      },
+      "scope": {
+        "resource": "orders"
+      },
+      "budgets": {
+        "max_rows": 50,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "orders.find",
+      "kind": "read",
+      "summary": "Orders filtered by customer, status and created date range (inclusive, YYYY-MM-DD), paged by cursor.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paid",
+              "shipped",
+              "refunded",
+              "cancelled"
+            ]
+          },
+          "created_from": {
+            "type": "string",
+            "format": "date"
+          },
+          "created_to": {
+            "type": "string",
+            "format": "date"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "customer_id": {
+                  "type": "string"
+                },
+                "created": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "status": {
+                  "enum": [
+                    "paid",
+                    "shipped",
+                    "refunded",
+                    "cancelled"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "customer_id",
+                "created",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/input/limit": "int53"
+      },
+      "scope": {
+        "resource": "orders"
+      },
+      "budgets": {
+        "max_rows": 500,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "orders.count",
+      "kind": "read",
+      "summary": "Count orders matching the same filters as orders.find.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paid",
+              "shipped",
+              "refunded",
+              "cancelled"
+            ]
+          },
+          "created_from": {
+            "type": "string",
+            "format": "date"
+          },
+          "created_to": {
+            "type": "string",
+            "format": "date"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/output/count": "int53"
+      },
+      "scope": {
+        "resource": "orders"
+      },
+      "budgets": {
+        "max_rows": 1,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "orders.lines",
+      "kind": "read",
+      "summary": "Lines of many orders at once (up to 200 order ids).",
+      "input": {
+        "type": "object",
+        "properties": {
+          "order_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200
+          }
+        },
+        "required": [
+          "order_ids"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string"
+                },
+                "product_id": {
+                  "type": "string"
+                },
+                "qty": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "unit_cents": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "order_id",
+                "product_id",
+                "qty",
+                "unit_cents"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/output/items/*/qty": "int53",
+        "/output/items/*/unit_cents": "int53"
+      },
+      "scope": {
+        "resource": "order_lines"
+      },
+      "budgets": {
+        "max_rows": 2000,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "payments.find",
+      "kind": "read",
+      "summary": "Payments filtered by order, method and paid date range, paged by cursor.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "card",
+              "bank",
+              "wallet"
+            ]
+          },
+          "paid_from": {
+            "type": "string",
+            "format": "date"
+          },
+          "paid_to": {
+            "type": "string",
+            "format": "date"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "order_id": {
+                  "type": "string"
+                },
+                "paid": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "amount_cents": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "method": {
+                  "enum": [
+                    "card",
+                    "bank",
+                    "wallet"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "order_id",
+                "paid",
+                "amount_cents",
+                "method"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/input/limit": "int53",
+        "/output/items/*/amount_cents": "int53"
+      },
+      "scope": {
+        "resource": "payments"
+      },
+      "budgets": {
+        "max_rows": 500,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "tickets.search",
+      "kind": "read",
+      "summary": "Support tickets whose subject or body contains the text, paged by cursor.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "customer_id": {
+                  "type": "string"
+                },
+                "order_id": {
+                  "type": "string"
+                },
+                "opened": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "customer_id",
+                "order_id",
+                "opened",
+                "subject",
+                "body"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {
+        "/input/limit": "int53"
+      },
+      "scope": {
+        "resource": "tickets"
+      },
+      "budgets": {
+        "max_rows": 500,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "name": "tickets.note",
+      "kind": "action",
+      "summary": "Attach an internal note to a ticket; idempotent by note_id.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          },
+          "ticket_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "note_id",
+          "ticket_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "note_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "note_id"
+        ],
+        "additionalProperties": false
+      },
+      "numeric": {},
+      "scope": {
+        "resource": "tickets"
+      },
+      "budgets": {
+        "max_rows": 1,
+        "max_bytes": 262144,
+        "timeout_ms": 2000
+      },
+      "action": {
+        "guarantee": "idempotent_by_scoped_id",
+        "id_field": "/input/note_id"
+      }
+    }
+  ]
+}

@@ -17,3 +17,17 @@ jobs:
         run: python3 tools/check_spec.py
       - name: P0 harness tests (zero model tokens)
         run: python3 -m unittest discover -s eval/p0
+
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Format, lint, test
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Generated examples are current
+        run: cargo run --locked -q --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce --check
