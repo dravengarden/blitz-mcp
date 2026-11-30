@@ -118,4 +118,29 @@ impl RunBudget {
     pub fn expired(&mut self, r: Reservation) -> Result<(), BudgetError> {
         self.complete(r)
     }
+
+    /// Settle with observed usage. Usage within the reservation is debited
+    /// and the rest refunded; an overrun conservatively consumes the whole
+    /// reservation. Returns the (rows, bytes) actually debited.
+    pub fn settle(
+        &mut self,
+        r: Reservation,
+        rows: u64,
+        bytes: u64,
+    ) -> Result<(u64, u64), BudgetError> {
+        let h = self
+            .held
+            .get_mut(&r.0)
+            .ok_or(BudgetError::UnknownReservation)?;
+        if h.used_rows + rows > h.rows || h.used_bytes + bytes > h.bytes {
+            h.used_rows = h.rows;
+            h.used_bytes = h.bytes;
+        } else {
+            h.used_rows += rows;
+            h.used_bytes += bytes;
+        }
+        let debited = (h.used_rows, h.used_bytes);
+        self.complete(r)?;
+        Ok(debited)
+    }
 }

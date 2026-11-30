@@ -7,6 +7,25 @@ import program from "./program.js";
 
 const INT53 = 9007199254740991;
 
+// Intrinsics captured before any program code runs (program.js only defines
+// a function at module evaluation). Validation builds an inert snapshot that
+// is serialized with these, so later tampering cannot change what is sent.
+const stringify = JSON.stringify;
+const parseJson = JSON.parse;
+const getProto = Object.getPrototypeOf;
+const ownKeys = Reflect.ownKeys;
+const getDesc = Object.getOwnPropertyDescriptor;
+const isArray = Array.isArray;
+const ArrayProto = Array.prototype;
+const ObjectProto = Object.prototype;
+const isFiniteNum = Number.isFinite;
+const isInteger = Number.isInteger;
+const objectIs = Object.is;
+const encoder = new TextEncoder();
+const encode = encoder.encode.bind(encoder);
+const wellFormed = Function.prototype.call.bind(String.prototype.isWellFormed);
+const freeze = Object.freeze;
+
 class Reject extends Error {
   constructor(code, path) {
     super(code);
@@ -25,61 +44,66 @@ function grammarAt(numeric, path) {
 }
 
 const esc = (s) => s.replaceAll("~", "~0").replaceAll("/", "~1");
-const wellFormed = (s) => s.isWellFormed();
 
+/** Validate a native value and return an inert plain-data snapshot of it. */
 export function validate(value, path, numeric, seen = new Set()) {
   if (value === undefined) throw new Reject("undefined", path);
-  if (value === null || typeof value === "boolean") return;
+  if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") {
     if (!wellFormed(value)) throw new Reject("lone_surrogate", path);
     const g = grammarAt(numeric, path);
     if (g === "int53") throw new Reject("string_for_number_field", path);
     if (g === "decimal_string" && !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)) throw new Reject("not_decimal_string", path);
-    if (g === "id_string" && new TextEncoder().encode(value).length > 128) throw new Reject("id_too_long", path);
-    return;
+    if (g === "id_string" && encode(value).length > 128) throw new Reject("id_too_long", path);
+    return value;
   }
   if (typeof value === "number") {
     const g = grammarAt(numeric, path);
     if (g === null) throw new Reject("undeclared_number", path);
     if (g !== "int53") throw new Reject("number_for_string_field", path);
-    if (!Number.isFinite(value)) throw new Reject("non_finite", path);
-    if (Object.is(value, -0)) throw new Reject("negative_zero", path);
-    if (!Number.isInteger(value)) throw new Reject("not_int53", path);
-    if (Math.abs(value) > INT53) throw new Reject("int53_out_of_range", path);
-    return;
+    if (!isFiniteNum(value)) throw new Reject("non_finite", path);
+    if (objectIs(value, -0)) throw new Reject("negative_zero", path);
+    if (!isInteger(value)) throw new Reject("not_int53", path);
+    if (value > INT53 || value < -INT53) throw new Reject("int53_out_of_range", path);
+    return value;
   }
   if (typeof value === "bigint") throw new Reject("bigint", path);
   if (typeof value !== "object") throw new Reject("non_plain", path);
   if (seen.has(value)) throw new Reject("cycle", path);
   seen.add(value);
-  const proto = Object.getPrototypeOf(value);
-  const keys = Reflect.ownKeys(value);
-  if (Array.isArray(value)) {
-    if (proto !== Array.prototype) throw new Reject("non_plain", path);
-    const len = value.length;
+  const proto = getProto(value);
+  const keys = ownKeys(value);
+  let out;
+  if (isArray(value)) {
+    if (proto !== ArrayProto) throw new Reject("non_plain", path);
+    const len = getDesc(value, "length").value;
     for (const key of keys) {
       if (key === "length") continue;
       if (typeof key === "symbol" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= len) throw new Reject("non_plain", path);
     }
+    out = [];
     for (let i = 0; i < len; i++) {
-      const d = Object.getOwnPropertyDescriptor(value, i);
+      const d = getDesc(value, i);
       if (d === undefined) throw new Reject("undefined", `${path}/${i}`);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${i}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${i}`);
-      validate(d.value, `${path}/${i}`, numeric, seen);
+      out[i] = validate(d.value, `${path}/${i}`, numeric, seen);
     }
   } else {
-    if (proto !== Object.prototype && proto !== null) throw new Reject("non_plain", path);
+    if (proto !== ObjectProto && proto !== null) throw new Reject("non_plain", path);
+    out = {};
     for (const key of keys) {
       if (typeof key === "symbol") throw new Reject("non_plain", path);
       if (!wellFormed(key)) throw new Reject("lone_surrogate", path);
-      const d = Object.getOwnPropertyDescriptor(value, key);
+      const d = getDesc(value, key);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${esc(key)}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${esc(key)}`);
-      validate(d.value, `${path}/${esc(key)}`, numeric, seen);
+      // defineProperty semantics: "__proto__" stays an own data property.
+      Object.defineProperty(out, key, { value: validate(d.value, `${path}/${esc(key)}`, numeric, seen), enumerable: true, writable: true, configurable: true });
     }
   }
   seen.delete(value);
+  return freeze(out);
 }
 
 function buildApi(env) {
@@ -89,13 +113,13 @@ function buildApi(env) {
     let node = api;
     for (const p of parts.slice(0, -1)) node = node[p] ??= {};
     node[parts.at(-1)] = async (args) => {
-      if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Reject("arguments_not_object", "/input");
-      validate(args, "/input", op.numeric);
+      if (typeof args !== "object" || args === null || isArray(args)) throw new Reject("arguments_not_object", "/input");
+      const snapshot = validate(args, "/input", op.numeric);
       const res = await env.GATEWAY.fetch("http://gateway/call", {
         method: "POST",
-        body: JSON.stringify({ operation: op.name, arguments: args }),
+        body: stringify({ operation: op.name, arguments: snapshot }),
       });
-      const out = await res.json();
+      const out = parseJson(await res.text());
       if (out.error) throw new Reject(out.error, out.path ?? null);
       return out.value;
     };
@@ -107,9 +131,9 @@ export default {
   async fetch(_req, env) {
     try {
       const value = await program({ api: buildApi(env) });
-      return Response.json({ ok: true, value: value === undefined ? null : value });
+      return new Response(stringify({ ok: true, value: value === undefined ? null : value }));
     } catch (e) {
-      return Response.json({ ok: false, code: e instanceof Reject ? e.code : "program_error", path: e instanceof Reject ? e.path : null });
+      return new Response(stringify({ ok: false, code: e instanceof Reject ? e.code : "program_error", path: e instanceof Reject ? e.path : null }));
     }
   },
 };

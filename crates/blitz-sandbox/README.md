@@ -7,8 +7,9 @@ Program sandbox for the lean read profile (P1, development mode only).
 - **Supervisor** (`blitz-supervisor`): started through `systemd-run --user
   --scope -p Delegate=yes --slice=blitz.slice` in a fresh delegated cgroup v2
   subtree outside the caller's cgroup. At start it requires exclusive
-  ownership of that subtree and probes limit installation, `cgroup.kill` and
-  emptiness checks with a real process. It is the only launcher of program
+  ownership of that subtree and obtains positive evidence that `cgroup.kill`
+  alone empties a populated group. A launcher whose exit cannot be confirmed
+  is retained and makes the supervisor refuse further runs. It is the only launcher of program
   processes: per run it creates a cgroup with memory (no swap), pids and CPU
   limits and fixes a monotonic deadline; a launcher moves itself into the run
   cgroup and waits on a barrier that the supervisor releases only after
@@ -17,30 +18,42 @@ Program sandbox for the lean read profile (P1, development mode only).
   verdict, and `completed` requires the deadline not to have passed at that
   moment. A group that cannot be emptied makes the supervisor refuse further
   runs. Control frames are size-bounded.
-- **Runtime**: one absolute deadline covers TS stripping (esbuild) and
-  execution (`workerd test`), both inside bubblewrap with every namespace
-  unshared, capabilities dropped, only the tools' store closures, the run
-  files and the broker socket mounted read-only. Run directories are created
+- **Runtime**: one absolute deadline covers the source check or TS stripping
+  (esbuild, for JS too) and execution (`workerd test`), and the runtime
+  re-checks it before releasing anything. Both stages run inside bubblewrap
+  with every namespace unshared, capabilities dropped, and only the tools'
+  `nix-store -qR` closures, the run files and the broker socket mounted
+  read-only; without a closure the runtime refuses to start. Supervisor
+  replies are size-bounded and awaited with a deadline. Run directories are created
   exclusively with mode 0700 under a private root; files are 0600 and created
   with `create_new`.
 - **Three workerd isolates**: `program` (untrusted; only a `GATEWAY`
-  binding), `gateway` (trusted; broker binding and both direction secrets,
-  re-parses requests as plain data, assigns call ids, signs requests and
-  verifies signed replies) and `runner` (trusted; calls the program once and
-  prints the single nonce-tagged terminal envelope). Global outbound is a
+  binding; validates native values and serializes an inert snapshot with
+  intrinsics captured before program code runs), `gateway` (trusted; broker
+  binding and both direction secrets; forwards request bytes unchanged under
+  a MAC binding its call id; verifies signed replies over exact bytes; reads
+  bodies with byte limits; records broker-issued error codes) and `runner`
+  (trusted; builds the single nonce-tagged terminal envelope from a closed set
+  of shapes and accepts broker error codes only if the gateway saw them). Global outbound is a
   network service with no allowed destinations.
-- **Broker**: bounded headers and body, I/O timeouts, per-connection
-  handling, constant-time HMAC, one strict parse, read operations only,
-  input and output schema validation, call-id reuse refusal, per-call
-  row/byte reservations within the run budget, handler deadlines, and
-  reservations held when a handler cannot prove its backend work settled.
-  Handler error codes outside a fixed list become `backend_error`.
+- **Broker**: at most 8 concurrent connections with an absolute
+  per-connection deadline, bounded headers and body, constant-time HMAC over
+  `call \n body` (unauthenticated framing gets no signed reply), call ids
+  retired on first authenticated use, one strict parse of the original bytes,
+  read operations only, input schema and grammar, exact per-call row/byte
+  reservations (refused when unusable), deadlines from ingress, late results
+  suppressed, output depth/size/grammar/schema checks, usage settled once
+  (overruns debited conservatively), `Done`/`PendingUntil`/`Unknown` failure
+  settlement, admission closed before final accounting. Handler error codes
+  outside a fixed list become `backend_error`.
 
 ## Self-checks and mode
 
-Start-up checks: cgroup delegation and kill probe, egress denial (a reachable
-host-local listener and an Internet destination must both be unreachable and
-the listener must see nothing), and closure-limited mounts. **seccomp is not
+Start-up checks: cgroup delegation and kill probe, closure-limited mounts
+(required), and egress denial: a listener on the host's non-loopback address
+must be reachable from the host (positive control) yet unreachable from the
+sandbox, a loopback listener must be unreachable too, and neither may see a
+connection. **seccomp is not
 implemented**, so `Mode::Production` refuses to start; only the explicitly
 unsafe `Mode::Dev` runs.
 
@@ -53,6 +66,13 @@ unsafe `Mode::Dev` runs.
   owner that records the verdict or cleans up afterwards.
 - Handlers materialize a result before the broker checks its size; adapters
   must honor `CallContext` limits.
+- The launch barrier shares the launcher's stdin (one `go` line, then the
+  payload); it relies on `/bin/sh` reading unseekable input byte by byte.
+- Run files are addressed by canonical path, not through a held directory
+  descriptor.
+- In-program native validation is advisory: a program can always send any
+  JSON it wants on its own behalf; the broker's parse, grammar and schema
+  checks are authoritative.
 
 ## Tests
 

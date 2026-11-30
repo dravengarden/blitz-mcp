@@ -115,7 +115,6 @@ const SCHEMA_KEYWORDS: &[&str] = &[
     "exclusiveMaximum",
     "minLength",
     "maxLength",
-    "pattern",
     "format",
     "minItems",
     "maxItems",

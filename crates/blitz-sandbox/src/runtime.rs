@@ -1,25 +1,27 @@
 //! Program runtime.
 //!
-//! TS is stripped by esbuild and the program runs in `workerd test` mode; both
-//! run inside bubblewrap and are launched by the independent supervisor under
-//! one absolute deadline. Inside workerd, three workers run in separate
-//! isolates:
+//! Source is checked and (for TS) stripped by esbuild, and the program runs in
+//! `workerd test` mode; both run inside bubblewrap, are launched by the
+//! independent supervisor, and share one absolute deadline that the runtime
+//! re-checks before releasing any result. Inside workerd, three workers run
+//! in separate isolates:
 //!
 //! - `program` (untrusted): the program plus a best-effort native validator;
 //!   its only binding is `GATEWAY`.
-//! - `gateway` (trusted): broker binding and both direction secrets; re-parses
-//!   requests as plain data, assigns call ids, signs requests and verifies
-//!   signed replies.
+//! - `gateway` (trusted): broker binding and both direction secrets; forwards
+//!   request bytes unchanged under a MAC that binds the call id, verifies
+//!   signed replies, records broker-issued error codes.
 //! - `runner` (trusted): calls the program once and prints the single
-//!   nonce-tagged terminal envelope.
+//!   nonce-tagged terminal envelope it constructs itself.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use blitz_core::budget::RunBudget;
@@ -27,20 +29,67 @@ use blitz_manifest::Manifest;
 use serde_json::{Value, json};
 
 use crate::b64;
-use crate::broker::{Broker, Handler, read_ops};
+use crate::broker::{Broker, CallContext, Handler, HandlerError, Output, Settlement, read_ops};
 
 const PROGRAM_SHIM: &str = include_str!("../js/program_shim.js");
 const GATEWAY: &str = include_str!("../js/gateway.js");
 const RUNNER: &str = include_str!("../js/runner.js");
 const MAX_SOURCE: usize = 32 * 1024;
 const MAX_COMPILED: usize = 256 * 1024;
+const MAX_BROKER_BODY: usize = 1 << 20;
+/// Supervisor replies carry base64 of at most `max_output`; bound records.
+const MAX_SUPERVISOR_REPLY: u64 = 24 << 20;
+/// Time the supervisor may need beyond a run's timeout (two cleanup windows).
+const SUPERVISOR_SLACK: Duration = Duration::from_secs(6);
+
+/// Public error codes: the catalog plus the validation codes of the spec
+/// vectors. Anything else becomes `program_error`.
+const PUBLIC_CODES: &[&str] = &[
+    "invalid_argument",
+    "invalid_help",
+    "program_error",
+    "result_too_large",
+    "budget_exhausted",
+    "deadline_exceeded",
+    "permission_denied",
+    "grant_stale",
+    "cursor_invalid",
+    "capacity",
+    "unsupported_in_era",
+    "runtime_unavailable",
+    "not_found",
+    "backend_error",
+    "undefined",
+    "non_finite",
+    "negative_zero",
+    "not_int53",
+    "int53_out_of_range",
+    "bigint",
+    "non_plain",
+    "accessor",
+    "non_enumerable",
+    "cycle",
+    "undeclared_number",
+    "number_for_string_field",
+    "string_for_number_field",
+    "not_decimal_string",
+    "id_too_long",
+    "lone_surrogate",
+    "arguments_not_object",
+    "duplicate_key",
+    "too_large",
+    "too_deep",
+    "unknown_operation",
+    "call_id_reuse",
+    "malformed_request",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Every containment guarantee must pass its self-check.
     Production,
-    /// Explicitly unsafe development mode: missing guarantees are reported,
-    /// not fatal.
+    /// Explicitly unsafe development mode: missing guarantees other than the
+    /// closure-limited mounts are reported, not fatal.
     Dev,
 }
 
@@ -81,10 +130,11 @@ impl Tools {
 
 #[derive(Debug, Clone)]
 pub struct RunLimits {
-    /// One absolute budget covering compilation and execution.
+    /// One absolute budget covering checking/compilation and execution.
     pub timeout: Duration,
     pub memory_bytes: u64,
     pub calls: u64,
+    pub rows: u64,
     pub bytes: u64,
     pub max_output: usize,
 }
@@ -95,6 +145,7 @@ impl Default for RunLimits {
             timeout: Duration::from_secs(5),
             memory_bytes: 512 << 20,
             calls: 16,
+            rows: 10_000,
             bytes: 1 << 20,
             max_output: 16 * 1024,
         }
@@ -119,16 +170,90 @@ pub enum Outcome {
 pub struct Checks {
     pub cgroup: bool,
     pub egress_denied: bool,
-    /// Sandboxes see only the tools' store closures, not the whole store.
-    pub closure_limited: bool,
     pub seccomp: bool,
+}
+
+struct SupervisorLink {
+    child: Child,
+    requests: Sender<String>,
+    replies: Receiver<Option<Vec<u8>>>,
+    broken: bool,
+}
+
+impl SupervisorLink {
+    fn start(path: &Path) -> Result<Self, String> {
+        let mut child = Command::new("systemd-run")
+            .args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "-p",
+                "Delegate=yes",
+                "--slice=blitz.slice",
+                "--",
+            ])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("supervisor_spawn: {e}"))?;
+        let mut input = child.stdin.take().ok_or("supervisor_stdin")?;
+        let output = child.stdout.take().ok_or("supervisor_stdout")?;
+        let (requests, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for r in rx {
+                if writeln!(input, "{r}").and_then(|_| input.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        let (tx, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(output);
+            loop {
+                let mut line = Vec::new();
+                match (&mut reader)
+                    .take(MAX_SUPERVISOR_REPLY)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(n) if n > 0 && line.last() == Some(&b'\n') => {
+                        if tx.send(Some(line)).is_err() {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = tx.send(None);
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            requests,
+            replies,
+            broken: false,
+        })
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Value {
+        match self.replies.recv_timeout(timeout) {
+            Ok(Some(line)) => {
+                serde_json::from_slice(&line).unwrap_or(json!({"verdict": "supervisor_lost"}))
+            }
+            _ => {
+                self.broken = true;
+                let _ = self.child.kill();
+                json!({"verdict": "supervisor_lost"})
+            }
+        }
+    }
 }
 
 pub struct Runtime {
     tools: Tools,
-    sup: Child,
-    sup_in: ChildStdin,
-    sup_out: BufReader<ChildStdout>,
+    sup: SupervisorLink,
     root: PathBuf,
     workerd_mounts: Vec<PathBuf>,
     esbuild_mounts: Vec<PathBuf>,
@@ -145,6 +270,7 @@ impl Drop for RunDir {
     }
 }
 
+/// Store closure of a tool; the sandbox mounts only these paths.
 fn closure(path: &Path) -> Option<Vec<PathBuf>> {
     let out = Command::new("nix-store")
         .arg("-qR")
@@ -159,7 +285,8 @@ fn closure(path: &Path) -> Option<Vec<PathBuf>> {
         .lines()
         .map(PathBuf::from)
         .collect();
-    (!paths.is_empty()).then_some(paths)
+    let covers = paths.iter().any(|p| path.starts_with(p));
+    (covers && paths.iter().all(|p| p.starts_with("/nix/store/"))).then_some(paths)
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -187,100 +314,96 @@ fn err(code: &str, path: Option<String>) -> Outcome {
     }
 }
 
-fn valid_code(c: &str) -> bool {
-    let b = c.as_bytes();
-    !b.is_empty()
-        && b.len() <= 40
-        && b[0].is_ascii_lowercase()
-        && b.iter()
-            .all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || *x == b'_')
+/// Property paths declared by the read operations' input schemas.
+fn declared_paths(m: &Manifest) -> BTreeSet<String> {
+    fn walk(s: &Value, path: &str, out: &mut BTreeSet<String>) {
+        out.insert(path.to_owned());
+        if let Some(props) = s.get("properties").and_then(Value::as_object) {
+            for (k, sub) in props {
+                walk(sub, &format!("{path}/{k}"), out);
+            }
+        }
+        if let Some(items) = s.get("items") {
+            walk(items, &format!("{path}/*"), out);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for o in read_ops(m) {
+        walk(&o.input, "/input", &mut out);
+    }
+    out
 }
 
-/// Only schema-shaped paths (`/input/...` with identifier segments) are
-/// surfaced; anything containing program-controlled text is dropped.
-fn valid_path(p: &str) -> bool {
-    p.len() <= 128
-        && p.starts_with("/input")
-        && p.split('/').skip(2).all(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+fn path_declared(p: &str, declared: &BTreeSet<String>) -> bool {
+    let have: Vec<&str> = p.split('/').collect();
+    declared.iter().any(|d| {
+        let want: Vec<&str> = d.split('/').collect();
+        want.len() == have.len()
+            && want
+                .iter()
+                .zip(&have)
+                .all(|(w, h)| w == h || (*w == "*" && h.bytes().all(|b| b.is_ascii_digit())))
+    })
+}
+
+/// The host's primary non-loopback address, found without sending packets.
+fn host_address() -> Option<std::net::IpAddr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
 impl Runtime {
     /// Start the supervisor in a fresh delegated user scope and run the
-    /// self-checks. In production mode any failed guarantee refuses startup.
+    /// self-checks. Production mode refuses any failed guarantee; both modes
+    /// refuse to run without closure-limited mounts.
     pub fn start(tools: Tools, root: &Path, mode: Mode) -> Result<Self, String> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(root)
             .map_err(|e| format!("run_root: {e}"))?;
-        let meta = std::fs::symlink_metadata(root).map_err(|e| format!("run_root: {e}"))?;
+        let root = std::fs::canonicalize(root).map_err(|e| format!("run_root: {e}"))?;
+        let meta = std::fs::symlink_metadata(&root).map_err(|e| format!("run_root: {e}"))?;
         let uid = std::fs::metadata("/proc/self")
             .map(|m| m.uid())
             .unwrap_or(u32::MAX);
-        if meta.file_type().is_symlink() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        if meta.uid() != uid || meta.mode() & 0o077 != 0 {
             return Err("run_root: must be a private directory owned by this user".into());
         }
         // <root>/<16 hex>/sock/b must fit a Unix socket path (108 bytes).
         if root.as_os_str().len() + 24 > 100 {
             return Err("run_root: path too long for Unix sockets".into());
         }
-        let mut sup = Command::new("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "-p",
-                "Delegate=yes",
-                "--slice=blitz.slice",
-                "--",
-            ])
-            .arg(&tools.supervisor)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("supervisor_spawn: {e}"))?;
-        let sup_in = sup.stdin.take().ok_or("supervisor_stdin")?;
-        let mut sup_out = BufReader::new(sup.stdout.take().ok_or("supervisor_stdout")?);
-        let mut ready = String::new();
-        sup_out
-            .read_line(&mut ready)
-            .map_err(|e| format!("supervisor_ready: {e}"))?;
-        let ready: Value =
-            serde_json::from_str(&ready).unwrap_or(json!({"ready": false, "error": "no_reply"}));
+        let (Some(workerd_mounts), Some(esbuild_mounts)) =
+            (closure(&tools.workerd), closure(&tools.esbuild))
+        else {
+            return Err("runtime_unavailable: closure_unavailable".into());
+        };
+        let mut sup = SupervisorLink::start(&tools.supervisor)?;
+        let ready = sup.recv(Duration::from_secs(15));
         if ready["ready"] != true {
-            let _ = sup.kill();
-            let _ = sup.wait();
+            let _ = sup.child.kill();
+            let _ = sup.child.wait();
             return Err(format!("runtime_unavailable: {}", ready["error"]));
         }
-        let workerd_closure = closure(&tools.workerd);
-        let esbuild_closure = closure(&tools.esbuild);
-        let closure_limited = workerd_closure.is_some() && esbuild_closure.is_some();
-        let store = vec![PathBuf::from("/nix/store")];
         let mut rt = Self {
-            workerd_mounts: workerd_closure.unwrap_or_else(|| store.clone()),
-            esbuild_mounts: esbuild_closure.unwrap_or(store),
             ca: std::fs::canonicalize("/etc/ssl/certs/ca-certificates.crt").ok(),
+            workerd_mounts,
+            esbuild_mounts,
             tools,
             sup,
-            sup_in,
-            sup_out,
-            root: root.to_owned(),
+            root,
             checks: Checks {
                 cgroup: true,
                 egress_denied: false,
-                closure_limited,
                 seccomp: false,
             },
         };
         rt.checks.egress_denied = rt.egress_probe();
         let missing: Vec<&str> = [
             ("egress", rt.checks.egress_denied),
-            ("closure", rt.checks.closure_limited),
             ("seccomp", rt.checks.seccomp),
         ]
         .into_iter()
@@ -293,8 +416,10 @@ impl Runtime {
         Ok(rt)
     }
 
-    /// Egress is denied only if neither a reachable host-local listener nor an
-    /// Internet destination can be contacted, and the listener saw nothing.
+    /// Egress is denied only if a listener on the host's non-loopback address
+    /// is positively reachable from the host (control) yet unreachable from
+    /// the sandbox, the loopback listener is unreachable too, and neither
+    /// listener saw a connection from the run.
     fn egress_probe(&mut self) -> bool {
         struct Nothing;
         impl Handler for Nothing {
@@ -302,23 +427,41 @@ impl Runtime {
                 &self,
                 _: &str,
                 _: &blitz_core::ingress::Canon,
-                _: &crate::broker::CallContext,
-            ) -> Result<crate::broker::Output, crate::broker::HandlerError> {
-                Err(crate::broker::HandlerError {
+                _: &CallContext,
+            ) -> Result<Output, HandlerError> {
+                Err(HandlerError {
                     code: "not_found".into(),
-                    settled: true,
+                    settlement: Settlement::Done { rows: 0 },
                 })
             }
         }
-        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        let Some(ip) = host_address() else {
             return false;
         };
-        let Ok(port) = listener.local_addr().map(|a| a.port()) else {
+        let (Ok(public), Ok(local)) =
+            (TcpListener::bind((ip, 0)), TcpListener::bind("127.0.0.1:0"))
+        else {
             return false;
         };
-        let _ = listener.set_nonblocking(true);
+        let (Ok(pa), Ok(la)) = (public.local_addr(), local.local_addr()) else {
+            return false;
+        };
+        // Positive control: the host can reach its own listener.
+        if TcpStream::connect_timeout(&pa, Duration::from_secs(1)).is_err()
+            || public.accept().is_err()
+        {
+            return false;
+        }
+        let _ = public.set_nonblocking(true);
+        let _ = local.set_nonblocking(true);
+        let url = |a: std::net::SocketAddr| match a {
+            std::net::SocketAddr::V4(v) => format!("http://{}:{}/", v.ip(), v.port()),
+            std::net::SocketAddr::V6(v) => format!("http://[{}]:{}/", v.ip(), v.port()),
+        };
         let program = format!(
-            "const out = []; for (const u of ['http://127.0.0.1:{port}/', 'https://example.com/']) {{ try {{ await fetch(u); out.push('reached'); }} catch (e) {{ out.push('blocked'); }} }} return out;"
+            "const out = []; for (const u of ['{}', '{}']) {{ try {{ await fetch(u); out.push('reached'); }} catch (e) {{ out.push('blocked'); }} }} return out;",
+            url(pa),
+            url(la)
         );
         let manifest = blitz_manifest::parse(
             br#"{"manifest_version":"1","server":{"name":"probe","revision":"1"},"operations":[]}"#,
@@ -331,7 +474,7 @@ impl Runtime {
             Arc::new(Nothing),
             &RunLimits::default(),
         );
-        let contacted = listener.accept().is_ok();
+        let contacted = public.accept().is_ok() || local.accept().is_ok();
         !contacted
             && matches!(outcome, Outcome::Value { ref value, .. } if value == &json!(["blocked", "blocked"]))
     }
@@ -344,6 +487,9 @@ impl Runtime {
         timeout: Duration,
         max_output: usize,
     ) -> Value {
+        if self.sup.broken {
+            return json!({"verdict": "supervisor_lost"});
+        }
         let req = json!({
             "argv": argv,
             "stdin_b64": b64::encode(stdin),
@@ -352,23 +498,15 @@ impl Runtime {
                 "pids": 64,
                 "cpu_quota_us": 100_000,
                 "cpu_period_us": 100_000,
-                "timeout_ms": timeout.as_millis().max(1) as u64,
+                "timeout_ms": timeout.as_millis() as u64,
                 "max_output": max_output,
             }
         });
-        if writeln!(self.sup_in, "{req}")
-            .and_then(|_| self.sup_in.flush())
-            .is_err()
-        {
+        if self.sup.requests.send(req.to_string()).is_err() {
+            self.sup.broken = true;
             return json!({"verdict": "supervisor_lost"});
         }
-        let mut line = String::new();
-        match self.sup_out.read_line(&mut line) {
-            Ok(n) if n > 0 => {
-                serde_json::from_str(&line).unwrap_or(json!({"verdict": "supervisor_lost"}))
-            }
-            _ => json!({"verdict": "supervisor_lost"}),
-        }
+        self.sup.recv(timeout + SUPERVISOR_SLACK)
     }
 
     fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Vec<String> {
@@ -437,36 +575,38 @@ impl Runtime {
                 return err("runtime_unavailable", None);
             }
         }
+        // Syntax check (JS) or type stripping (TS) inside the containment.
         let body = format!("export default async ({{ api }}) => {{\n{program}\n}};\n");
-        let js = if language == "ts" {
-            let argv = self.bwrap(
-                &self.esbuild_mounts,
-                &[],
-                &[
-                    self.tools.esbuild.display().to_string(),
-                    "--loader=ts".into(),
-                    "--format=esm".into(),
-                    "--log-level=error".into(),
-                ],
-            );
-            let v = self.supervise(
-                &argv,
-                body.as_bytes(),
-                limits.memory_bytes,
-                remaining(),
-                MAX_COMPILED,
-            );
-            match v["verdict"].as_str() {
-                Some("completed") => {
-                    String::from_utf8_lossy(&b64::decode(v["output_b64"].as_str().unwrap_or("")))
-                        .into_owned()
-                }
-                Some("deadline") => return err("deadline_exceeded", None),
-                Some("failed" | "output_too_large") => return err("program_error", None),
-                _ => return err("runtime_unavailable", None),
-            }
-        } else {
-            body
+        if remaining().is_zero() {
+            return err("deadline_exceeded", None);
+        }
+        let argv = self.bwrap(
+            &self.esbuild_mounts,
+            &[],
+            &[
+                self.tools.esbuild.display().to_string(),
+                format!("--loader={language}"),
+                "--format=esm".into(),
+                "--log-level=error".into(),
+            ],
+        );
+        let v = self.supervise(
+            &argv,
+            body.as_bytes(),
+            limits.memory_bytes,
+            remaining(),
+            MAX_COMPILED,
+        );
+        let js = match v["verdict"].as_str() {
+            Some("completed") => match b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
+                .and_then(|b| String::from_utf8(b).ok())
+            {
+                Some(js) => js,
+                None => return err("runtime_unavailable", None),
+            },
+            Some("deadline") => return err("deadline_exceeded", None),
+            Some("failed" | "output_too_large") => return err("program_error", None),
+            _ => return err("runtime_unavailable", None),
         };
         let reads: Vec<Value> = read_ops(manifest)
             .iter()
@@ -488,6 +628,7 @@ impl Runtime {
             })
             .collect();
         let (sandbox_secret, host_secret, nonce) = (random_hex(32), random_hex(32), random_hex(16));
+        let envelope_cap = limits.max_output + 4096;
         let files = [
             ("program_shim.js", PROGRAM_SHIM.to_owned()),
             ("gateway.js", GATEWAY.to_owned()),
@@ -496,7 +637,7 @@ impl Runtime {
             ("operations.json", json!({"operations": reads}).to_string()),
             (
                 "config.capnp",
-                config(&sandbox_secret, &host_secret, &nonce),
+                config(&sandbox_secret, &host_secret, &nonce, envelope_cap),
             ),
         ];
         for (name, content) in files {
@@ -504,7 +645,7 @@ impl Runtime {
                 return err("runtime_unavailable", None);
             }
         }
-        let budget = RunBudget::new(limits.calls, u64::MAX, limits.bytes);
+        let budget = RunBudget::new(limits.calls, limits.rows, limits.bytes);
         let socket = sock.join("b");
         let broker = match Broker::start(
             &socket,
@@ -527,6 +668,9 @@ impl Runtime {
             // so a read-only bundle grants nothing.
             binds.push((ca.clone(), "/etc/ssl/certs/ca-certificates.crt"));
         }
+        if remaining().is_zero() {
+            return err("deadline_exceeded", None);
+        }
         let argv = self.bwrap(
             &self.workerd_mounts,
             &binds,
@@ -536,7 +680,6 @@ impl Runtime {
                 "/run/blitz/config.capnp".into(),
             ],
         );
-        let envelope_cap = limits.max_output + 4096;
         let v = self.supervise(
             &argv,
             b"",
@@ -546,14 +689,21 @@ impl Runtime {
         );
         let stats = broker.finish();
         drop(guard);
+        // The runtime's own final check of the single absolute deadline.
+        if Instant::now() >= deadline {
+            return err("deadline_exceeded", None);
+        }
         match v["verdict"].as_str() {
             Some("completed") => {}
             Some("deadline") => return err("deadline_exceeded", None),
             Some("output_too_large") => return err("result_too_large", None),
             _ => return err("runtime_unavailable", None),
         }
-        let out = String::from_utf8_lossy(&b64::decode(v["output_b64"].as_str().unwrap_or("")))
-            .into_owned();
+        let Some(out) = b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+        else {
+            return err("runtime_unavailable", None);
+        };
         let prefix = format!("BLITZ_TERMINAL {nonce} ");
         let mut envelopes = out.lines().filter_map(|l| l.strip_prefix(&prefix));
         let (Some(envelope), None) = (envelopes.next(), envelopes.next()) else {
@@ -580,11 +730,12 @@ impl Runtime {
             (Some(false), _) => {
                 let code = parsed["code"]
                     .as_str()
-                    .filter(|c| valid_code(c))
+                    .filter(|c| PUBLIC_CODES.contains(c))
                     .unwrap_or("program_error");
+                let declared = declared_paths(manifest);
                 let path = parsed["path"]
                     .as_str()
-                    .filter(|p| valid_path(p))
+                    .filter(|p| p.len() <= 128 && path_declared(p, &declared))
                     .map(str::to_owned);
                 err(code, path)
             }
@@ -595,12 +746,12 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        let _ = self.sup.kill();
-        let _ = self.sup.wait();
+        let _ = self.sup.child.kill();
+        let _ = self.sup.child.wait();
     }
 }
 
-fn config(sandbox_secret: &str, host_secret: &str, nonce: &str) -> String {
+fn config(sandbox_secret: &str, host_secret: &str, nonce: &str, envelope_cap: usize) -> String {
     format!(
         r#"using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -609,7 +760,12 @@ const config :Workerd.Config = (
       modules = [(name = "runner.js", esModule = embed "runner.js")],
       compatibilityDate = "2026-11-01",
       globalOutbound = "none",
-      bindings = [(name = "PROGRAM", service = "program"), (name = "NONCE", text = "{nonce}")],
+      bindings = [
+        (name = "PROGRAM", service = "program"),
+        (name = "GATEWAY", service = "gateway"),
+        (name = "NONCE", text = "{nonce}"),
+        (name = "MAX_ENVELOPE", text = "{envelope_cap}"),
+      ],
     )),
     (name = "program", worker = (
       modules = [
@@ -629,6 +785,7 @@ const config :Workerd.Config = (
         (name = "BROKER", service = "broker"),
         (name = "SANDBOX_SECRET", text = "{sandbox_secret}"),
         (name = "HOST_SECRET", text = "{host_secret}"),
+        (name = "MAX_BODY", text = "{MAX_BROKER_BODY}"),
       ],
     )),
     (name = "broker", external = (address = "unix:/sock/broker.sock", http = ())),

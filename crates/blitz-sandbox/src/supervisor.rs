@@ -6,8 +6,9 @@
 //!    monotonic deadline before anything is launched.
 //! 2. A launcher moves itself into the run cgroup and then waits on a launch
 //!    barrier; the supervisor releases it only after observing the launcher's
-//!    pid inside the run cgroup, so no run process ever executes outside it.
-//!    A launcher that loses its supervisor sees EOF at the barrier and exits.
+//!    pid inside the run cgroup and only before the deadline, so no run
+//!    process ever executes outside it. A launcher that loses its supervisor
+//!    sees EOF at the barrier and exits.
 //! 3. Input is fed, output drained and the child polled concurrently against
 //!    the deadline.
 //! 4. At exit or deadline it kills the group, verifies it recursively empty
@@ -15,8 +16,9 @@
 //!    verdict. `Completed` requires the deadline not to have passed at that
 //!    moment. Output is released only with `Completed`.
 //!
-//! A group that cannot be emptied makes the supervisor unhealthy: it refuses
-//! further runs (fail closed) and leaves the group for its owner to inspect.
+//! A group that cannot be emptied, or a launcher whose exit cannot be
+//! confirmed, makes the supervisor unhealthy: it refuses further runs (fail
+//! closed) and retains what it could not clean up.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -54,6 +56,9 @@ pub struct Delegated {
     instance: String,
     next: u64,
     healthy: bool,
+    /// Launchers whose exit could not be confirmed; kept so they are never
+    /// silently dropped. Any entry makes the supervisor unhealthy.
+    orphans: Vec<Child>,
 }
 
 fn random_hex(n: usize) -> String {
@@ -62,8 +67,7 @@ fn random_hex(n: usize) -> String {
         .and_then(|mut f| f.read_exact(&mut buf))
         .is_err()
     {
-        // Fall back to time and pid; uniqueness within one host is enough here.
-        let t = Instant::now().elapsed().as_nanos() ^ u128::from(std::process::id());
+        let t = u128::from(std::process::id()) << 64 | u128::from(std::process::id());
         return format!("{t:032x}")[..n * 2].to_owned();
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
@@ -95,12 +99,37 @@ fn foreign_processes(dir: &Path, except: &Path) -> bool {
         .any(|e| foreign_processes(&e.path(), except))
 }
 
+fn wait_populated(group: &Path, want: bool, until: Instant) -> bool {
+    loop {
+        if populated(group) == Some(want) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Reap a killed child within the cleanup window; true only on confirmed exit.
+fn reap(child: &mut Child) -> bool {
+    let until = Instant::now() + CLEANUP;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 impl Delegated {
     /// Take over the cgroup this process runs in, which must be a fresh,
     /// exclusively delegated subtree: move into a new leaf `sup`, refuse if
     /// any other process lives anywhere in the subtree, enable controllers,
-    /// and probe limit installation, `cgroup.kill` and emptiness checks with a
-    /// real process before reporting ready.
+    /// and obtain positive evidence that `cgroup.kill` empties a populated
+    /// group before reporting ready.
     pub fn init() -> Result<Self, &'static str> {
         let own = std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "no_proc_cgroup")?;
         let rel = own
@@ -118,38 +147,73 @@ impl Delegated {
             std::fs::write(root.join("cgroup.subtree_control"), c)
                 .map_err(|_| "controller_unavailable")?;
         }
-        let mut d = Self {
+        let d = Self {
             root,
             instance: random_hex(8),
             next: 0,
             healthy: true,
+            orphans: Vec::new(),
         };
-        let probe = Limits {
-            memory_bytes: 64 << 20,
-            pids: 8,
-            cpu_quota_us: 100_000,
-            cpu_period_us: 100_000,
-            timeout: Duration::from_millis(300),
-            max_output: 1024,
-        };
-        // A process that would run forever must be killed and the group emptied.
-        match d.run(
-            &["/bin/sh".into(), "-c".into(), "while :; do :; done".into()],
-            b"",
-            &probe,
-        ) {
-            Verdict::Deadline => Ok(d),
-            _ => Err("kill_probe_failed"),
-        }
+        d.kill_probe()?;
+        Ok(d)
+    }
+
+    /// Place a looping process in a probe group, observe the group populated,
+    /// kill it solely through `cgroup.kill`, and require both the process's
+    /// exit and the group's emptiness.
+    fn kill_probe(&self) -> Result<(), &'static str> {
+        let group = self.root.join(format!("probe-{}", self.instance));
+        std::fs::create_dir(&group).map_err(|_| "kill_probe_failed")?;
+        let result = (|| {
+            let procs = group.join("cgroup.procs");
+            let mut child = Command::new("/bin/sh")
+                .arg("-c")
+                .arg("echo 0 > \"$1\" || exit 97; while :; do :; done")
+                .arg("blitz-probe")
+                .arg(&procs)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "kill_probe_failed")?;
+            let pid = child.id().to_string();
+            let until = Instant::now() + CLEANUP;
+            let placed = loop {
+                if std::fs::read_to_string(&procs)
+                    .map(|p| p.lines().any(|l| l.trim() == pid))
+                    .unwrap_or(false)
+                {
+                    break true;
+                }
+                if Instant::now() >= until {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let evidence = placed
+                && populated(&group) == Some(true)
+                && std::fs::write(group.join("cgroup.kill"), "1").is_ok()
+                && reap(&mut child)
+                && wait_populated(&group, false, Instant::now() + CLEANUP);
+            if !evidence {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("kill_probe_failed");
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir(&group);
+        result
     }
 
     pub fn healthy(&self) -> bool {
-        self.healthy
+        self.healthy && self.orphans.is_empty()
     }
 
     /// Launch `argv` into a fresh run cgroup and supervise it to one verdict.
     pub fn run(&mut self, argv: &[String], stdin: &[u8], limits: &Limits) -> Verdict {
-        if !self.healthy {
+        if !self.healthy() {
             return Verdict::ContainmentFailure("supervisor_unhealthy");
         }
         self.next += 1;
@@ -175,18 +239,10 @@ impl Delegated {
             }
         }
         let deadline = Instant::now() + limits.timeout;
-        let candidate = launch_and_wait(&group, argv, stdin, limits, deadline);
+        let candidate = launch_and_wait(&group, argv, stdin, limits, deadline, &mut self.orphans);
         // Close: kill and verify recursively empty within a bounded window.
         let kill_ok = std::fs::write(group.join("cgroup.kill"), "1").is_ok();
-        let until = Instant::now() + CLEANUP;
-        let emptied = loop {
-            match populated(&group) {
-                Some(false) => break true,
-                _ if Instant::now() >= until => break false,
-                _ => std::thread::sleep(Duration::from_millis(2)),
-            }
-        };
-        if !kill_ok || !emptied {
+        if !kill_ok || !wait_populated(&group, false, Instant::now() + CLEANUP) {
             self.healthy = false;
             return Verdict::ContainmentFailure("group_not_empty");
         }
@@ -205,6 +261,7 @@ fn launch_and_wait(
     stdin: &[u8],
     limits: &Limits,
     deadline: Instant,
+    orphans: &mut Vec<Child>,
 ) -> Verdict {
     let procs = group.join("cgroup.procs");
     let mut cmd = Command::new("/bin/sh");
@@ -235,9 +292,13 @@ fn launch_and_wait(
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    if !placed {
+    // Never release a launcher once the deadline has passed.
+    if !placed || Instant::now() >= deadline {
         let _ = child.kill();
-        reap(&mut child);
+        if !reap(&mut child) {
+            orphans.push(child);
+            return Verdict::ContainmentFailure("launcher_not_reaped");
+        }
         return if Instant::now() >= deadline {
             Verdict::Deadline
         } else {
@@ -272,9 +333,12 @@ fn launch_and_wait(
         }
     };
     let Some(status) = status else {
-        let _ = std::fs::write(group.join("cgroup.kill"), "1");
+        let killed = std::fs::write(group.join("cgroup.kill"), "1").is_ok();
         let _ = child.kill();
-        reap(&mut child);
+        if !reap(&mut child) || !killed {
+            orphans.push(child);
+            return Verdict::ContainmentFailure("launcher_not_reaped");
+        }
         return Verdict::Deadline;
     };
     // Close before reading the rest of stdout so no descendant keeps it open.
@@ -297,16 +361,5 @@ fn launch_and_wait(
         Verdict::Failed {
             exit: status.code(),
         }
-    }
-}
-
-/// Reap a killed child within the cleanup window.
-fn reap(child: &mut Child) {
-    let until = Instant::now() + CLEANUP;
-    while Instant::now() < until {
-        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(2));
     }
 }

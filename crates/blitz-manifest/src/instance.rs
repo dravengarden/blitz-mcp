@@ -69,11 +69,18 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<(), String> {
         _ => {}
     }
     let num = |k: &str| o.get(k).and_then(Value::as_i64);
-    if let Some(n) = v.as_i64()
-        && (num("minimum").is_some_and(|m| n < m)
-            || num("maximum").is_some_and(|m| n > m)
-            || num("exclusiveMinimum").is_some_and(|m| n <= m)
-            || num("exclusiveMaximum").is_some_and(|m| n >= m))
+    // Exact integer comparison over i128 (manifests hold only integers).
+    let wide = |x: &Value| {
+        x.as_i64()
+            .map(i128::from)
+            .or_else(|| x.as_u64().map(i128::from))
+    };
+    let bound = |k: &str| o.get(k).and_then(wide);
+    if let Some(n) = wide(v)
+        && (bound("minimum").is_some_and(|m| n < m)
+            || bound("maximum").is_some_and(|m| n > m)
+            || bound("exclusiveMinimum").is_some_and(|m| n <= m)
+            || bound("exclusiveMaximum").is_some_and(|m| n >= m))
     {
         return fail(path);
     }
@@ -87,6 +94,13 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<(), String> {
         let len = a.len() as i64;
         if num("minItems").is_some_and(|m| len < m) || num("maxItems").is_some_and(|m| len > m) {
             return fail(path);
+        }
+        if o.get("uniqueItems") == Some(&Value::Bool(true)) {
+            for (i, x) in a.iter().enumerate() {
+                if a[..i].contains(x) {
+                    return fail(&format!("{path}/{i}"));
+                }
+            }
         }
         if let Some(items) = o.get("items") {
             for (i, x) in a.iter().enumerate() {
@@ -150,5 +164,8 @@ mod tests {
         );
         assert_eq!(validate(&s, &json!({"id":"a","t":"c"})), Err("/t".into()));
         assert_eq!(validate(&s, &json!({"id":"a","o":1})), Err("/o".into()));
+        let u = json!({"type":"array","uniqueItems":true,"items":{"type":"integer","maximum":18446744073709551615u64}});
+        assert_eq!(validate(&u, &json!([1, 1])), Err("/1".into()));
+        assert!(validate(&u, &json!([1, 18446744073709551615u64])).is_ok());
     }
 }

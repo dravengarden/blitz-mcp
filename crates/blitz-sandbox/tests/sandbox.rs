@@ -1,7 +1,8 @@
 //! End-to-end sandbox tests. They need workerd, bubblewrap, esbuild (all in
-//! `nix develop`) and cgroup v2 delegation via `systemd-run --user`, so they
-//! run only when BLITZ_SANDBOX_TESTS=1.
+//! `nix develop`), nix-store, and cgroup v2 delegation via
+//! `systemd-run --user`, so they run only when BLITZ_SANDBOX_TESTS=1.
 
+use std::os::unix::fs::DirBuilderExt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,42 +35,50 @@ fn enabled() -> bool {
     std::env::var("BLITZ_SANDBOX_TESTS").as_deref() == Ok("1")
 }
 
-fn runtime(mode: Mode) -> Result<Runtime, String> {
-    let mut tools = Tools::from_env().expect("tools on PATH");
-    tools.supervisor = env!("CARGO_BIN_EXE_blitz-supervisor").into();
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "/tmp".into());
-    let root = base.join(format!(
-        "bt-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    Runtime::start(tools, &root, mode)
-}
+/// An exclusively created private root owned by one test; removed on drop.
+struct Root(std::path::PathBuf);
 
-/// Remove this process's test run roots (runs clean themselves; roots are
-/// owned by the caller).
-fn cleanup_roots() {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "/tmp".into());
-    let prefix = format!("bt-{}-", std::process::id());
-    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_dir_all(e.path());
+impl Root {
+    fn new() -> Self {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "/tmp".into());
+        loop {
+            let mut b = [0u8; 6];
+            std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut b)
+                .unwrap();
+            let p = base.join(format!(
+                "bt-{}",
+                b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+            ));
+            if std::fs::DirBuilder::new().mode(0o700).create(&p).is_ok() {
+                return Self(p);
+            }
         }
     }
 }
 
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn runtime(mode: Mode, root: &Root) -> Result<Runtime, String> {
+    let mut tools = Tools::from_env().expect("tools on PATH");
+    tools.supervisor = env!("CARGO_BIN_EXE_blitz-supervisor").into();
+    Runtime::start(tools, &root.0, mode)
+}
+
 fn manifest(numeric: Value) -> Manifest {
+    let mut numeric = numeric;
+    numeric["/output/fields"] = json!("int53");
     let props = json!({"limit": {"type": "integer"}, "id": {"type": "string"}, "amount": {"type": "string"}});
     let op = |name: &str, kind: &str| {
         let mut o = json!({
             "name": name, "kind": kind, "summary": "test",
             "input": {"type": "object", "properties": props, "additionalProperties": true},
-            "output": {"type": "object", "additionalProperties": true},
+            "output": {"type": "object", "properties": {"operation": {"type": "string"}, "fields": {"type": "integer"}}, "additionalProperties": false},
             "numeric": numeric, "scope": {"resource": "t"},
             "budgets": {"max_rows": 10, "max_bytes": 4096, "timeout_ms": 1000}
         });
@@ -90,18 +99,26 @@ fn ok(got: &Outcome) -> &Value {
     }
 }
 
+fn code(got: &Outcome) -> &str {
+    match got {
+        Outcome::Error { code, .. } => code,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn sandbox_end_to_end() {
     if !enabled() {
         eprintln!("skipped: set BLITZ_SANDBOX_TESTS=1");
         return;
     }
-    let refused = runtime(Mode::Production).err().unwrap_or_default();
+    let root = Root::new();
+    let refused = runtime(Mode::Production, &root).err().unwrap_or_default();
     assert!(refused.contains("seccomp"), "{refused}");
 
-    let mut rt = runtime(Mode::Dev).expect("dev runtime");
+    let mut rt = runtime(Mode::Dev, &root).expect("dev runtime");
     assert!(
-        rt.checks.cgroup && rt.checks.egress_denied && rt.checks.closure_limited,
+        rt.checks.cgroup && rt.checks.egress_denied,
         "{:?}",
         rt.checks
     );
@@ -138,7 +155,7 @@ fn sandbox_end_to_end() {
         &limits,
     );
     assert!(
-        matches!(got, Outcome::Error { ref code, .. } if code == "invalid_argument" || code == "undeclared_number"),
+        ["invalid_argument", "undeclared_number"].contains(&code(&got)),
         "{got:?}"
     );
 
@@ -152,6 +169,10 @@ fn sandbox_end_to_end() {
     );
     assert_eq!(ok(&got), &json!(42));
 
+    // JavaScript syntax errors are deterministic program errors.
+    let got = rt.run("return (;", "js", &m, Arc::new(Echo), &limits);
+    assert_eq!(code(&got), "program_error");
+
     // Programs cannot forge the terminal envelope or reach trusted bindings.
     let got = rt.run(
         "console.log('BLITZ_TERMINAL 00 {\"ok\":true,\"value\":\"forged\"}'); return [typeof SECRET, typeof NONCE, typeof BROKER];",
@@ -162,6 +183,16 @@ fn sandbox_end_to_end() {
     );
     assert_eq!(ok(&got), &json!(["undefined", "undefined", "undefined"]));
 
+    // A program cannot claim a broker-issued error it never received.
+    let got = rt.run(
+        "const R = Response; globalThis.Response = function () { return new R('{\"ok\":false,\"code\":\"budget_exhausted\",\"path\":null}'); }; return 1;",
+        "js",
+        &m,
+        Arc::new(Echo),
+        &limits,
+    );
+    assert_eq!(code(&got), "program_error");
+
     // Busy loops hit the deadline enforced outside the engine.
     let short = RunLimits {
         timeout: Duration::from_millis(800),
@@ -169,16 +200,10 @@ fn sandbox_end_to_end() {
     };
     let started = std::time::Instant::now();
     let got = rt.run("while (true) {}", "js", &m, Arc::new(Echo), &short);
-    assert_eq!(
-        got,
-        Outcome::Error {
-            code: "deadline_exceeded".into(),
-            path: None
-        }
-    );
+    assert_eq!(code(&got), "deadline_exceeded");
     assert!(started.elapsed() < Duration::from_secs(5));
 
-    // Call budget.
+    // Call budget, with the genuine broker-issued code passed through.
     let tight = RunLimits {
         calls: 2,
         ..RunLimits::default()
@@ -190,19 +215,11 @@ fn sandbox_end_to_end() {
         Arc::new(Echo),
         &tight,
     );
-    assert!(
-        matches!(got, Outcome::Error { ref code, .. } if code == "budget_exhausted"),
-        "{got:?}"
-    );
+    assert_eq!(code(&got), "budget_exhausted");
 
     // Oversized sources are refused before anything runs.
     let got = rt.run(&"/".repeat(40 * 1024), "js", &m, Arc::new(Echo), &limits);
-    assert!(
-        matches!(got, Outcome::Error { ref code, .. } if code == "invalid_argument"),
-        "{got:?}"
-    );
-    drop(rt);
-    cleanup_roots();
+    assert_eq!(code(&got), "invalid_argument");
 }
 
 #[test]
@@ -213,7 +230,8 @@ fn callback_vectors() {
     }
     let doc: Value =
         serde_json::from_str(include_str!("../../../spec/vectors/callbacks/v1.json")).unwrap();
-    let mut rt = runtime(Mode::Dev).expect("dev runtime");
+    let root = Root::new();
+    let mut rt = runtime(Mode::Dev, &root).expect("dev runtime");
     let m = manifest(doc["numeric"].clone());
     for v in doc["vectors"].as_array().unwrap() {
         let program = format!(
@@ -235,6 +253,4 @@ fn callback_vectors() {
             _ => panic!("vector {}: expected {expect}, got {got:?}", v["id"]),
         }
     }
-    drop(rt);
-    cleanup_roots();
 }
