@@ -1,0 +1,64 @@
+# Blitz MCP
+
+**Status: pre-alpha, phase P0 (specification and go/no-go spike). No code is
+published yet; nothing here is stable.**
+
+Blitz MCP is an aggressive, bleeding-edge toolkit for building extremely
+token-efficient [Model Context Protocol](https://modelcontextprotocol.io)
+servers in CodeAct style: an agent sends one small program that composes many
+server operations inside a sandbox and gets back only the JSON it selected,
+instead of calling dozens of individually described tools.
+
+It is **not** another MCP SDK. It layers on the official SDKs and adds:
+
+- a normative **lean CodeAct read profile** (`status`, `read`, optional
+  `execute`) with on-demand, revisioned help;
+- a trusted Rust core (broker, authorization decisions, budgets, sandbox
+  supervision) with thin hosts for **Rust, Go, TypeScript and Python**;
+- composable interfaces with reference adapters and guides, so integrators
+  assemble only what they need;
+- an **evals toolbox** that measures token efficiency and call correctness
+  scientifically across real agent clients, models and versions;
+- **field observation**: server telemetry and client transcript auditing that
+  use the same metric schema as the evals;
+- Agent Skills that analyze a repository and propose an integration plan;
+- **Blitz Memory**, a clean-room reference server.
+
+Blitz tracks the newest MCP revision, draft features, official extensions and
+SDK prereleases on an explicit `next` channel, behind exact pins and automated
+gates. The default branch and install path follow released versions.
+
+## Scope of v1
+
+v1 is a **read-path** toolkit. The optional `execute` tool passes a single
+integrator-implemented action through authorization and telemetry and makes
+**no idempotency or exactly-once claim**. Crash-safe writes are a separate,
+specification-first track ([Blitz Writes](docs/writes/README.md)).
+
+All differentiation claims are hypotheses until the
+[P0 go/no-go spike](docs/spike/p0-preregistration.md) measures them against
+flat tools and existing code-mode implementations.
+
+## Repository map
+
+| Path | Contents |
+|---|---|
+| [`docs/profile/v1.md`](docs/profile/v1.md) | Lean CodeAct read profile v1 (draft, normative once accepted) |
+| [`docs/adr/`](docs/adr/) | Architecture decision records |
+| [`docs/spike/`](docs/spike/) | P0 spike preregistration |
+| [`docs/writes/`](docs/writes/) | Blitz Writes track (future) |
+| [`docs/roadmap.md`](docs/roadmap.md) | Version policy and phases |
+| [`docs/evals.md`](docs/evals.md), [`docs/field-observation.md`](docs/field-observation.md) | Evals toolbox and field observation |
+| [`docs/skills.md`](docs/skills.md), [`docs/blitz-memory.md`](docs/blitz-memory.md) | Skills and the reference server |
+| [`docs/frontier-2026-11.md`](docs/frontier-2026-11.md) | Landscape snapshot behind the design |
+| [`spec/`](spec/) | Machine-readable schemas and test vectors (P0) |
+
+## Name
+
+Unrelated projects also use "blitz" with MCP, for example the `blitz-mcp`
+executable shipped in `@codewithkenzo/blitz` and the `blitz-macos` app. This
+project publishes under `blitz-mcp` on GitHub, npm, crates.io and PyPI.
+
+## License
+
+[Apache License 2.0](LICENSE).
