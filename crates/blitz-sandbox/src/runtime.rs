@@ -183,6 +183,8 @@ pub enum Egress {
     Reachable,
     /// No usable positive control (e.g. no non-loopback address).
     Inconclusive,
+    /// The positive control worked but the probe itself failed (fatal).
+    Failed,
 }
 
 #[derive(Debug, Clone)]
@@ -194,7 +196,8 @@ pub struct Checks {
 
 struct SupervisorLink {
     child: Child,
-    requests: SyncSender<String>,
+    /// `None` once the control channel has been closed for shutdown.
+    requests: Option<SyncSender<String>>,
     replies: Receiver<Option<Vec<u8>>>,
     next_id: u64,
     broken: bool,
@@ -252,7 +255,7 @@ impl SupervisorLink {
         });
         Ok(Self {
             child,
-            requests,
+            requests: Some(requests),
             replies,
             next_id: 0,
             broken: false,
@@ -445,7 +448,7 @@ impl Runtime {
             },
         };
         rt.checks.egress = rt.egress_probe();
-        if rt.checks.egress == Egress::Reachable {
+        if matches!(rt.checks.egress, Egress::Reachable | Egress::Failed) {
             return Err("runtime_unavailable: egress_reachable".into());
         }
         let missing: Vec<&str> = [
@@ -531,7 +534,7 @@ impl Runtime {
             {
                 Egress::Reachable
             }
-            _ => Egress::Inconclusive,
+            _ => Egress::Failed,
         }
     }
 
@@ -540,13 +543,15 @@ impl Runtime {
         argv: &[String],
         stdin: &[u8],
         memory: u64,
-        deadline: Instant,
+        deadline_ns: u64,
         max_output: usize,
+        diagnostics: bool,
     ) -> Value {
         if self.sup.broken {
             return json!({"verdict": "supervisor_lost"});
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        // The exact run deadline is passed through; never re-derived.
+        let remaining = Duration::from_nanos(deadline_ns.saturating_sub(monotonic_ns()));
         if remaining < Duration::from_millis(1) {
             return json!({"verdict": "deadline"});
         }
@@ -561,11 +566,15 @@ impl Runtime {
                 "pids": 64,
                 "cpu_quota_us": 100_000,
                 "cpu_period_us": 100_000,
-                "deadline_ns": monotonic_ns().saturating_add(remaining.as_nanos() as u64),
+                "deadline_ns": deadline_ns,
                 "max_output": max_output,
+                "diagnostics": diagnostics,
             }
         });
-        if self.sup.requests.send(req.to_string()).is_err() {
+        let Some(requests) = &self.sup.requests else {
+            return self.sup.lose();
+        };
+        if requests.send(req.to_string()).is_err() {
             return self.sup.lose();
         }
         self.sup.recv(remaining + SUPERVISOR_SLACK, Some(id))
@@ -621,7 +630,9 @@ impl Runtime {
         limits: &RunLimits,
     ) -> Outcome {
         let started = Instant::now();
-        let deadline = started + limits.timeout;
+        // One absolute deadline for the whole run, computed exactly once.
+        let deadline_ns = monotonic_ns().saturating_add(limits.timeout.as_nanos() as u64);
+        let deadline = crate::supervisor::instant_at(deadline_ns);
         if program.len() > MAX_SOURCE || !matches!(language, "js" | "ts") {
             return err("invalid_argument", None);
         }
@@ -652,8 +663,9 @@ impl Runtime {
             &argv,
             body.as_bytes(),
             limits.memory_bytes,
-            deadline,
+            deadline_ns,
             MAX_COMPILED,
+            true,
         );
         let js = match v["verdict"].as_str() {
             Some("completed") => match b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
@@ -667,8 +679,8 @@ impl Runtime {
             // Only a genuine compiler diagnostic is the program's fault;
             // setup, signal and transport failures are infrastructure.
             Some("failed") => {
-                let diag =
-                    b64::decode_strict(v["output_b64"].as_str().unwrap_or("")).unwrap_or_default();
+                let diag = b64::decode_strict(v["diagnostic_b64"].as_str().unwrap_or(""))
+                    .unwrap_or_default();
                 let compiler_error = v["exit"] == json!(1)
                     && v["signal"].is_null()
                     && String::from_utf8_lossy(&diag).contains("[ERROR]");
@@ -759,8 +771,9 @@ impl Runtime {
             &argv,
             b"",
             limits.memory_bytes,
-            deadline,
+            deadline_ns,
             envelope_cap + 64 * 1024,
+            false,
         );
         let stats = broker.finish();
         drop(guard);
@@ -838,6 +851,16 @@ fn finish_outcome(
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // Close the control channel and let the supervisor finish cleanup of
+        // anything it retained; kill only if it does not exit in time.
+        self.sup.requests = None;
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if matches!(self.sup.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.sup.child.kill();
         let _ = self.sup.child.wait();
     }

@@ -53,9 +53,9 @@ Program sandbox for the lean read profile (P1, development mode only).
 
 Start-up checks: cgroup delegation and kill probe (a process blocked on a
 supervisor-owned pipe must die by SIGKILL through `cgroup.kill` alone),
-closure-limited mounts (required), and egress. Confirmed reachability refuses
-start-up in every mode; an inconclusive probe (no positive control available)
-is tolerated only in `Mode::Dev`. Egress is denied when a listener on the host's non-loopback address
+closure-limited mounts (required), and egress. Confirmed reachability or a failed
+probe refuses start-up in every mode; only a missing positive control (no
+non-loopback address) is tolerated, and only in `Mode::Dev`. Egress is denied when a listener on the host's non-loopback address
 must be reachable from the host (positive control) yet unreachable from the
 sandbox, a loopback listener must be unreachable too, and neither may see a
 connection. **seccomp is not
@@ -74,7 +74,11 @@ unsafe `Mode::Dev` runs.
 - Handlers materialize a result before the broker checks its size; adapters
   must honor `CallContext` limits.
 - The launch barrier shares the launcher's stdin (one `go` line, then the
-  payload); it relies on `/bin/sh` reading unseekable input byte by byte.
+  payload); the trusted launcher reads it byte by byte from the raw file
+  descriptor and re-checks the absolute deadline immediately before `exec`.
+- Handler work without completion evidence (`Settlement::Unknown`, or
+  `PendingUntil` before its instant) keeps its reservation charged, keeps a
+  runtime-wide permit and prevents the run from being published.
 - Run files are addressed by canonical path, not through a held directory
   descriptor.
 - In-program native validation is advisory: a program can always send any

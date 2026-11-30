@@ -44,7 +44,10 @@ class Reject extends Error {
 
 function grammarAt(numeric, path) {
   const have = path.split("/").slice(1);
-  for (const [pattern, grammar] of Object.entries(numeric)) {
+  const patterns = keysOf(numeric);
+  for (let i = 0; i < patterns.length; i++) {
+    const pattern = patterns[i];
+    const grammar = numeric[pattern];
     const want = pattern.split("/").slice(1);
     if (want.length === have.length && want.every((w, i) => w === "*" || w === have[i])) return grammar;
   }
@@ -85,7 +88,8 @@ export function validate(value, path, numeric, seen = new Set()) {
   if (isArray(value)) {
     if (proto !== ArrayProto) throw new Reject("non_plain", path);
     const len = getDesc(value, "length").value;
-    for (const key of keys) {
+    for (let k = 0; k < keys.length; k++) {
+      const key = keys[k];
       if (key === "length") continue;
       if (typeof key === "symbol" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= len) throw new Reject("non_plain", path);
     }
@@ -102,7 +106,8 @@ export function validate(value, path, numeric, seen = new Set()) {
   } else {
     if (proto !== ObjectProto && proto !== null) throw new Reject("non_plain", path);
     out = create(null);
-    for (const key of keys) {
+    for (let k = 0; k < keys.length; k++) {
+      const key = keys[k];
       if (typeof key === "symbol") throw new Reject("non_plain", path);
       if (!wellFormed(key)) throw new Reject("lone_surrogate", path);
       const d = getDesc(value, key);
@@ -128,12 +133,9 @@ function serialize(v) {
     for (let i = 0; i < v.length; i++) out += (i ? "," : "") + serialize(v[i]);
     return out + "]";
   }
+  const ks = keysOf(v);
   let out = "{";
-  let first = true;
-  for (const k of keysOf(v)) {
-    out += (first ? "" : ",") + stringify(k) + ":" + serialize(v[k]);
-    first = false;
-  }
+  for (let i = 0; i < ks.length; i++) out += (i ? "," : "") + stringify(ks[i]) + ":" + serialize(v[ks[i]]);
   return out + "}";
 }
 

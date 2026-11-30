@@ -9,8 +9,25 @@ const PROGRAM_CODES = new Set([
   "non_plain", "accessor", "non_enumerable", "cycle", "undeclared_number", "number_for_string_field",
   "string_for_number_field", "not_decimal_string", "id_too_long", "lone_surrogate", "arguments_not_object",
 ]);
-const PATH = /^\/input(\/[A-Za-z0-9_*~]{1,64}){0,8}$/;
+const MAX_PATH = 512;
 const MAX_DEPTH = 64;
+
+/** Nesting depth of JSON text, scanned before parsing allocates a tree. */
+function depthOf(text) {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (inString) {
+      if (c === 92) i++; // backslash: skip the escaped character
+      else if (c === 34) inString = false;
+    } else if (c === 34) inString = true;
+    else if (c === 91 || c === 123) max = Math.max(max, ++depth);
+    else if (c === 93 || c === 125) depth--;
+  }
+  return max;
+}
 
 async function readBounded(stream, limit) {
   if (!stream) return "";
@@ -36,16 +53,6 @@ async function readBounded(stream, limit) {
   return new TextDecoder("utf-8", { fatal: true }).decode(buf);
 }
 
-function depthWithin(v, max) {
-  const stack = [[v, 1]];
-  while (stack.length) {
-    const [x, d] = stack.pop();
-    if (d > max) return false;
-    if (x && typeof x === "object") for (const y of Object.values(x)) stack.push([y, d + 1]);
-  }
-  return true;
-}
-
 const fail = (code, path = null) => ({ ok: false, code, path });
 
 export default {
@@ -54,19 +61,20 @@ export default {
     try {
       const res = await env.PROGRAM.fetch("http://program/run");
       const text = await readBounded(res.body, Number(env.MAX_ENVELOPE));
-      if (text === null) {
+      if (text === null || depthOf(text) > MAX_DEPTH + 1) {
         envelope = fail("result_too_large");
       } else {
         const p = JSON.parse(text);
         if (p && p.ok === true && Object.hasOwn(p, "value") && Object.keys(p).length === 2) {
-          envelope = depthWithin(p.value, MAX_DEPTH) ? { ok: true, value: p.value } : fail("result_too_large");
+          envelope = { ok: true, value: p.value };
         } else if (p && p.ok === false && typeof p.code === "string") {
           let code = /^[a-z][a-z0-9_]{0,39}$/.test(p.code) ? p.code : "program_error";
           if (!PROGRAM_CODES.has(code)) {
             const q = await (await env.GATEWAY.fetch(`http://gateway/issued?code=${encodeURIComponent(code)}`)).json();
             if (q.issued !== true) code = "program_error";
           }
-          const path = typeof p.path === "string" && PATH.test(p.path) ? p.path : null;
+          // The core renders the public path from the manifest schema.
+          const path = typeof p.path === "string" && p.path.length <= MAX_PATH ? p.path : null;
           envelope = fail(code, path);
         } else {
           envelope = fail("program_error");

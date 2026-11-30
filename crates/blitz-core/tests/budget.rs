@@ -57,3 +57,17 @@ fn settle_debits_usage_and_overruns_conservatively() {
     b.forfeit(r).unwrap();
     assert_eq!(b.remaining(), (6, 0, 880));
 }
+
+#[test]
+fn overrun_debt_survives_concurrent_refunds() {
+    // 100 rows, two reservations of 50: the first uses 100, the second 0.
+    let mut b = RunBudget::new(10, 100, 1000);
+    let a = b.dispatch(50, 10).unwrap();
+    let c = b.dispatch(50, 10).unwrap();
+    assert_eq!(b.settle(a, 100, 0), Ok((100, 0)));
+    assert_eq!(b.debt().0, 50);
+    b.settle(c, 0, 0).unwrap();
+    // The second refund pays the debt; no consumed row becomes free again.
+    assert_eq!(b.remaining().1, 0);
+    assert_eq!(b.debt().0, 0);
+}

@@ -1,26 +1,29 @@
 //! Broker endpoint for one run: HTTP/1.1 over a private Unix socket.
 //!
-//! Admission is bounded (concurrent connections, absolute per-connection
-//! deadline, header and body limits). Each request is authenticated with the
-//! run's sandbox-direction HMAC over `call \n body`, where the call id comes
-//! from the gateway and is retired on first authenticated use. The body is
-//! decoded once by the core's strict parser, restricted to read operations,
-//! checked against the input schema and grammar, admitted against the run
-//! budget with exact per-call reservations, and handed to the integrator's
-//! [`Handler`] with its deadline and allowances. Results are depth-, size-,
-//! grammar- and schema-checked; usage is settled once. Every reply is signed
-//! with the host-direction secret over `call \n reply`.
+//! Admission is bounded (runtime-wide connection and unsettled-work permits,
+//! absolute read deadline, header and body limits). Each request is
+//! authenticated with the run's sandbox-direction HMAC over `call \n body`,
+//! where the call id comes from the gateway and is retired on first
+//! authenticated use. The body is decoded once by the core's strict parser,
+//! restricted to read operations, checked against the input schema and
+//! grammar, admitted against the run budget with exact per-call reservations,
+//! and handed to the integrator's [`Handler`] with its deadline and
+//! allowances. Releasable results are depth-, size-, grammar- and
+//! schema-checked outside the lock; usage is settled once. Every reply is
+//! signed with the host-direction secret over `call \n reply`; values are
+//! never written after their deadline.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use blitz_core::budget::{Reservation, RunBudget};
+use blitz_core::budget::RunBudget;
 use blitz_core::frame::{Secrets, constant_time_eq, mac};
 use blitz_core::ingress::{Canon, Grammar, Raw, apply_grammar, parse, to_json};
 use blitz_manifest::{Kind, Manifest, instance};
@@ -29,8 +32,11 @@ use serde_json::{Value, json};
 const MAX_REQUEST: usize = 1 << 20;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 32;
-const CONNECTION_DEADLINE: Duration = Duration::from_secs(5);
-/// Concurrent broker connections across all runs of one runtime.
+const READ_DEADLINE: Duration = Duration::from_secs(5);
+/// Error replies may be written briefly after a deadline (they release no
+/// data); value replies never are.
+const ERROR_GRACE: Duration = Duration::from_millis(250);
+/// Concurrent broker connections plus unsettled dispatches, runtime-wide.
 pub const MAX_CONNECTIONS: usize = 8;
 const MAX_CALL_IDS: usize = 4096;
 const MAX_RESULT_DEPTH: usize = 64;
@@ -67,9 +73,11 @@ pub enum Settlement {
     /// The work has completed or never started; `rows` were read.
     Done { rows: u64 },
     /// Work may still run but is guaranteed to have stopped by `until`; its
-    /// usage is unknown, so the whole reservation is charged at expiry.
+    /// usage is unknown, so the whole reservation is charged and the work
+    /// stays outstanding until then.
     PendingUntil(Instant),
-    /// No evidence; the whole reservation stays charged.
+    /// No evidence: the whole reservation stays charged and the work stays
+    /// outstanding for the life of the runtime.
     Unknown,
 }
 
@@ -95,13 +103,13 @@ pub struct Stats {
     pub rows: u64,
     pub bytes: u64,
     pub refused: u64,
-    /// Connections still active when the broker finished.
+    /// Dispatches or connections without completion evidence at finish.
     pub unresolved: usize,
 }
 
 struct Op {
     input_numeric: BTreeMap<String, Grammar>,
-    output_numeric: BTreeMap<String, Grammar>,
+    output_numeric: Vec<(Vec<String>, Grammar)>,
     input: Value,
     output: Value,
     max_rows: u64,
@@ -113,20 +121,11 @@ struct State {
     closed: bool,
     seen: HashSet<u64>,
     budget: RunBudget,
-    pending: Vec<(Reservation, Instant)>,
+    /// Dispatched calls without completion evidence.
+    outstanding: usize,
+    /// Calls whose backend work is guaranteed to stop by the given instant.
+    pending: Vec<Instant>,
     stats: Stats,
-}
-
-impl State {
-    fn sweep(&mut self) {
-        let now = Instant::now();
-        let (due, keep): (Vec<_>, Vec<_>) =
-            self.pending.drain(..).partition(|(_, until)| *until <= now);
-        self.pending = keep;
-        for (r, _) in due {
-            let _ = self.budget.forfeit(r);
-        }
-    }
 }
 
 struct Shared {
@@ -136,6 +135,21 @@ struct Shared {
     run_deadline: Instant,
     state: Mutex<State>,
     handler: Arc<dyn Handler>,
+    /// Runtime-wide permits: live connections plus unsettled dispatches.
+    inflight: Arc<AtomicUsize>,
+}
+
+impl Shared {
+    /// Release permits and outstanding counts of pending work that has
+    /// reached its guaranteed expiry.
+    fn sweep(&self, st: &mut State) {
+        let now = Instant::now();
+        let before = st.pending.len();
+        st.pending.retain(|until| *until > now);
+        let released = before - st.pending.len();
+        st.outstanding -= released;
+        self.inflight.fetch_sub(released, Ordering::SeqCst);
+    }
 }
 
 pub struct Broker {
@@ -164,8 +178,11 @@ fn grammar(g: &blitz_manifest::Grammar) -> Grammar {
     }
 }
 
-/// Releases a connection permit (local and runtime-wide) even if the
-/// handler panics.
+fn unescape(seg: &str) -> String {
+    seg.replace("~1", "/").replace("~0", "~")
+}
+
+/// Releases a connection permit (local and runtime-wide) even on panic.
 struct Permit(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl Drop for Permit {
@@ -203,17 +220,27 @@ impl Broker {
         let ops = read_ops(manifest)
             .into_iter()
             .map(|o| {
-                let pick = |root: &str, prefix: &str| {
-                    o.numeric
-                        .iter()
-                        .filter_map(|(k, g)| {
-                            Some((format!("{root}{}", k.strip_prefix(prefix)?), grammar(g)))
-                        })
-                        .collect::<BTreeMap<_, _>>()
-                };
+                let input_numeric = o
+                    .numeric
+                    .iter()
+                    .filter_map(|(k, g)| {
+                        Some((
+                            format!("/input/arguments{}", k.strip_prefix("/input")?),
+                            grammar(g),
+                        ))
+                    })
+                    .collect();
+                let output_numeric = o
+                    .numeric
+                    .iter()
+                    .filter_map(|(k, g)| {
+                        let rest = k.strip_prefix("/output")?;
+                        Some((rest.split('/').skip(1).map(unescape).collect(), grammar(g)))
+                    })
+                    .collect();
                 let op = Op {
-                    input_numeric: pick("/input/arguments", "/input"),
-                    output_numeric: pick("/output", "/output"),
+                    input_numeric,
+                    output_numeric,
                     input: o.input.clone(),
                     output: o.output.clone(),
                     max_rows: o.budgets.max_rows,
@@ -232,10 +259,12 @@ impl Broker {
                 closed: false,
                 seen: HashSet::new(),
                 budget,
+                outstanding: 0,
                 pending: Vec::new(),
                 stats: Stats::default(),
             }),
             handler,
+            inflight: inflight.clone(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicUsize::new(0));
@@ -245,8 +274,6 @@ impl Broker {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let accepted = Instant::now();
-                        // The bound is runtime-wide: connections still
-                        // running from earlier runs keep their permits.
                         if inflight.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                             inflight.fetch_sub(1, Ordering::SeqCst);
                             drop(stream);
@@ -273,8 +300,8 @@ impl Broker {
         })
     }
 
-    /// Close admission, wait boundedly for in-flight calls, and return the
-    /// settled accounting (with any still-unresolved connections counted).
+    /// Close admission, wait boundedly for in-flight calls, and return one
+    /// consistent snapshot of settled accounting and unresolved work.
     pub fn finish(mut self) -> Stats {
         self.shutdown()
     }
@@ -289,22 +316,26 @@ impl Broker {
             if let Some(t) = self.accept.take() {
                 let _ = t.join();
             }
-            let until = Instant::now() + CONNECTION_DEADLINE;
+            let until = Instant::now() + READ_DEADLINE;
             while self.active.load(Ordering::SeqCst) > 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        let mut stats = self
-            .shared
-            .state
-            .lock()
-            .map(|mut s| {
-                s.sweep();
-                s.stats.clone()
-            })
-            .unwrap_or_default();
-        stats.unresolved = self.active.load(Ordering::SeqCst);
-        stats
+        match self.shared.state.lock() {
+            Ok(mut s) => {
+                self.shared.sweep(&mut s);
+                let mut stats = s.stats.clone();
+                // Connections and unsettled dispatches, observed under the
+                // same lock that settlement takes.
+                stats.unresolved = self.active.load(Ordering::SeqCst) + s.outstanding;
+                stats
+            }
+            // Poisoned accounting can never be published.
+            Err(_) => Stats {
+                unresolved: usize::MAX,
+                ..Stats::default()
+            },
+        }
     }
 }
 
@@ -384,11 +415,26 @@ fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<Request, (
     Ok(Request { call, tag, body })
 }
 
+/// Write all bytes, recomputing the remaining time before every write.
+fn write_by(stream: &mut UnixStream, bytes: &[u8], deadline: Instant) -> bool {
+    let mut at = 0;
+    while at < bytes.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_write_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match stream.write(&bytes[at..]) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => at += n,
+        }
+    }
+    true
+}
+
 fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
-    let read_deadline = accepted + CONNECTION_DEADLINE;
     // Framing failures are not attributable to an authenticated call: close
     // without a signed reply (the gateway reports a transport failure).
-    let Ok(req) = read_request(&mut stream, read_deadline) else {
+    let Ok(req) = read_request(&mut stream, accepted + READ_DEADLINE) else {
         return;
     };
     let mut prefixed = format!("{}\n", req.call).into_bytes();
@@ -397,11 +443,18 @@ fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
         return;
     }
     let (reply, deadline) = serve(req.call, &req.body, accepted, shared);
-    // The deadline holds through the final write, for values and errors.
-    let reply = if Instant::now() >= deadline {
-        json!({"error": "deadline_exceeded"})
+    let is_value = reply.get("value").is_some();
+    // Values are never released after their deadline; an error reply gets a
+    // short grace so a timeout is reported as such, not as a lost transport.
+    let (reply, write_deadline) = if Instant::now() >= deadline {
+        (
+            json!({"error": "deadline_exceeded"}),
+            Instant::now() + ERROR_GRACE,
+        )
+    } else if is_value {
+        (reply, deadline)
     } else {
-        reply
+        (reply, deadline.max(Instant::now()) + ERROR_GRACE)
     };
     let reply = reply.to_string();
     let mut signed = format!("{}\n", req.call).into_bytes();
@@ -410,22 +463,12 @@ fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() || stream.set_write_timeout(Some(left)).is_err() {
-        return;
-    }
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-blitz-mac: {tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-blitz-mac: {tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         reply.len()
     );
-}
-
-fn refuse(shared: &Shared, code: &str) -> Value {
-    if let Ok(mut s) = shared.state.lock() {
-        s.stats.refused += 1;
-    }
-    json!({"error": code})
+    let _ = write_by(&mut stream, head.as_bytes(), write_deadline)
+        && write_by(&mut stream, reply.as_bytes(), write_deadline);
 }
 
 /// Depth bound computed iteratively (no recursion over handler data).
@@ -444,53 +487,84 @@ fn depth_within(v: &Value, max: usize) -> bool {
     true
 }
 
-/// Check handler output against the manifest's `/output` numeric grammar.
-fn output_grammar_ok(v: &Value, path: &str, numeric: &BTreeMap<String, Grammar>) -> bool {
-    let at = |p: &str| {
-        let have: Vec<&str> = p.split('/').skip(1).collect();
-        numeric.iter().find_map(|(pattern, g)| {
-            let want: Vec<&str> = pattern.split('/').skip(1).collect();
-            (want.len() == have.len() && want.iter().zip(&have).all(|(w, h)| *w == "*" || w == h))
-                .then_some(*g)
-        })
-    };
-    match v {
-        Value::Number(n) => match at(path) {
-            Some(Grammar::Int53 | Grammar::ProtocolNumber) => {
-                n.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53))
-            }
-            _ => false,
-        },
-        Value::String(s) => match at(path) {
-            Some(Grammar::DecimalString) => {
-                let u = s.strip_prefix('-').unwrap_or(s);
-                let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
-                !i.is_empty()
-                    && i.bytes().all(|b| b.is_ascii_digit())
-                    && (i == "0" || !i.starts_with('0'))
-                    && f.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
-            }
-            Some(Grammar::IdString) => s.len() <= 128,
-            Some(Grammar::Int53) => false,
-            _ => true,
-        },
-        Value::Array(a) => a
+/// Check every value at a declared `/output` pointer against its grammar.
+/// Array elements are traversed as `*`, so a wildcard never matches an
+/// object key. Traversal keeps a segment stack (no path formatting).
+fn output_grammar_ok(v: &Value, numeric: &[(Vec<String>, Grammar)]) -> bool {
+    fn at<'a>(path: &[&str], numeric: &'a [(Vec<String>, Grammar)]) -> Option<&'a Grammar> {
+        numeric
             .iter()
-            .enumerate()
-            .all(|(i, x)| output_grammar_ok(x, &format!("{path}/{i}"), numeric)),
-        Value::Object(o) => o.iter().all(|(k, x)| {
-            output_grammar_ok(
-                x,
-                &format!("{path}/{}", k.replace('~', "~0").replace('/', "~1")),
-                numeric,
-            )
-        }),
-        _ => true,
+            .find(|(p, _)| p.len() == path.len() && p.iter().zip(path).all(|(w, h)| w == h))
+            .map(|(_, g)| g)
     }
+    let mut stack: Vec<(&Value, Vec<&str>)> = vec![(v, Vec::new())];
+    while let Some((x, path)) = stack.pop() {
+        match at(&path, numeric) {
+            Some(Grammar::Int53) => {
+                if !x.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53)) && !x.is_null() {
+                    return false;
+                }
+                continue;
+            }
+            Some(Grammar::DecimalString) => {
+                let ok = match x {
+                    Value::Null => true,
+                    Value::String(s) => {
+                        let u = s.strip_prefix('-').unwrap_or(s);
+                        let (i, f) = u.split_once('.').map_or((u, None), |(i, f)| (i, Some(f)));
+                        !i.is_empty()
+                            && i.bytes().all(|b| b.is_ascii_digit())
+                            && (i == "0" || !i.starts_with('0'))
+                            && f.is_none_or(|f| {
+                                !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit())
+                            })
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return false;
+                }
+                continue;
+            }
+            Some(Grammar::IdString) => {
+                if !(x.is_null() || x.as_str().is_some_and(|s| s.len() <= 128)) {
+                    return false;
+                }
+                continue;
+            }
+            Some(Grammar::ProtocolNumber) => return false,
+            None => {}
+        }
+        match x {
+            // A number without a declared grammar is never released.
+            Value::Number(_) => return false,
+            Value::Array(a) => {
+                for y in a {
+                    let mut p = path.clone();
+                    p.push("*");
+                    stack.push((y, p));
+                }
+            }
+            Value::Object(o) => {
+                for (k, y) in o {
+                    let mut p = path.clone();
+                    p.push(k.as_str());
+                    stack.push((y, p));
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+enum Checked {
+    Release(Value),
+    Refuse(&'static str),
 }
 
 fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, Instant) {
-    let early = (accepted + CONNECTION_DEADLINE).min(shared.run_deadline.max(accepted));
+    let early = (accepted + READ_DEADLINE).min(shared.run_deadline);
     // Retire the authenticated call id before any other outcome.
     {
         let Ok(mut st) = shared.state.lock() else {
@@ -507,40 +581,45 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         }
         st.seen.insert(call);
     }
-    let early_refuse = |code: &str| (refuse(shared, code), early);
+    let refuse = |code: &str, deadline: Instant| {
+        if let Ok(mut s) = shared.state.lock() {
+            s.stats.refused += 1;
+        }
+        (json!({"error": code}), deadline)
+    };
     let raw = match parse(body) {
         Ok(Raw::Obj(o)) => o,
-        Ok(_) => return early_refuse("malformed_request"),
-        Err(e) => return early_refuse(e.code),
+        Ok(_) => return refuse("malformed_request", early),
+        Err(e) => return refuse(e.code, early),
     };
     if raw.keys().any(|k| k != "operation" && k != "arguments") {
-        return early_refuse("malformed_request");
+        return refuse("malformed_request", early);
     }
     let Some(Raw::Str(operation)) = raw.get("operation") else {
-        return early_refuse("malformed_request");
+        return refuse("malformed_request", early);
     };
     // Only read operations are registered; actions are never dispatchable.
     let Some(op) = shared.ops.get(operation) else {
-        return early_refuse("unknown_operation");
+        return refuse("unknown_operation", early);
     };
+    let op_deadline = (accepted + op.timeout).min(shared.run_deadline);
     let canon = match apply_grammar(&Raw::Obj(raw.clone()), "/input", &op.input_numeric) {
         Ok(Canon::Obj(o)) => o,
-        Ok(_) => return early_refuse("malformed_request"),
-        Err(e) => return early_refuse(e.code),
+        Ok(_) => return refuse("malformed_request", op_deadline),
+        Err(e) => return refuse(e.code, op_deadline),
     };
     let arguments = canon.get("arguments").cloned().unwrap_or(Canon::Null);
-    let op_deadline = (accepted + op.timeout).min(shared.run_deadline);
     if Instant::now() >= op_deadline {
-        return (refuse(shared, "deadline_exceeded"), op_deadline);
+        return refuse("deadline_exceeded", op_deadline);
     }
     if instance::validate(&op.input, &to_json(&arguments)).is_err() {
-        return (refuse(shared, "invalid_argument"), op_deadline);
+        return refuse("invalid_argument", op_deadline);
     }
     let (reservation, rows, bytes) = {
         let Ok(mut st) = shared.state.lock() else {
             return (json!({"error": "runtime_unavailable"}), op_deadline);
         };
-        st.sweep();
+        shared.sweep(&mut st);
         if st.closed || Instant::now() >= op_deadline {
             st.stats.refused += 1;
             return (json!({"error": "deadline_exceeded"}), op_deadline);
@@ -555,6 +634,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         match st.budget.dispatch(rows, bytes) {
             Ok(r) => {
                 st.stats.calls += 1;
+                st.outstanding += 1;
                 (r, rows, bytes)
             }
             Err(_) => {
@@ -568,47 +648,78 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         max_rows: rows,
         max_bytes: bytes,
     };
-    let result = shared.handler.call(operation, &arguments, &ctx);
-    // Size, grammar and schema checks on handler data happen outside the lock.
-    let checked = result.map(|out| {
-        if !depth_within(&out.value, MAX_RESULT_DEPTH) {
-            drop_iteratively(out.value);
-            return (None, out.rows, u64::MAX, false);
-        }
-        let size = out.value.to_string().len() as u64;
-        let valid = output_grammar_ok(&out.value, "/output", &op.output_numeric)
-            && instance::validate(&op.output, &out.value).is_ok();
-        (Some(out.value), out.rows, size, valid)
+    // A panicking handler gives no evidence about its backend work.
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        shared.handler.call(operation, &arguments, &ctx)
+    }))
+    .unwrap_or_else(|_| {
+        Err(HandlerError {
+            code: "backend_error".into(),
+            settlement: Settlement::Unknown,
+        })
     });
-    let Ok(mut st) = shared.state.lock() else {
-        return (json!({"error": "runtime_unavailable"}), op_deadline);
-    };
-    let reply = match checked {
-        Ok((value, used_rows, size, valid)) => {
-            let (r, b) = st
-                .budget
-                .settle(reservation, used_rows, size)
-                .unwrap_or((rows, bytes));
-            st.stats.rows += r;
-            st.stats.bytes = st.stats.bytes.saturating_add(b);
-            match value {
-                Some(_) if used_rows > rows || size > bytes => json!({"error": "result_too_large"}),
-                None => json!({"error": "result_too_large"}),
-                Some(_) if !valid => json!({"error": "backend_error"}),
-                Some(v) => json!({"value": v}),
+    let late = Instant::now() >= op_deadline;
+    match result {
+        Ok(out) => {
+            // Decide outside the lock; validate only what could be released.
+            let used_rows = out.rows;
+            let (used_bytes, checked) = if !depth_within(&out.value, MAX_RESULT_DEPTH) {
+                drop_iteratively(out.value);
+                (bytes, Checked::Refuse("result_too_large"))
+            } else {
+                let size = out.value.to_string().len() as u64;
+                let checked = if late {
+                    Checked::Refuse("deadline_exceeded")
+                } else if used_rows > rows || size > bytes {
+                    Checked::Refuse("result_too_large")
+                } else if !output_grammar_ok(&out.value, &op.output_numeric)
+                    || instance::validate(&op.output, &out.value).is_err()
+                {
+                    Checked::Refuse("backend_error")
+                } else {
+                    Checked::Release(out.value)
+                };
+                (size, checked)
+            };
+            if let Ok(mut st) = shared.state.lock() {
+                if let Ok((r, b)) = st.budget.settle(reservation, used_rows, used_bytes) {
+                    st.stats.rows = st.stats.rows.saturating_add(r);
+                    st.stats.bytes = st.stats.bytes.saturating_add(b);
+                }
+                st.outstanding -= 1;
+            }
+            match checked {
+                Checked::Release(v) => (json!({"value": v}), op_deadline),
+                Checked::Refuse(code) => (json!({"error": code}), op_deadline),
             }
         }
         Err(e) => {
-            match e.settlement {
-                Settlement::Done { rows: used } => {
-                    if let Ok((r, b)) = st.budget.settle(reservation, used, 0) {
-                        st.stats.rows += r;
-                        st.stats.bytes = st.stats.bytes.saturating_add(b);
+            if let Ok(mut st) = shared.state.lock() {
+                match e.settlement {
+                    Settlement::Done { rows: used } => {
+                        if let Ok((r, b)) = st.budget.settle(reservation, used, 0) {
+                            st.stats.rows = st.stats.rows.saturating_add(r);
+                            st.stats.bytes = st.stats.bytes.saturating_add(b);
+                        }
+                        st.outstanding -= 1;
                     }
-                }
-                Settlement::PendingUntil(until) => st.pending.push((reservation, until)),
-                Settlement::Unknown => {
-                    let _ = st.budget.forfeit(reservation);
+                    Settlement::PendingUntil(until) => {
+                        if let Ok((r, b)) = st.budget.forfeit(reservation) {
+                            st.stats.rows = st.stats.rows.saturating_add(r);
+                            st.stats.bytes = st.stats.bytes.saturating_add(b);
+                        }
+                        // Hold a runtime-wide permit until the guaranteed stop.
+                        shared.inflight.fetch_add(1, Ordering::SeqCst);
+                        st.pending.push(until);
+                    }
+                    Settlement::Unknown => {
+                        if let Ok((r, b)) = st.budget.forfeit(reservation) {
+                            st.stats.rows = st.stats.rows.saturating_add(r);
+                            st.stats.bytes = st.stats.bytes.saturating_add(b);
+                        }
+                        // Outstanding forever: this runtime's capacity shrinks.
+                        shared.inflight.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
             }
             let code = if HANDLER_CODES.contains(&e.code.as_str()) {
@@ -616,8 +727,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             } else {
                 "backend_error"
             };
-            json!({"error": code})
+            (json!({"error": code}), op_deadline)
         }
-    };
-    (reply, op_deadline)
+    }
 }

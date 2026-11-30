@@ -45,10 +45,9 @@
       "enum": [
         "int53",
         "decimal_string",
-        "id_string",
-        "protocol_number"
+        "id_string"
       ],
-      "description": "int53: JSON integer within ±(2^53−1), no fraction or exponent; decimal_string: string matching ^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$; id_string: opaque string ≤128 bytes; protocol_number: grammar defined by the MCP spec for that field (e.g. progress)."
+      "description": "int53: JSON integer within ±(2^53−1), no fraction or exponent; decimal_string: string matching ^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$; id_string: opaque string ≤128 bytes. Protocol-defined numbers (e.g. MCP progress) follow the MCP spec and are not declared in v1 operation manifests."
     },
     "operation": {
       "type": "object",

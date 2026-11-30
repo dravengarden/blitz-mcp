@@ -165,5 +165,7 @@ fn broker_protocol() {
     assert!(resp.is_empty(), "{resp}");
     let stats = broker.finish();
     assert_eq!(stats.calls, 4);
-    assert_eq!(stats.unresolved, 0);
+    // The handler failure with Settlement::Unknown stays outstanding, so
+    // the run must not be published as complete.
+    assert_eq!(stats.unresolved, 1);
 }

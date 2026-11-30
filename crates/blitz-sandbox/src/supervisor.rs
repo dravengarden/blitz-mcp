@@ -3,23 +3,24 @@
 //! The supervisor is the only component that launches program processes:
 //!
 //! 1. It creates the run's cgroup and installs limits. The run's deadline is
-//!    one absolute CLOCK_MONOTONIC instant chosen by the caller, so it holds
-//!    across stages and process boundaries; nothing launches after it.
-//! 2. A launcher moves itself into the run cgroup and then waits on a launch
-//!    barrier; the supervisor releases it only after observing the launcher's
-//!    pid inside the run cgroup, re-checking the deadline at the moment of
-//!    release, so no run process ever executes outside the group or late. A
-//!    launcher that loses its supervisor sees EOF at the barrier and exits.
-//! 3. Input is fed, merged stdout/stderr drained and the child polled
-//!    concurrently against the deadline.
+//!    one absolute CLOCK_MONOTONIC instant chosen once by the caller, so it
+//!    holds across stages and process boundaries.
+//! 2. The trusted launcher (this binary in `--launch` mode) moves itself into
+//!    the run cgroup and waits on a barrier byte-stream. The supervisor
+//!    releases it only after observing it inside the group and before the
+//!    deadline; the launcher checks the deadline again immediately before
+//!    `exec`, so a launcher suspended across the deadline never runs the
+//!    command. A launcher that loses its supervisor sees EOF and exits.
+//! 3. Input is fed, stdout drained (stderr only when diagnostics are
+//!    requested) and the child polled concurrently against the deadline.
 //! 4. At exit or deadline it kills the group, verifies it recursively empty
 //!    within a bounded cleanup window, and only then records exactly one
 //!    verdict. `Completed` requires the deadline not to have passed at that
 //!    moment. Output is released only with `Completed`.
 //!
 //! A group that cannot be emptied, or a launcher whose exit cannot be
-//! confirmed, makes the supervisor unhealthy: it refuses further runs (fail
-//! closed) and retains what it could not clean up until it is reaped.
+//! confirmed, makes the supervisor unhealthy: it refuses further runs and
+//! keeps retrying cleanup of what it retained until it succeeds.
 
 use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -29,8 +30,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const CLEANUP: Duration = Duration::from_secs(2);
-const LAUNCHER: &str =
-    "echo 0 > \"$1\" || exit 97; read -r go; [ \"$go\" = go ] || exit 98; shift; exec \"$@\"";
+const MAX_DIAGNOSTIC: u64 = 4096;
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
 /// one absolute deadline can cross process boundaries.
@@ -56,19 +56,21 @@ pub struct Limits {
     /// Absolute CLOCK_MONOTONIC deadline in nanoseconds.
     pub deadline_ns: u64,
     pub max_output: usize,
+    /// Capture a bounded stderr diagnostic for failed runs (compiler stage).
+    pub diagnostics: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Exit 0 before the deadline; stdout and stderr merged.
+    /// Exit 0 before the deadline; stdout only.
     Completed {
         output: Vec<u8>,
     },
-    /// Non-zero exit; merged output kept for classification only.
+    /// Non-zero exit; a bounded stderr diagnostic only when requested.
     Failed {
         exit: Option<i32>,
         signal: Option<i32>,
-        output: Vec<u8>,
+        diagnostic: Vec<u8>,
     },
     Deadline,
     OutputTooLarge,
@@ -78,24 +80,22 @@ pub enum Verdict {
 /// A delegated cgroup subtree owned exclusively by this supervisor instance.
 pub struct Delegated {
     root: PathBuf,
+    launcher: PathBuf,
     instance: String,
     next: u64,
     healthy: bool,
-    /// Launchers whose exit could not be confirmed; kept so they are never
-    /// silently dropped. Any entry makes the supervisor unhealthy.
+    /// Launchers whose exit could not be confirmed.
     orphans: Vec<Child>,
+    /// Run groups that could not be emptied or removed.
+    failed_groups: Vec<PathBuf>,
 }
 
-fn random_hex(n: usize) -> String {
+fn random_hex(n: usize) -> Result<String, &'static str> {
     let mut buf = vec![0u8; n];
-    if std::fs::File::open("/dev/urandom")
+    std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
-        .is_err()
-    {
-        let t = u128::from(monotonic_ns()) << 32 | u128::from(std::process::id());
-        return format!("{t:032x}")[..n * 2].to_owned();
-    }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+        .map_err(|_| "entropy_unavailable")?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn populated(group: &Path) -> Option<bool> {
@@ -155,13 +155,49 @@ fn reap(child: &mut Child) -> bool {
     false
 }
 
+/// `--launch` mode: move into the run group, wait for the barrier token on
+/// stdin (read byte by byte so the payload that follows stays unread),
+/// re-check the absolute deadline, then exec the command.
+pub fn launch_main(args: &[String]) -> ! {
+    let (Some(procs), Some(deadline), Some(sep)) = (
+        args.first(),
+        args.get(1).and_then(|d| d.parse::<u64>().ok()),
+        args.get(2),
+    ) else {
+        std::process::exit(96)
+    };
+    if sep != "--" || args.len() < 4 {
+        std::process::exit(96);
+    }
+    if std::fs::write(procs, "0").is_err() {
+        std::process::exit(97);
+    }
+    let mut token = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match rustix::io::read(rustix::stdio::stdin(), &mut byte) {
+            Ok(1) if byte[0] == b'\n' => break,
+            Ok(1) if token.len() < 8 => token.push(byte[0]),
+            _ => std::process::exit(98),
+        }
+    }
+    if token != b"go" || monotonic_ns() >= deadline {
+        std::process::exit(98);
+    }
+    use std::os::unix::process::CommandExt;
+    let err = Command::new(&args[3]).args(&args[4..]).exec();
+    let _ = err;
+    std::process::exit(99)
+}
+
 impl Delegated {
     /// Take over the cgroup this process runs in, which must be a fresh,
-    /// exclusively delegated subtree: move into a new leaf `sup`, refuse if
-    /// any other process lives anywhere in the subtree, enable controllers,
-    /// and obtain positive evidence that `cgroup.kill` empties a populated
-    /// group before reporting ready.
+    /// exclusively delegated subtree, and obtain positive evidence that
+    /// `cgroup.kill` empties a populated group before reporting ready.
     pub fn init() -> Result<Self, &'static str> {
+        let launcher = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|_| "launcher_unavailable")?;
         let own = std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "no_proc_cgroup")?;
         let rel = own
             .lines()
@@ -180,10 +216,12 @@ impl Delegated {
         }
         let d = Self {
             root,
-            instance: random_hex(8),
+            launcher,
+            instance: random_hex(8)?,
             next: 0,
             healthy: true,
             orphans: Vec::new(),
+            failed_groups: Vec::new(),
         };
         d.kill_probe()?;
         Ok(d)
@@ -192,7 +230,6 @@ impl Delegated {
     /// Place a process blocked on a pipe this supervisor owns in a probe
     /// group, observe the group populated, kill it solely through
     /// `cgroup.kill`, and require exit by SIGKILL and the group's emptiness.
-    /// If the supervisor dies mid-probe the process sees EOF and exits.
     fn kill_probe(&self) -> Result<(), &'static str> {
         let group = self.root.join(format!("probe-{}", self.instance));
         std::fs::create_dir(&group).map_err(|_| "kill_probe_failed")?;
@@ -233,20 +270,30 @@ impl Delegated {
     }
 
     pub fn healthy(&self) -> bool {
-        self.healthy && self.orphans.is_empty()
+        self.healthy && self.orphans.is_empty() && self.failed_groups.is_empty()
     }
 
-    /// Keep trying to reap retained launchers until `until`; true when none
-    /// remain.
-    pub fn reap_orphans(&mut self, until: Instant) -> bool {
-        while !self.orphans.is_empty() && Instant::now() < until {
+    /// Retry cleanup of everything retained until `until`; true when nothing
+    /// remains. Health is not restored: a supervisor that lost control once
+    /// keeps refusing runs.
+    pub fn cleanup(&mut self, until: Instant) -> bool {
+        loop {
             self.orphans.retain_mut(|c| {
                 let _ = c.kill();
                 !matches!(c.try_wait(), Ok(Some(_)))
             });
+            self.failed_groups.retain(|g| {
+                let _ = std::fs::write(g.join("cgroup.kill"), "1");
+                !(populated(g) == Some(false) && std::fs::remove_dir(g).is_ok())
+            });
+            if self.orphans.is_empty() && self.failed_groups.is_empty() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.orphans.is_empty()
     }
 
     /// Launch `argv` into a fresh run cgroup and supervise it to one verdict.
@@ -280,15 +327,27 @@ impl Delegated {
                 return Verdict::ContainmentFailure("cgroup_limits");
             }
         }
-        let candidate = launch_and_wait(&group, argv, stdin, limits, deadline, &mut self.orphans);
-        // Close: kill and verify recursively empty within a bounded window.
+        let candidate = launch_and_wait(
+            &self.launcher,
+            &group,
+            argv,
+            stdin,
+            limits,
+            deadline,
+            &mut self.orphans,
+        );
         let kill_ok = std::fs::write(group.join("cgroup.kill"), "1").is_ok();
-        if !kill_ok || !wait_populated(&group, false, Instant::now() + CLEANUP) {
+        if !kill_ok
+            || !wait_populated(&group, false, Instant::now() + CLEANUP)
+            || std::fs::remove_dir(&group).is_err()
+        {
             self.healthy = false;
+            self.failed_groups.push(group);
             return Verdict::ContainmentFailure("group_not_empty");
         }
-        let _ = std::fs::remove_dir(&group);
-        // The single terminal decision happens only now.
+        if !self.orphans.is_empty() {
+            self.healthy = false;
+        }
         match candidate {
             Verdict::Completed { .. } if Instant::now() >= deadline => Verdict::Deadline,
             v => v,
@@ -296,7 +355,18 @@ impl Delegated {
     }
 }
 
+fn read_bounded<R: Read + Send + 'static>(r: R, cap: u64) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.take(cap + 1).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
 fn launch_and_wait(
+    launcher: &Path,
     group: &Path,
     argv: &[String],
     stdin: &[u8],
@@ -305,24 +375,21 @@ fn launch_and_wait(
     orphans: &mut Vec<Child>,
 ) -> Verdict {
     let procs = group.join("cgroup.procs");
-    let Ok((mut stdout, out_w)) = std::io::pipe() else {
-        return Verdict::ContainmentFailure("pipe");
-    };
-    let Ok(err_w) = out_w.try_clone() else {
-        return Verdict::ContainmentFailure("pipe");
-    };
-    let spawned = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(LAUNCHER)
-        .arg("blitz-launch")
+    let spawned = Command::new(launcher)
+        .arg("--launch")
         .arg(&procs)
+        .arg(limits.deadline_ns.to_string())
+        .arg("--")
         .args(argv)
         .env_clear()
         .stdin(Stdio::piped())
-        .stdout(out_w)
-        .stderr(err_w)
+        .stdout(Stdio::piped())
+        .stderr(if limits.diagnostics {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn();
-    // The temporary Command (and its write ends) is gone; EOF is observable.
     let Ok(mut child) = spawned else {
         return Verdict::ContainmentFailure("spawn");
     };
@@ -356,19 +423,17 @@ fn launch_and_wait(
     payload.extend_from_slice(stdin);
     let (wtx, wrx) = mpsc::channel();
     std::thread::spawn(move || {
-        // Re-check the absolute deadline at the moment of release: a late
-        // writer never releases the barrier (the launcher then sees EOF).
+        // The launcher re-checks the deadline before exec; this check only
+        // avoids releasing a barrier that is already late.
         let ok = Instant::now() < deadline && input.write_all(&payload).is_ok();
         drop(input);
         let _ = wtx.send(ok);
     });
-    let cap = limits.max_output;
-    let (rtx, rrx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut stdout).take(cap as u64 + 1).read_to_end(&mut buf);
-        let _ = rtx.send(buf);
-    });
+    let out = read_bounded(
+        child.stdout.take().expect("piped stdout"),
+        limits.max_output as u64,
+    );
+    let diag = child.stderr.take().map(|e| read_bounded(e, MAX_DIAGNOSTIC));
 
     let status = loop {
         match child.try_wait() {
@@ -387,33 +452,35 @@ fn launch_and_wait(
         }
         return Verdict::Deadline;
     };
-    // Close before reading the rest of the output so no descendant keeps it.
+    // Close before draining so no descendant keeps the pipes open.
     let _ = std::fs::write(group.join("cgroup.kill"), "1");
     let wrote = wrx.recv_timeout(CLEANUP).unwrap_or(false);
-    let Ok(output) = rrx.recv_timeout(CLEANUP) else {
+    let Ok(output) = out.recv_timeout(CLEANUP) else {
         return Verdict::ContainmentFailure("output_not_closed");
     };
-    if output.len() > cap {
+    let diagnostic = match diag {
+        Some(rx) => match rx.recv_timeout(CLEANUP) {
+            Ok(mut d) => {
+                d.truncate(MAX_DIAGNOSTIC as usize);
+                d
+            }
+            Err(_) => return Verdict::ContainmentFailure("output_not_closed"),
+        },
+        None => Vec::new(),
+    };
+    if output.len() > limits.max_output {
         return Verdict::OutputTooLarge;
     }
-    if !wrote {
-        return if Instant::now() >= deadline {
-            Verdict::Deadline
-        } else {
-            Verdict::Failed {
-                exit: status.code(),
-                signal: status.signal(),
-                output,
-            }
-        };
+    if !wrote && Instant::now() >= deadline {
+        return Verdict::Deadline;
     }
-    if status.success() {
+    if status.success() && wrote {
         Verdict::Completed { output }
     } else {
         Verdict::Failed {
             exit: status.code(),
             signal: status.signal(),
-            output,
+            diagnostic,
         }
     }
 }

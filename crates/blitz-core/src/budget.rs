@@ -1,10 +1,12 @@
 //! Run budgets: permanent call debits and row/byte reservations.
 //!
 //! Every dispatch permanently debits one call. Rows and bytes are reserved
-//! before dispatch so concurrent calls cannot overspend; actual streamed
-//! amounts are debited permanently and only the unused part of a reservation
-//! is refunded, and only with completion evidence. A reservation whose host
-//! was lost stays held until backend expiry is proven.
+//! before dispatch so concurrent calls cannot overspend; actual usage is
+//! debited permanently and only the unused part of a reservation is
+//! refunded, and only with completion evidence. Usage beyond a reservation
+//! is charged against free capacity, and any excess that free capacity
+//! cannot cover is carried as debt that later refunds pay off first, so
+//! consumed capacity is never made available again.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetError {
@@ -23,11 +25,51 @@ struct Held {
     used_bytes: u64,
 }
 
+/// Free capacity of one dimension plus uncovered overrun debt.
+#[derive(Debug, Default, Clone, Copy)]
+struct Pool {
+    free: u64,
+    debt: u64,
+}
+
+impl Pool {
+    fn take(&mut self, n: u64) -> bool {
+        if n > self.free {
+            return false;
+        }
+        self.free -= n;
+        true
+    }
+
+    /// Return `n` units; outstanding debt is paid first.
+    fn refund(&mut self, n: u64) {
+        let pay = n.min(self.debt);
+        self.debt -= pay;
+        self.free = self.free.saturating_add(n - pay);
+    }
+
+    /// Charge `n` units beyond a reservation.
+    fn overrun(&mut self, n: u64) {
+        let covered = n.min(self.free);
+        self.free -= covered;
+        self.debt = self.debt.saturating_add(n - covered);
+    }
+
+    /// Settle a reservation of `reserved` with actual `used`.
+    fn settle(&mut self, reserved: u64, used: u64) {
+        if used <= reserved {
+            self.refund(reserved - used);
+        } else {
+            self.overrun(used - reserved);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RunBudget {
     calls_left: u64,
-    rows_left: u64,
-    bytes_left: u64,
+    rows: Pool,
+    bytes: Pool,
     next: u64,
     held: std::collections::BTreeMap<u64, Held>,
 }
@@ -40,15 +82,27 @@ impl RunBudget {
     pub fn new(calls: u64, rows: u64, bytes: u64) -> Self {
         Self {
             calls_left: calls,
-            rows_left: rows,
-            bytes_left: bytes,
+            rows: Pool {
+                free: rows,
+                debt: 0,
+            },
+            bytes: Pool {
+                free: bytes,
+                debt: 0,
+            },
             next: 1,
             held: Default::default(),
         }
     }
 
+    /// (calls, free rows, free bytes).
     pub fn remaining(&self) -> (u64, u64, u64) {
-        (self.calls_left, self.rows_left, self.bytes_left)
+        (self.calls_left, self.rows.free, self.bytes.free)
+    }
+
+    /// Outstanding overrun debt (rows, bytes).
+    pub fn debt(&self) -> (u64, u64) {
+        (self.rows.debt, self.bytes.debt)
     }
 
     /// Debit one call permanently and reserve rows/bytes for it.
@@ -56,15 +110,15 @@ impl RunBudget {
         if self.calls_left == 0 {
             return Err(BudgetError::Calls);
         }
-        if rows > self.rows_left {
+        if rows > self.rows.free {
             return Err(BudgetError::Rows);
         }
-        if bytes > self.bytes_left {
+        if bytes > self.bytes.free {
             return Err(BudgetError::Bytes);
         }
         self.calls_left -= 1;
-        self.rows_left -= rows;
-        self.bytes_left -= bytes;
+        self.rows.take(rows);
+        self.bytes.take(bytes);
         let id = self.next;
         self.next += 1;
         self.held.insert(
@@ -85,11 +139,15 @@ impl RunBudget {
             .held
             .get_mut(&r.0)
             .ok_or(BudgetError::UnknownReservation)?;
-        if h.used_rows + rows > h.rows || h.used_bytes + bytes > h.bytes {
+        let (nr, nb) = (
+            h.used_rows.saturating_add(rows),
+            h.used_bytes.saturating_add(bytes),
+        );
+        if nr > h.rows || nb > h.bytes {
             return Err(BudgetError::Exceeded);
         }
-        h.used_rows += rows;
-        h.used_bytes += bytes;
+        h.used_rows = nr;
+        h.used_bytes = nb;
         Ok(())
     }
 
@@ -100,8 +158,8 @@ impl RunBudget {
             .held
             .remove(&r.0)
             .ok_or(BudgetError::UnknownReservation)?;
-        self.rows_left = self.rows_left.saturating_add(h.rows - h.used_rows);
-        self.bytes_left = self.bytes_left.saturating_add(h.bytes - h.used_bytes);
+        self.rows.refund(h.rows - h.used_rows);
+        self.bytes.refund(h.bytes - h.used_bytes);
         Ok(())
     }
 
@@ -119,12 +177,8 @@ impl RunBudget {
         self.complete(r)
     }
 
-    /// Settle with observed usage, exactly once. Usage within the
-    /// reservation is debited and the rest refunded. Usage beyond it is
-    /// charged against the remaining aggregate capacity as well (saturating
-    /// at zero, which closes further admission for that dimension), so
-    /// capacity already consumed can never be spent again. Returns the
-    /// (rows, bytes) actually charged.
+    /// Settle with observed usage, exactly once. Returns the (rows, bytes)
+    /// charged, which may exceed the reservation.
     pub fn settle(
         &mut self,
         r: Reservation,
@@ -137,25 +191,17 @@ impl RunBudget {
             .ok_or(BudgetError::UnknownReservation)?;
         let used_rows = h.used_rows.saturating_add(rows);
         let used_bytes = h.used_bytes.saturating_add(bytes);
-        let charge = |reserved: u64, used: u64, left: &mut u64| {
-            if used <= reserved {
-                *left = left.saturating_add(reserved - used);
-            } else {
-                *left = left.saturating_sub(used - reserved);
-            }
-            used
-        };
-        let r_rows = charge(h.rows, used_rows, &mut self.rows_left);
-        let r_bytes = charge(h.bytes, used_bytes, &mut self.bytes_left);
-        Ok((r_rows, r_bytes))
+        self.rows.settle(h.rows, used_rows);
+        self.bytes.settle(h.bytes, used_bytes);
+        Ok((used_rows, used_bytes))
     }
 
     /// Settle conservatively without usage evidence: the whole reservation
     /// stays consumed.
-    pub fn forfeit(&mut self, r: Reservation) -> Result<(), BudgetError> {
+    pub fn forfeit(&mut self, r: Reservation) -> Result<(u64, u64), BudgetError> {
         self.held
             .remove(&r.0)
-            .map(|_| ())
+            .map(|h| (h.rows, h.bytes))
             .ok_or(BudgetError::UnknownReservation)
     }
 }
