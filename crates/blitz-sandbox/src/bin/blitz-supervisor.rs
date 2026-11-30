@@ -7,11 +7,13 @@
 //! verdict per stdout line, correlated by `id`.
 
 use std::io::{BufRead, Read, Write};
+use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use blitz_sandbox::supervisor::{
-    Delegated, Limits, MAX_HORIZON, Verdict, launch_main, monotonic_ns,
+    Delegated, Limits, MAX_HORIZON, MAX_OUTPUT, Stage, Verdict, launch_main, monotonic_ns,
+    watchdog_main,
 };
 use serde_json::{Value, json};
 
@@ -58,22 +60,27 @@ fn control_reader() -> mpsc::Receiver<Control> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--launch") {
-        launch_main(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("--launch") => launch_main(&args[1..]),
+        Some("--watchdog") => watchdog_main(&args[1..]),
+        _ => {}
     }
     let mut out = std::io::stdout().lock();
     // This executable implements `--launch`; its identity is pinned by init.
     let launcher = std::env::current_exe();
-    let mut sup = match launcher
-        .map_err(|_| "launcher_unavailable")
-        .and_then(|l| Delegated::init(&l))
-    {
-        Ok(s) => s,
-        Err(code) => {
-            let _ = writeln!(out, "{}", json!({"ready": false, "error": code}));
-            std::process::exit(1);
-        }
-    };
+    let mut sup =
+        match launcher
+            .map_err(|_| "launcher_unavailable")
+            .and_then(|l| match args.as_slice() {
+                [flag, bwrap] if flag == "--bwrap" => Delegated::init(&l, Path::new(bwrap)),
+                _ => Err("usage"),
+            }) {
+            Ok(s) => s,
+            Err(code) => {
+                let _ = writeln!(out, "{}", json!({"ready": false, "error": code}));
+                std::process::exit(1);
+            }
+        };
     let _ = writeln!(out, "{}", json!({"ready": true}));
     let _ = out.flush();
     let control = control_reader();
@@ -117,14 +124,30 @@ fn bounded(l: &Value, key: &str, min: u64, max: u64) -> Option<u64> {
 }
 
 fn handle(sup: &mut Delegated, req: &Value) -> Value {
-    let argv: Vec<String> = req["argv"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_owned))
-                .collect()
+    let strings = |v: &Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|x| x.as_str().map(str::to_owned))
+            .collect()
+    };
+    let st = &req["stage"];
+    let stage = (|| {
+        Some(Stage {
+            ro: strings(&st["ro"])?.into_iter().map(Into::into).collect(),
+            binds: st["binds"]
+                .as_array()?
+                .iter()
+                .map(|b| {
+                    let pair = strings(b)?;
+                    match pair.as_slice() {
+                        [src, dst] => Some((src.into(), dst.into())),
+                        _ => None,
+                    }
+                })
+                .collect::<Option<_>>()?,
+            command: strings(&st["command"])?,
         })
-        .unwrap_or_default();
+    })();
     let l = &req["limits"];
     let now = monotonic_ns();
     let limits = (|| {
@@ -141,11 +164,11 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
                 1,
                 now.saturating_add(MAX_HORIZON.as_nanos() as u64),
             )?,
-            max_output: bounded(l, "max_output", 1, 16 << 20)? as usize,
+            max_output: bounded(l, "max_output", 1, MAX_OUTPUT as u64)? as usize,
             diagnostics: l["diagnostics"].as_bool().unwrap_or(false),
         })
     })();
-    let (Some(limits), false) = (limits, argv.is_empty()) else {
+    let (Some(limits), Some(stage)) = (limits, stage) else {
         return json!({"verdict": "invalid_request"});
     };
     let Some(stdin) = blitz_sandbox::b64::decode_strict(req["stdin_b64"].as_str().unwrap_or(""))
@@ -156,7 +179,7 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
     if monotonic_ns() >= limits.deadline_ns {
         return json!({"verdict": "deadline"});
     }
-    match sup.run(&argv, &stdin, &limits) {
+    match sup.run(&stage, &stdin, &limits) {
         Verdict::Completed { output } => {
             json!({"verdict": "completed", "output_b64": blitz_sandbox::b64::encode(&output)})
         }

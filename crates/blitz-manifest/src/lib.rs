@@ -359,6 +359,12 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
             );
         }
     }
+    for pointer in literal_stars(input, output, &numeric) {
+        c.add(
+            format!("{base}/numeric/{}", esc(&pointer)),
+            "ambiguous_literal_star",
+        );
+    }
 
     // Scope and budgets.
     match o.get("scope").and_then(Value::as_object) {
@@ -537,6 +543,57 @@ fn schema(
             }
         }
     }
+}
+
+/// Numeric pointers of `op` that the schema reaches through a literal object
+/// property named `*`. A pointer segment `*` denotes array items, so a grammar
+/// declared there is ambiguous (a consumer matching typed segments would
+/// apply it to array items, never to the literal key); such manifests are
+/// rejected by [`parse`], and consumers must refuse operations for which this
+/// is non-empty.
+pub fn literal_star_pointers(op: &Operation) -> Vec<String> {
+    literal_stars(&op.input, &op.output, &op.numeric)
+}
+
+fn literal_stars(
+    input: &Value,
+    output: &Value,
+    numeric: &BTreeMap<String, Grammar>,
+) -> Vec<String> {
+    fn walk(
+        s: &Value,
+        pointer: &str,
+        literal: bool,
+        numeric: &BTreeMap<String, Grammar>,
+        out: &mut BTreeSet<String>,
+    ) {
+        let Some(o) = s.as_object() else {
+            return;
+        };
+        if literal && numeric.contains_key(pointer) {
+            out.insert(pointer.to_owned());
+        }
+        if let Some(props) = o.get("properties").and_then(Value::as_object) {
+            for (name, sub) in props {
+                let p = format!("{pointer}/{}", esc(name));
+                walk(sub, &p, literal || name == "*", numeric, out);
+            }
+        }
+        if let Some(items) = o.get("items") {
+            walk(items, &format!("{pointer}/*"), literal, numeric, out);
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(Value::Array(variants)) = o.get(key) {
+                for v in variants {
+                    walk(v, pointer, literal, numeric, out);
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(input, "/input", false, numeric, &mut out);
+    walk(output, "/output", false, numeric, &mut out);
+    out.into_iter().collect()
 }
 
 fn check_numbers_are_integers(v: &Value, path: &str, c: &mut Checker) {

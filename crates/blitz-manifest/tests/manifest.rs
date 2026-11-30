@@ -162,3 +162,45 @@ fn v1_action_contract_is_enforced() {
     assert!(codes(&with_op(read_with_action)).contains(&"action_on_read"));
     assert!(codes(&with_op(op)).contains(&"missing"));
 }
+
+#[test]
+fn grammars_behind_a_literal_star_property_are_rejected() {
+    // A property literally named `*` produces the same pointer as array
+    // items; a grammar there is ambiguous.
+    let literal = read_op(
+        "x.a",
+        json!({"type": "object", "properties": {"m": {"type": "object",
+            "properties": {"*": {"type": "string"}}}}}),
+        json!({"/input/m/*": "decimal_string"}),
+    );
+    assert!(codes(&with_op(literal)).contains(&"ambiguous_literal_star"));
+    // Also when the grammar sits deeper below the literal key.
+    let nested = read_op(
+        "x.a",
+        json!({"type": "object", "properties": {"*": {"type": "object",
+            "properties": {"n": {"type": "integer"}}}}}),
+        json!({"/input/*/n": "int53"}),
+    );
+    assert!(codes(&with_op(nested)).contains(&"ambiguous_literal_star"));
+    // The same pointer reached through `items` alone is fine, as is a
+    // literal `*` key without a grammar.
+    let items = read_op(
+        "x.a",
+        json!({"type": "object", "properties": {"m": {"type": "array",
+            "items": {"type": "string"}}}}),
+        json!({"/input/m/*": "decimal_string"}),
+    );
+    assert_eq!(codes(&with_op(items)), Vec::<&str>::new());
+    let plain = read_op(
+        "x.a",
+        json!({"type": "object", "properties": {"*": {"type": "string"}}}),
+        json!({}),
+    );
+    assert_eq!(codes(&with_op(plain)), Vec::<&str>::new());
+    // Consumers can detect it on operations constructed directly.
+    let m = blitz_manifest::parse(example().to_string().as_bytes()).unwrap();
+    let mut op = m.operations[0].clone();
+    op.input = json!({"type": "object", "properties": {"*": {"type": "string"}}});
+    op.numeric = [("/input/*".to_owned(), blitz_manifest::Grammar::IdString)].into();
+    assert_eq!(blitz_manifest::literal_star_pointers(&op), vec!["/input/*"]);
+}

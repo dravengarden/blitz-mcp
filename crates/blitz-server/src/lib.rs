@@ -15,6 +15,10 @@
 use std::sync::{Arc, Mutex};
 
 use blitz_manifest::Manifest;
+/// The authenticated session grant this server serves: reported by `status`
+/// and bound into every run, so the integrator's grant decisions are made
+/// for (and intersected with) exactly this session's grant.
+pub use blitz_sandbox::broker::Grant;
 use blitz_sandbox::broker::Handler;
 use blitz_sandbox::runtime::{Outcome, RunLimits, Runtime};
 use rmcp::ServerHandler;
@@ -61,13 +65,6 @@ pub fn error_payload(code: &str, path: Option<&str>) -> Value {
         );
     }
     json!({ "error": error })
-}
-
-/// The caller's grant as reported by `status`.
-#[derive(Debug, Clone)]
-pub struct Grant {
-    pub revision: String,
-    pub scopes: Vec<String>,
 }
 
 pub struct BlitzServer {
@@ -142,15 +139,16 @@ impl BlitzServer {
                     return error_payload("invalid_argument", None);
                 }
                 let (program, language) = (p.to_owned(), language.to_owned());
-                let (runtime, handler, limits, manifest) = (
+                let (runtime, handler, limits, manifest, grant) = (
                     self.runtime.clone(),
                     self.handler.clone(),
                     self.limits.clone(),
                     self.manifest.clone(),
+                    self.grant.clone(),
                 );
                 let outcome = tokio::task::spawn_blocking(move || {
                     let mut rt = runtime.lock().map_err(|_| ())?;
-                    Ok::<_, ()>(rt.run(&program, &language, &manifest, handler, &limits))
+                    Ok::<_, ()>(rt.run(&program, &language, &manifest, handler, &grant, &limits))
                 })
                 .await;
                 match outcome {

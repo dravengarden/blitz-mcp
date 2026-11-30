@@ -11,8 +11,8 @@ use blitz_core::budget::RunBudget;
 use blitz_core::frame::mac;
 use blitz_core::ingress::Canon;
 use blitz_sandbox::broker::{
-    Broker, CallContext, Capacity, Handler, HandlerError, MAX_CONNECTIONS, Output, Refusal, Scope,
-    Settlement,
+    Broker, CallContext, Capacity, Grant, Handler, HandlerError, MAX_CONNECTIONS, Output, Refusal,
+    Scope, Settlement,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ fn allow() -> Result<Scope, Refusal> {
 
 struct Fixed;
 impl Handler for Fixed {
-    fn authorize(&self, _: &str, _: &Canon) -> Result<Scope, Refusal> {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
         allow()
     }
 
@@ -33,6 +33,7 @@ impl Handler for Fixed {
             Canon::Obj(o) if o.get("id") == Some(&Canon::Str("big".into())) => Ok(Output {
                 value: json!({"ok": true, "price": 9007199254740993u64}),
                 rows: 1,
+                bytes_read: 0,
             }),
             Canon::Obj(o) if o.get("id") == Some(&Canon::Str("fail".into())) => Err(HandlerError {
                 code: "db timeout at 10.0.0.5".into(),
@@ -44,11 +45,13 @@ impl Handler for Fixed {
                 Ok(Output {
                     value: json!({"ok": true}),
                     rows: 1,
+                    bytes_read: 0,
                 })
             }
             _ => Ok(Output {
                 value: json!({"ok": true}),
                 rows: 1,
+                bytes_read: 0,
             }),
         }
     }
@@ -71,7 +74,7 @@ impl Drop for Dir {
 /// Fails every call with work guaranteed to stop at a fixed instant.
 struct Pending(Instant);
 impl Handler for Pending {
-    fn authorize(&self, _: &str, _: &Canon) -> Result<Scope, Refusal> {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
         allow()
     }
 
@@ -111,10 +114,34 @@ fn manifest() -> Value {
          "numeric": {"/input/ids/*": "int53"}, "scope": {"resource": "t"}, "budgets": {"max_rows": 10, "max_bytes": 1000, "timeout_ms": 1000}}]})
 }
 
+fn grant(scopes: &[&str]) -> Grant {
+    Grant {
+        session: "s1".into(),
+        revision: "1".into(),
+        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
 fn start_manifest(
     m: Value,
     calls: u64,
     handler: Arc<dyn Handler>,
+    capacity: Arc<Capacity>,
+) -> (Broker, std::path::PathBuf, Dir) {
+    start_full(
+        m,
+        RunBudget::new(calls, 1000, 1 << 20),
+        handler,
+        grant(&["tenant:t", "op:t.get", "op:t.open"]),
+        capacity,
+    )
+}
+
+fn start_full(
+    m: Value,
+    budget: RunBudget,
+    handler: Arc<dyn Handler>,
+    grant: Grant,
     capacity: Arc<Capacity>,
 ) -> (Broker, std::path::PathBuf, Dir) {
     let mut b = [0u8; 6];
@@ -130,9 +157,10 @@ fn start_manifest(
             host: HOST.to_vec(),
         },
         &manifest,
-        RunBudget::new(calls, 1000, 1 << 20),
+        budget,
         Instant::now() + Duration::from_secs(30),
         handler,
+        grant,
         capacity,
     )
     .unwrap();
@@ -280,8 +308,15 @@ fn late_value_is_refused() {
         post(&path, 1, &req("t.get", json!({"id": "slow"})), true),
         Some(json!({"error": "deadline_exceeded"}))
     );
+    // The late result was never sized: byte spending is closed for the run.
+    assert_eq!(
+        post(&path, 2, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"error": "budget_exhausted"}))
+    );
     let stats = broker.finish();
     assert_eq!((stats.calls, stats.unresolved), (1, 0));
+    // The whole byte reservation (max_bytes 1000) stays charged.
+    assert_eq!(stats.bytes, 1000);
 }
 
 #[test]
@@ -341,7 +376,13 @@ struct Granted {
 }
 
 impl Handler for Granted {
-    fn authorize(&self, operation: &str, args: &Canon) -> Result<Scope, Refusal> {
+    fn authorize(
+        &self,
+        _: &Grant,
+        operation: &str,
+        args: &Canon,
+        _: Instant,
+    ) -> Result<Scope, Refusal> {
         if let Canon::Obj(o) = args
             && o.get("id") == Some(&Canon::Str("panic".into()))
         {
@@ -364,6 +405,7 @@ impl Handler for Granted {
         Ok(Output {
             value: json!({"ok": true}),
             rows: 1,
+            bytes_read: 0,
         })
     }
 }
@@ -446,7 +488,7 @@ fn many_children_under_a_long_key_validate_quickly() {
 /// Fails with known usage, or returns an oversized value.
 struct Usage;
 impl Handler for Usage {
-    fn authorize(&self, _: &str, _: &Canon) -> Result<Scope, Refusal> {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
         allow()
     }
 
@@ -455,6 +497,7 @@ impl Handler for Usage {
             Canon::Obj(o) if o.get("id") == Some(&Canon::Str("huge".into())) => Ok(Output {
                 value: json!({"ok": true, "pad": "x".repeat(5000)}),
                 rows: 1,
+                bytes_read: 0,
             }),
             _ => Err(HandlerError {
                 code: "capacity".into(),
@@ -495,7 +538,7 @@ struct Slow {
     peak: AtomicUsize,
 }
 impl Handler for Slow {
-    fn authorize(&self, _: &str, _: &Canon) -> Result<Scope, Refusal> {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
         allow()
     }
 
@@ -507,6 +550,7 @@ impl Handler for Slow {
         Ok(Output {
             value: json!({"ok": true}),
             rows: 1,
+            bytes_read: 0,
         })
     }
 }
@@ -546,4 +590,340 @@ fn work_without_a_guaranteed_stop_blocks_later_calls() {
     );
     let stats = broker.finish();
     assert_eq!((stats.calls, stats.unresolved), (1, 1));
+}
+
+/// Records every grant decision (session and deadline) and decides by the
+/// run's grant: it admits `wide` (outside any grant) for session `s-wide`,
+/// and otherwise the grant's own scopes. Optionally sleeps in `authorize`.
+struct Recorder {
+    seen: Mutex<Vec<(String, Instant)>>,
+    authorizing: AtomicUsize,
+    peak: AtomicUsize,
+    sleep: Duration,
+    calls: AtomicUsize,
+}
+
+impl Recorder {
+    fn new(sleep: Duration) -> Self {
+        Self {
+            seen: Mutex::new(Vec::new()),
+            authorizing: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            sleep,
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Handler for Recorder {
+    fn authorize(
+        &self,
+        grant: &Grant,
+        _: &str,
+        _: &Canon,
+        deadline: Instant,
+    ) -> Result<Scope, Refusal> {
+        let n = self.authorizing.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(n, Ordering::SeqCst);
+        self.seen
+            .lock()
+            .unwrap()
+            .push((grant.session.clone(), deadline));
+        std::thread::sleep(self.sleep);
+        self.authorizing.fetch_sub(1, Ordering::SeqCst);
+        if grant.session == "s-wide" {
+            return Ok(Scope {
+                scopes: vec!["tenant:other".into()],
+            });
+        }
+        Ok(Scope {
+            scopes: grant.scopes.clone(),
+        })
+    }
+
+    fn call(&self, _: &str, _: &Canon, ctx: &CallContext) -> Result<Output, HandlerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Output {
+            value: json!({"ok": ctx.scope.scopes == vec!["tenant:a".to_owned()]}),
+            rows: 1,
+            bytes_read: 0,
+        })
+    }
+}
+
+fn session(name: &str, scopes: &[&str]) -> Grant {
+    Grant {
+        session: name.into(),
+        revision: "1".into(),
+        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn decisions_are_bound_to_the_runs_session_grant() {
+    let handler = Arc::new(Recorder::new(Duration::ZERO));
+    let capacity = Arc::new(Capacity::default());
+    let budget = || RunBudget::new(10, 1000, 1 << 20);
+    let (a, path_a, _da) = start_full(
+        manifest(),
+        budget(),
+        handler.clone(),
+        session("s-a", &["tenant:a"]),
+        capacity.clone(),
+    );
+    let (b, path_b, _db) = start_full(
+        manifest(),
+        budget(),
+        handler.clone(),
+        session("s-wide", &["tenant:a"]),
+        capacity.clone(),
+    );
+    let (c, path_c, _dc) = start_full(
+        manifest(),
+        budget(),
+        handler.clone(),
+        session("s-none", &[]),
+        capacity,
+    );
+    let sent = Instant::now();
+    assert_eq!(
+        post(&path_a, 1, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    // A decision outside the session's grant is intersected away: denied.
+    assert_eq!(
+        post(&path_b, 1, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"error": "permission_denied"}))
+    );
+    // An empty grant admits nothing, without consulting the authorizer.
+    assert_eq!(
+        post(&path_c, 1, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"error": "permission_denied"}))
+    );
+    let seen = handler.seen.lock().unwrap().clone();
+    let sessions: Vec<&str> = seen.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(sessions, ["s-a", "s-wide"]);
+    // The authorizer is given the call deadline (timeout_ms 1000).
+    for (_, deadline) in &seen {
+        assert!(*deadline > sent && *deadline <= sent + Duration::from_millis(1100));
+    }
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (a.finish().calls, b.finish().calls, c.finish().calls),
+        (1, 0, 0)
+    );
+}
+
+#[test]
+fn grant_lookups_wait_for_admission_and_release_the_slot() {
+    // Calls budget exhausted: refused before any grant lookup.
+    let handler = Arc::new(Recorder::new(Duration::ZERO));
+    let (broker, path, _dir) = start_full(
+        manifest(),
+        RunBudget::new(1, 1000, 1 << 20),
+        handler.clone(),
+        session("s", &["tenant:a"]),
+        Arc::new(Capacity::default()),
+    );
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    assert_eq!(
+        post(&path, 2, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"error": "budget_exhausted"}))
+    );
+    assert_eq!(handler.seen.lock().unwrap().len(), 1);
+    assert_eq!(broker.finish().unresolved, 0);
+
+    // Lookups of one run are serialized by the in-flight slot.
+    let handler = Arc::new(Recorder::new(Duration::from_millis(100)));
+    let (broker, path, _dir) = start_full(
+        manifest(),
+        RunBudget::new(10, 1000, 1 << 20),
+        handler.clone(),
+        session("s", &["tenant:a"]),
+        Arc::new(Capacity::default()),
+    );
+    let path = Arc::new(path);
+    let threads: Vec<_> = (1..=3u64)
+        .map(|call| {
+            let path = path.clone();
+            std::thread::spawn(move || post(&path, call, &req("t.get", json!({"id": "x"})), true))
+        })
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), Some(json!({"value": {"ok": true}})));
+    }
+    assert_eq!(handler.peak.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.finish().calls, 3);
+
+    // A decision returned after the call deadline is refused, reserves
+    // nothing, and gives the slot back.
+    let handler = Arc::new(Recorder::new(Duration::from_millis(1100)));
+    let (broker, path, _dir) = start_full(
+        manifest(),
+        RunBudget::new(10, 1000, 1 << 20),
+        handler.clone(),
+        session("s", &["tenant:a"]),
+        Arc::new(Capacity::default()),
+    );
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "x"})), true),
+        Some(json!({"error": "deadline_exceeded"}))
+    );
+    let stats = broker.finish();
+    assert_eq!((stats.calls, stats.refused, stats.unresolved), (0, 1, 0));
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+}
+
+fn enum_manifest() -> Value {
+    let entries: Vec<String> = (0..64)
+        .map(|i| format!("{i:02}{}", "e".repeat(2000)))
+        .collect();
+    json!({"manifest_version": "1", "server": {"name": "t", "revision": "1"}, "operations": [
+        {"name": "t.pick", "kind": "read", "summary": "s",
+         "input": {"type": "object", "properties": {"xs": {"type": "array", "items": {"enum": entries}}}},
+         "output": {"type": "object"},
+         "numeric": {}, "scope": {"resource": "t"}, "budgets": {"max_rows": 10, "max_bytes": 1000, "timeout_ms": 1000}}]})
+}
+
+#[test]
+fn schema_validation_shares_the_input_work_allowance() {
+    let (broker, path, _dir) = start_manifest(
+        enum_manifest(),
+        10,
+        Arc::new(Fixed),
+        Arc::new(Capacity::default()),
+    );
+    let last = format!("63{}", "e".repeat(2000));
+    // A few values scan the enum within the allowance.
+    assert_eq!(
+        post(
+            &path,
+            1,
+            &req("t.pick", json!({"xs": vec![last.clone(); 10]})),
+            true
+        ),
+        Some(json!({"value": {"ok": true}}))
+    );
+    // Each value scans ~128k units of enum: 200 values exceed the
+    // allowance and are refused before admission.
+    let body = req("t.pick", json!({"xs": vec![last; 200]}));
+    assert!(body.len() < 1 << 20);
+    let started = Instant::now();
+    assert_eq!(
+        post(&path, 2, &body, true),
+        Some(json!({"error": "invalid_argument"}))
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(broker.finish().calls, 1);
+}
+
+/// Returns a small value after reading `bytes_read` backend bytes.
+struct Reads(u64);
+impl Handler for Reads {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
+        allow()
+    }
+
+    fn call(&self, _: &str, _: &Canon, _: &CallContext) -> Result<Output, HandlerError> {
+        Ok(Output {
+            value: json!({"ok": true}),
+            rows: 2,
+            bytes_read: self.0,
+        })
+    }
+}
+
+#[test]
+fn discarded_backend_bytes_are_charged() {
+    let (broker, path, _dir) = start_with(10, Arc::new(Reads(700)), Arc::new(Capacity::default()));
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"value": {"ok": true}}))
+    );
+    let stats = broker.finish();
+    assert_eq!((stats.rows, stats.bytes), (2, 700));
+
+    // Reading beyond the reservation (max_bytes 1000) is refused, charged,
+    // and closes byte spending.
+    let (broker, path, _dir) = start_with(10, Arc::new(Reads(5000)), Arc::new(Capacity::default()));
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"error": "result_too_large"}))
+    );
+    assert_eq!(
+        post(&path, 2, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"error": "budget_exhausted"}))
+    );
+    assert_eq!(broker.finish().bytes, 5000);
+}
+
+/// Returns a value nested deeper than the broker's result depth bound.
+struct Deep;
+impl Handler for Deep {
+    fn authorize(&self, _: &Grant, _: &str, _: &Canon, _: Instant) -> Result<Scope, Refusal> {
+        allow()
+    }
+
+    fn call(&self, _: &str, _: &Canon, _: &CallContext) -> Result<Output, HandlerError> {
+        let mut v = json!(true);
+        for _ in 0..100_000 {
+            v = Value::Array(vec![v]);
+        }
+        Ok(Output {
+            value: Value::Object(serde_json::Map::from_iter([("ok".to_owned(), v)])),
+            rows: 1,
+            bytes_read: 0,
+        })
+    }
+}
+
+#[test]
+fn deep_results_are_refused_and_dropped_safely() {
+    let (broker, path, _dir) = start_with(10, Arc::new(Deep), Arc::new(Capacity::default()));
+    assert_eq!(
+        post(&path, 1, &req("t.get", json!({"id": "a"})), true),
+        Some(json!({"error": "result_too_large"}))
+    );
+    let stats = broker.finish();
+    assert_eq!((stats.calls, stats.unresolved), (1, 0));
+}
+
+#[test]
+fn literal_star_grammars_are_refused_at_registration() {
+    let mut manifest = blitz_manifest::parse(manifest().to_string().as_bytes()).unwrap();
+    // Constructed directly (bypassing manifest validation): a grammar on a
+    // property literally named `*`.
+    let op = manifest
+        .operations
+        .iter_mut()
+        .find(|o| o.name == "t.get")
+        .unwrap();
+    op.input = json!({"type": "object", "properties": {"m": {"type": "object",
+        "properties": {"*": {"type": "string"}}}}});
+    op.numeric
+        .insert("/input/m/*".into(), blitz_manifest::Grammar::DecimalString);
+    let dir = std::env::temp_dir().join(format!("bb-star-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let _dir = Dir(dir.clone());
+    let err = Broker::start(
+        &dir.join("b.sock"),
+        blitz_core::frame::Secrets {
+            sandbox: SANDBOX.to_vec(),
+            host: HOST.to_vec(),
+        },
+        &manifest,
+        RunBudget::new(1, 1, 1),
+        Instant::now() + Duration::from_secs(5),
+        Arc::new(Fixed),
+        grant(&["tenant:t"]),
+        Arc::new(Capacity::default()),
+    )
+    .err()
+    .expect("refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    // Nothing was bound.
+    assert!(!dir.join("b.sock").exists());
 }

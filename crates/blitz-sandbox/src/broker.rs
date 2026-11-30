@@ -6,16 +6,20 @@
 //! where the call id comes from the gateway and is retired on first
 //! authenticated use. The body is decoded once by the core's strict parser,
 //! restricted to read operations, and its arguments are checked against the
-//! numeric grammar (typed segments, bounded work, deadline-checked) and the
-//! input schema. Every call then needs a fresh grant decision from the
-//! integrator ([`Handler::authorize`], fail-closed) before it is admitted
-//! against the run budget with exact per-call reservations, one call of the
-//! run at a time, and handed to the integrator's [`Handler`] with its
-//! deadline, allowances and effective scope. Releasable results are depth-,
-//! size-, grammar- and schema-checked outside the lock (sized by a counting
-//! encoder that stops at the reservation, after cheaper refusals such as
-//! lateness or excess rows); usage is settled once, and a value is withheld
-//! unless settlement succeeded. Every reply is signed with the
+//! numeric grammar (typed segments matched incrementally per edge) and the
+//! input schema under one work allowance and the call deadline. Admission
+//! eligibility comes next (run open, budget left, and the run's single
+//! in-flight slot acquired), then a fresh grant decision from the integrator
+//! ([`Handler::authorize`], fail-closed, given the run's authenticated
+//! [`Grant`] and the call deadline) intersected with that grant's scopes,
+//! and only then a reservation against the run budget. The call is handed to
+//! the integrator's [`Handler`] with its deadline, allowances and effective
+//! scope. Releasable results are depth-, size-, grammar- and schema-checked
+//! outside the lock (sized by a counting encoder that stops at the
+//! reservation, after cheaper refusals such as lateness or excess rows);
+//! every successful result of unknown size closes byte spending for the run;
+//! usage (at least the backend bytes the handler reports reading) is settled
+//! once, and a value is withheld unless settlement succeeded. Every reply is signed with the
 //! host-direction secret over `call \n reply`; value replies carry their
 //! absolute wall-clock expiry (`expires_at_ms`), which the gateway enforces
 //! after verifying the complete body, and are never written after their
@@ -35,7 +39,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use blitz_core::budget::RunBudget;
 use blitz_core::frame::{Secrets, constant_time_eq, mac};
 use blitz_core::ingress::{Canon, Grammar, Raw, parse, to_json};
-use blitz_manifest::{Kind, Manifest, instance};
+use blitz_manifest::instance::{self, Meter, Stop};
+use blitz_manifest::{Kind, Manifest};
 use serde_json::{Value, json};
 
 const MAX_REQUEST: usize = 1 << 20;
@@ -49,13 +54,14 @@ const ERROR_GRACE: Duration = Duration::from_millis(250);
 pub const MAX_CONNECTIONS: usize = 8;
 const MAX_CALL_IDS: usize = 4096;
 const MAX_RESULT_DEPTH: usize = 64;
-/// Work allowance for validating one request's arguments: nodes visited plus
-/// pattern segments compared (a request within [`MAX_REQUEST`] has at most
-/// ~2^19 nodes). A request needing more is refused with `invalid_argument`
-/// before any budget is charged.
+/// Work allowance for validating one request's arguments, shared by grammar
+/// matching and schema validation: nodes visited, pattern segments compared
+/// (charged by key length), enum/const comparisons, map lookups (a request
+/// within [`MAX_REQUEST`] has at most ~2^19 nodes). A request needing more is
+/// refused with `invalid_argument` before admission.
 const MAX_INPUT_WORK: u64 = 1 << 24;
-/// Nodes visited between deadline checks during input validation.
-const DEADLINE_STRIDE: u64 = 1024;
+/// The same allowance for checking one result (output grammar and schema).
+const MAX_OUTPUT_WORK: u64 = 1 << 24;
 /// Calls of one run that may hold backend work at once (in the handler, or
 /// failed without completion evidence). The run budget has no time
 /// dimension, so instead of reserving backend time each call waits (within
@@ -164,6 +170,20 @@ impl Refusal {
     }
 }
 
+/// The authenticated session grant a run executes under, fixed when the run
+/// starts. Every grant decision for a call of the run is made for this grant
+/// ([`Handler::authorize`] receives it) and its scope is intersected with
+/// `scopes`, so two sessions sharing a handler never share decisions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grant {
+    /// Authenticated session identity the run belongs to.
+    pub session: String,
+    /// Grant revision the session held when the run started.
+    pub revision: String,
+    /// Scopes the grant covers; an empty grant admits nothing.
+    pub scopes: Vec<String>,
+}
+
 /// Per-call limits handed to the integrator: exactly what was reserved, and
 /// the scope the grant decision for this call admitted.
 pub struct CallContext {
@@ -178,6 +198,10 @@ pub struct Output {
     pub value: Value,
     /// Rows the handler read to produce `value`.
     pub rows: u64,
+    /// Backend bytes the handler read to produce `value`, including data it
+    /// discarded (for example a paginator's lookahead row). The call is
+    /// charged the larger of this and the encoded size of `value`.
+    pub bytes_read: u64,
 }
 
 /// What is known about backend work after a failure.
@@ -202,11 +226,21 @@ pub struct HandlerError {
 
 /// Integrator-provided read handler.
 pub trait Handler: Send + Sync {
-    /// Fresh grant decision for one call, made at admission after input
-    /// validation and before any budget is reserved. Must reflect the
-    /// session's current grant (revocations included), not the grant at
-    /// discovery. A panic is treated as `PermissionDenied` (fail-closed).
-    fn authorize(&self, operation: &str, arguments: &Canon) -> Result<Scope, Refusal>;
+    /// Fresh grant decision for one call of a run under `grant`, made after
+    /// input validation while the call holds the run's in-flight slot and
+    /// before any budget is reserved. Must reflect that session's current
+    /// grant (revocations included), not the grant at discovery, and should
+    /// return by `deadline` (the call's deadline; a late decision is
+    /// refused). The returned scope is intersected with `grant.scopes`; an
+    /// empty intersection denies. A panic is treated as `PermissionDenied`
+    /// (fail-closed).
+    fn authorize(
+        &self,
+        grant: &Grant,
+        operation: &str,
+        arguments: &Canon,
+        deadline: Instant,
+    ) -> Result<Scope, Refusal>;
 
     fn call(
         &self,
@@ -242,12 +276,81 @@ enum Seg<'a> {
 }
 
 impl Pat {
-    fn matches(&self, seg: &Seg<'_>) -> bool {
+    /// Whether this segment matches, and the comparison cost (key bytes
+    /// compared when the lengths agree).
+    fn matches(&self, seg: &Seg<'_>) -> (bool, u64) {
         match (self, seg) {
-            (Pat::Item, Seg::Item) => true,
-            (Pat::Key(k), Seg::Key(h)) => k == h,
-            _ => false,
+            (Pat::Item, Seg::Item) => (true, 1),
+            (Pat::Key(k), Seg::Key(h)) if k.len() == h.len() => (k == h, 1 + k.len() as u64),
+            _ => (false, 1),
         }
+    }
+}
+
+/// Incremental typed-pattern matcher over a traversal. For every depth it
+/// keeps the declared patterns whose prefix matches the path so far, so each
+/// edge is compared once (charged by the key bytes compared) instead of
+/// re-comparing every ancestor key at every leaf. Live sets are one flat
+/// vector with per-depth offsets (at most depth x patterns entries).
+struct Matcher<'n> {
+    numeric: &'n [(Vec<Pat>, Grammar)],
+    live: Vec<usize>,
+    /// Start of each depth's live range in `live`; `frames[0]` is the root.
+    frames: Vec<usize>,
+}
+
+impl<'n> Matcher<'n> {
+    fn new(numeric: &'n [(Vec<Pat>, Grammar)]) -> Self {
+        Self {
+            numeric,
+            live: (0..numeric.len()).collect(),
+            frames: vec![0],
+        }
+    }
+
+    fn depth(&self) -> usize {
+        self.frames.len() - 1
+    }
+
+    /// Descend along one edge.
+    fn push(&mut self, seg: Seg<'_>, meter: &mut Meter) -> Result<(), Stop> {
+        let d = self.depth();
+        let (start, end) = (self.frames[d], self.live.len());
+        self.frames.push(end);
+        for i in start..end {
+            let idx = self.live[i];
+            let (hit, cost) = match self.numeric[idx].0.get(d) {
+                Some(p) => p.matches(&seg),
+                None => (false, 1),
+            };
+            meter.charge(cost)?;
+            if hit {
+                self.live.push(idx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Return along the last edge.
+    fn pop(&mut self) {
+        if self.frames.len() > 1
+            && let Some(start) = self.frames.pop()
+        {
+            self.live.truncate(start);
+        }
+    }
+
+    /// Grammar declared exactly at the current path, if any.
+    fn declared(&self, meter: &mut Meter) -> Result<Option<Grammar>, Stop> {
+        let d = self.depth();
+        for &idx in &self.live[self.frames[d]..] {
+            meter.charge(1)?;
+            let (p, g) = &self.numeric[idx];
+            if p.len() == d {
+                return Ok(Some(*g));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -284,6 +387,7 @@ struct Shared {
     sandbox_secret: Vec<u8>,
     host_secret: Vec<u8>,
     ops: BTreeMap<String, Op>,
+    grant: Grant,
     run_deadline: Instant,
     state: Mutex<State>,
     /// Signalled whenever a call of this run settles.
@@ -369,19 +473,46 @@ impl Drop for Permit {
     }
 }
 
-/// Drop a value without recursion (deep values would overflow the stack).
+/// Drop a value of unknown depth without recursion (deep values would
+/// overflow the stack). Children are consumed in place from their own
+/// buffers; the only extra memory is one iterator per level of the current
+/// path (no width-sized worklist). A value already known to be within
+/// [`MAX_RESULT_DEPTH`] is dropped normally instead.
 fn drop_iteratively(v: Value) {
-    let mut stack = vec![v];
-    while let Some(mut x) = stack.pop() {
-        match &mut x {
-            Value::Array(a) => stack.extend(std::mem::take(a)),
-            Value::Object(o) => stack.extend(std::mem::take(o).into_iter().map(|(_, y)| y)),
-            _ => {}
+    enum It {
+        Arr(std::vec::IntoIter<Value>),
+        Obj(serde_json::map::IntoIter),
+    }
+    fn open(v: Value) -> Option<It> {
+        match v {
+            Value::Array(a) => Some(It::Arr(a.into_iter())),
+            Value::Object(o) => Some(It::Obj(o.into_iter())),
+            _ => None,
+        }
+    }
+    let mut stack: Vec<It> = open(v).into_iter().collect();
+    while let Some(top) = stack.last_mut() {
+        let next = match top {
+            It::Arr(i) => i.next(),
+            It::Obj(i) => i.next().map(|(_, y)| y),
+        };
+        match next {
+            None => {
+                stack.pop();
+            }
+            Some(x) => stack.extend(open(x)),
         }
     }
 }
 
 impl Broker {
+    /// Serve the read operations of `manifest` for one run under `grant`.
+    /// Refuses (`InvalidInput`) a manifest with an ambiguous literal-`*`
+    /// grammar declaration.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent per-run input"
+    )]
     pub fn start(
         path: &Path,
         secrets: Secrets,
@@ -389,8 +520,20 @@ impl Broker {
         budget: RunBudget,
         run_deadline: Instant,
         handler: Arc<dyn Handler>,
+        grant: Grant,
         capacity: Arc<Capacity>,
     ) -> std::io::Result<Self> {
+        // A grammar behind a literal `*` key would compile as an array
+        // wildcard and never apply to that key: refuse to serve it.
+        if read_ops(manifest)
+            .iter()
+            .any(|o| !blitz_manifest::literal_star_pointers(o).is_empty())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "ambiguous_literal_star",
+            ));
+        }
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
@@ -413,6 +556,7 @@ impl Broker {
             sandbox_secret: secrets.sandbox,
             host_secret: secrets.host,
             ops,
+            grant,
             run_deadline,
             state: Mutex::new(State {
                 closed: false,
@@ -676,17 +820,38 @@ fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
         && write_by(&mut stream, body.as_bytes(), write_deadline);
 }
 
-/// Depth bound computed iteratively (no recursion over handler data).
+/// Depth bound computed iteratively (no recursion over handler data) with
+/// one child iterator per open level: memory is at most `max` iterators,
+/// independent of the value's width.
 fn depth_within(v: &Value, max: usize) -> bool {
-    let mut stack = vec![(v, 1usize)];
-    while let Some((x, d)) = stack.pop() {
-        if d > max {
-            return false;
-        }
+    enum It<'a> {
+        Arr(std::slice::Iter<'a, Value>),
+        Obj(serde_json::map::Values<'a>),
+    }
+    fn open(x: &Value) -> Option<It<'_>> {
         match x {
-            Value::Array(a) => stack.extend(a.iter().map(|y| (y, d + 1))),
-            Value::Object(o) => stack.extend(o.values().map(|y| (y, d + 1))),
-            _ => {}
+            Value::Array(a) => Some(It::Arr(a.iter())),
+            Value::Object(o) => Some(It::Obj(o.values())),
+            _ => None,
+        }
+    }
+    if max == 0 {
+        return false;
+    }
+    let mut stack: Vec<It<'_>> = Vec::with_capacity(max.min(MAX_RESULT_DEPTH));
+    stack.extend(open(v));
+    while let Some(top) = stack.last_mut() {
+        let next = match top {
+            It::Arr(i) => i.next(),
+            It::Obj(i) => i.next(),
+        };
+        match next {
+            None => {
+                stack.pop();
+            }
+            // A child of the container at depth `stack.len()`.
+            Some(_) if stack.len() + 1 > max => return false,
+            Some(x) => stack.extend(open(x)),
         }
     }
     true
@@ -718,87 +883,75 @@ fn grammar_ok(g: &Grammar, x: &Value) -> bool {
 /// Check every value at a declared `/output` pointer against its grammar.
 /// Segments are typed: a manifest `*` matches array items only, never an
 /// object key spelled `*`. The caller bounds depth first (`depth_within`,
-/// at most [`MAX_RESULT_DEPTH`]), so recursion is bounded; one path stack is
-/// shared by the whole traversal (no per-sibling copies).
-fn output_grammar_ok(v: &Value, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
-    fn walk<'a>(x: &'a Value, path: &mut Vec<Seg<'a>>, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
-        let declared = numeric.iter().find(|(p, _)| {
-            p.len() == path.len() && p.iter().zip(path.iter()).all(|(w, h)| w.matches(h))
-        });
-        if let Some((_, g)) = declared {
-            return grammar_ok(g, x);
+/// at most [`MAX_RESULT_DEPTH`]), so recursion is bounded; patterns are
+/// matched incrementally per edge and all work is charged to `meter`.
+fn output_grammar_ok(
+    v: &Value,
+    numeric: &[(Vec<Pat>, Grammar)],
+    meter: &mut Meter,
+) -> Result<bool, Stop> {
+    fn walk(x: &Value, m: &mut Matcher<'_>, meter: &mut Meter) -> Result<bool, Stop> {
+        meter.charge(1)?;
+        if let Some(g) = m.declared(meter)? {
+            return Ok(grammar_ok(&g, x));
         }
         match x {
             // A number without a declared grammar is never released.
-            Value::Number(_) => false,
-            Value::Array(a) => a.iter().all(|y| {
-                path.push(Seg::Item);
-                let ok = walk(y, path, numeric);
-                path.pop();
-                ok
-            }),
-            Value::Object(o) => o.iter().all(|(k, y)| {
-                path.push(Seg::Key(k));
-                let ok = walk(y, path, numeric);
-                path.pop();
-                ok
-            }),
-            _ => true,
+            Value::Number(_) => Ok(false),
+            Value::Array(a) => {
+                for y in a {
+                    m.push(Seg::Item, meter)?;
+                    let ok = walk(y, m, meter);
+                    m.pop();
+                    if !ok? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Value::Object(o) => {
+                for (k, y) in o {
+                    m.push(Seg::Key(k), meter)?;
+                    let ok = walk(y, m, meter);
+                    m.pop();
+                    if !ok? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(true),
         }
     }
-    let mut path = Vec::with_capacity(MAX_RESULT_DEPTH);
-    walk(v, &mut path, numeric)
+    walk(v, &mut Matcher::new(numeric), meter)
 }
 
 /// Trusted input grammar check: converts parsed `arguments` to canonical
 /// form. Segments are typed (a manifest `*` matches array items only, never
-/// an object key), the path is one shared segment stack (no per-child path
-/// strings), every node and pattern comparison is charged against
-/// [`MAX_INPUT_WORK`], and the operation deadline is checked during the
-/// traversal. Recursion is bounded by the parser's depth limit. Rejection
-/// codes match the core's ingress grammar.
-struct InputCheck<'n> {
-    numeric: &'n [(Vec<Pat>, Grammar)],
-    deadline: Instant,
-    limit: u64,
-    work: u64,
-    nodes: u64,
+/// an object key), patterns are matched incrementally per edge (no per-leaf
+/// re-comparison of ancestor keys, no per-child path strings), and every
+/// node and compared key byte is charged to the request's [`Meter`], which
+/// also checks the operation deadline. Recursion is bounded by the parser's
+/// depth limit. Rejection codes match the core's ingress grammar.
+struct InputCheck<'n, 'm> {
+    matcher: Matcher<'n>,
+    meter: &'m mut Meter,
 }
 
-impl InputCheck<'_> {
-    fn charge(&mut self, n: u64) -> Result<(), &'static str> {
-        self.work = self.work.saturating_add(n);
-        if self.work > self.limit {
-            return Err("invalid_argument");
-        }
-        Ok(())
+fn stop_code(s: Stop) -> &'static str {
+    match s {
+        Stop::Work => "invalid_argument",
+        Stop::Deadline => "deadline_exceeded",
     }
+}
 
-    fn declared(&mut self, path: &[Seg<'_>]) -> Result<Option<Grammar>, &'static str> {
-        let numeric = self.numeric;
-        for (p, g) in numeric {
-            if p.len() != path.len() {
-                self.charge(1)?;
-                continue;
-            }
-            self.charge(p.len() as u64 + 1)?;
-            if p.iter().zip(path).all(|(w, h)| w.matches(h)) {
-                return Ok(Some(*g));
-            }
-        }
-        Ok(None)
-    }
-
-    fn walk<'a>(&mut self, v: &'a Raw, path: &mut Vec<Seg<'a>>) -> Result<Canon, &'static str> {
-        self.nodes += 1;
-        self.charge(1)?;
-        if self.nodes.is_multiple_of(DEADLINE_STRIDE) && Instant::now() >= self.deadline {
-            return Err("deadline_exceeded");
-        }
+impl InputCheck<'_, '_> {
+    fn walk(&mut self, v: &Raw) -> Result<Canon, &'static str> {
+        self.meter.charge(1).map_err(stop_code)?;
         Ok(match v {
             Raw::Null => Canon::Null,
             Raw::Bool(b) => Canon::Bool(*b),
-            Raw::Num(token) => match self.declared(path)? {
+            Raw::Num(token) => match self.matcher.declared(self.meter).map_err(stop_code)? {
                 None => return Err("undeclared_number"),
                 Some(Grammar::DecimalString | Grammar::IdString) => {
                     return Err("number_for_string_field");
@@ -823,7 +976,7 @@ impl InputCheck<'_> {
                 }
             },
             Raw::Str(text) => {
-                match self.declared(path)? {
+                match self.matcher.declared(self.meter).map_err(stop_code)? {
                     Some(Grammar::DecimalString) if !is_decimal(text) => {
                         return Err("not_decimal_string");
                     }
@@ -836,9 +989,11 @@ impl InputCheck<'_> {
             Raw::Arr(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for x in items {
-                    path.push(Seg::Item);
-                    let c = self.walk(x, path);
-                    path.pop();
+                    self.matcher
+                        .push(Seg::Item, self.meter)
+                        .map_err(stop_code)?;
+                    let c = self.walk(x);
+                    self.matcher.pop();
                     out.push(c?);
                 }
                 Canon::Arr(out)
@@ -846,9 +1001,11 @@ impl InputCheck<'_> {
             Raw::Obj(map) => {
                 let mut out = BTreeMap::new();
                 for (k, x) in map {
-                    path.push(Seg::Key(k));
-                    let c = self.walk(x, path);
-                    path.pop();
+                    self.matcher
+                        .push(Seg::Key(k), self.meter)
+                        .map_err(stop_code)?;
+                    let c = self.walk(x);
+                    self.matcher.pop();
                     out.insert(k.clone(), c?);
                 }
                 Canon::Obj(out)
@@ -857,21 +1014,18 @@ impl InputCheck<'_> {
     }
 }
 
+/// Grammar-check `v` under `meter` (whose remaining allowance and deadline
+/// carry on into schema validation).
 fn check_input(
     v: &Raw,
     numeric: &[(Vec<Pat>, Grammar)],
-    deadline: Instant,
-    limit: u64,
+    meter: &mut Meter,
 ) -> Result<Canon, &'static str> {
-    let mut check = InputCheck {
-        numeric,
-        deadline,
-        limit,
-        work: 0,
-        nodes: 0,
-    };
-    let mut path = Vec::with_capacity(blitz_core::ingress::MAX_DEPTH);
-    check.walk(v, &mut path)
+    InputCheck {
+        matcher: Matcher::new(numeric),
+        meter,
+    }
+    .walk(v)
 }
 
 /// Serialized size of `v`, counted without storing it; stops with `Err` as
@@ -949,9 +1103,12 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         return refuse("deadline_exceeded", op_deadline);
     }
     // Grammar applies to `arguments` only, borrowed from the parsed tree.
+    // Grammar matching and schema validation share one work allowance and
+    // the call deadline.
+    let mut meter = Meter::new(MAX_INPUT_WORK, Some(op_deadline));
     let arguments = match raw.get("arguments") {
         None => Canon::Null,
-        Some(a) => match check_input(a, &op.input_numeric, op_deadline, MAX_INPUT_WORK) {
+        Some(a) => match check_input(a, &op.input_numeric, &mut meter) {
             Ok(c) => c,
             Err(code) => return refuse(code, op_deadline),
         },
@@ -960,24 +1117,21 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         return refuse("deadline_exceeded", op_deadline);
     }
     let as_json = to_json(&arguments);
-    let schema_ok = instance::validate(&op.input, &as_json).is_ok();
-    drop_iteratively(as_json);
-    if !schema_ok {
-        return refuse("invalid_argument", op_deadline);
+    let schema = instance::validate_metered(&op.input, &as_json, &mut meter);
+    // Depth is bounded by the parser (`MAX_DEPTH`): an ordinary drop.
+    drop(as_json);
+    match schema {
+        Ok(()) => {}
+        Err(instance::Error::Stopped(stop)) => return refuse(stop_code(stop), op_deadline),
+        Err(instance::Error::Invalid(_)) => return refuse("invalid_argument", op_deadline),
     }
     if Instant::now() >= op_deadline {
         return refuse("deadline_exceeded", op_deadline);
     }
-    // A fresh grant decision for this call, before any reservation. A
-    // panicking authorizer denies (fail-closed).
-    let scope = match catch_unwind(AssertUnwindSafe(|| {
-        shared.handler.authorize(operation, &arguments)
-    })) {
-        Ok(Ok(scope)) => scope,
-        Ok(Err(r)) => return refuse(r.code(), op_deadline),
-        Err(_) => return refuse(Refusal::PermissionDenied.code(), op_deadline),
-    };
-    let (reservation, rows, bytes) = {
+    // Admission eligibility before any grant lookup: the run is open, its
+    // budget can admit a call, and this call holds the run's in-flight slot
+    // (`outstanding`), so at most one lookup per run occupies capacity.
+    {
         let Ok(mut st) = shared.state.lock() else {
             return (json!({"error": "runtime_unavailable"}), op_deadline);
         };
@@ -1020,6 +1174,62 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             };
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
+        if calls_left == 0 || rows_left == 0 || bytes_left == 0 || st.bytes_closed {
+            st.stats.refused += 1;
+            return (json!({"error": "budget_exhausted"}), op_deadline);
+        }
+        // The slot: released below on every refusal, or settled after
+        // dispatch.
+        st.outstanding += 1;
+    }
+    // Gives the slot back on a refusal before dispatch.
+    let release = |code: &str| {
+        if let Ok(mut st) = shared.state.lock() {
+            st.outstanding -= 1;
+            st.stats.refused += 1;
+            shared.idle.notify_all();
+        }
+        (json!({"error": code}), op_deadline)
+    };
+    // A fresh grant decision for this call under the run's session grant,
+    // bounded by the call deadline, before any reservation. A panicking
+    // authorizer denies (fail-closed).
+    let grant = &shared.grant;
+    if grant.scopes.is_empty() {
+        return release(Refusal::PermissionDenied.code());
+    }
+    let mut scope = match catch_unwind(AssertUnwindSafe(|| {
+        shared
+            .handler
+            .authorize(grant, operation, &arguments, op_deadline)
+    })) {
+        Ok(Ok(scope)) => scope,
+        Ok(Err(r)) => return release(r.code()),
+        Err(_) => return release(Refusal::PermissionDenied.code()),
+    };
+    if Instant::now() >= op_deadline {
+        return release("deadline_exceeded");
+    }
+    // The decision never exceeds the session's grant.
+    scope.scopes.retain(|s| grant.scopes.contains(s));
+    if scope.scopes.is_empty() {
+        return release(Refusal::PermissionDenied.code());
+    }
+    let (reservation, rows, bytes) = {
+        let Ok(mut st) = shared.state.lock() else {
+            // The slot stays held: this run is never published.
+            return (json!({"error": "runtime_unavailable"}), op_deadline);
+        };
+        let refuse_held = |st: &mut State, code: &str| {
+            st.outstanding -= 1;
+            st.stats.refused += 1;
+            shared.idle.notify_all();
+            (json!({"error": code}), op_deadline)
+        };
+        if st.closed {
+            return refuse_held(&mut st, "deadline_exceeded");
+        }
+        let (calls_left, rows_left, bytes_left) = st.budget.remaining();
         let rows = op.max_rows.min(rows_left);
         let bytes = if st.bytes_closed {
             0
@@ -1027,19 +1237,14 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             op.max_bytes.min(bytes_left).min(MAX_PAYLOAD)
         };
         if calls_left == 0 || rows == 0 || bytes == 0 {
-            st.stats.refused += 1;
-            return (json!({"error": "budget_exhausted"}), op_deadline);
+            return refuse_held(&mut st, "budget_exhausted");
         }
         match st.budget.dispatch(rows, bytes) {
             Ok(r) => {
                 st.stats.calls += 1;
-                st.outstanding += 1;
                 (r, rows, bytes)
             }
-            Err(_) => {
-                st.stats.refused += 1;
-                return (json!({"error": "budget_exhausted"}), op_deadline);
-            }
+            Err(_) => return refuse_held(&mut st, "budget_exhausted"),
         }
     };
     let ctx = CallContext {
@@ -1065,40 +1270,63 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             // traversal or encoding of a result that cannot be released);
             // the size is counted against the reservation, never buffered.
             let used_rows = out.rows;
+            let read = out.bytes_read;
             let refused = if late {
                 Some("deadline_exceeded")
-            } else if used_rows > rows || !depth_within(&out.value, MAX_RESULT_DEPTH) {
+            } else if used_rows > rows
+                || read > bytes
+                || !depth_within(&out.value, MAX_RESULT_DEPTH)
+            {
                 Some("result_too_large")
             } else {
                 None
             };
-            // An overrun of unknown true size closes byte spending for the
-            // run once settled.
-            let mut overrun = refused == Some("result_too_large");
+            // Every successful result whose size is not known exactly
+            // closes byte spending for the run once settled (its true size
+            // may exceed what is charged).
+            let mut overrun = refused.is_some();
             let (used_bytes, checked) = match refused {
-                // Unknown size: the whole byte reservation stays charged.
+                // Unknown size: at least the whole byte reservation (or the
+                // reported backend bytes) stays charged. The depth is not
+                // known to be bounded here.
                 Some(code) => {
                     drop_iteratively(out.value);
-                    (bytes, Checked::Refuse(code))
+                    (bytes.max(read), Checked::Refuse(code))
                 }
                 None => match encoded_size(&out.value, bytes) {
                     // Only a lower bound is known: charge the whole
                     // reservation (the bound never exceeds it by more than
-                    // one encoder write) and close byte spending.
+                    // one encoder write) and close byte spending. The depth
+                    // is bounded, so an ordinary drop is safe.
                     Err(at_least) => {
                         overrun = true;
-                        drop_iteratively(out.value);
-                        (bytes.max(at_least), Checked::Refuse("result_too_large"))
+                        drop(out.value);
+                        (
+                            bytes.max(at_least).max(read),
+                            Checked::Refuse("result_too_large"),
+                        )
                     }
                     Ok(size) => {
-                        let checked = if !output_grammar_ok(&out.value, &op.output_numeric)
-                            || instance::validate(&op.output, &out.value).is_err()
-                        {
-                            Checked::Refuse("backend_error")
-                        } else {
-                            Checked::Release(out.value)
+                        // Backend bytes read but discarded are charged too.
+                        let mut meter = Meter::new(MAX_OUTPUT_WORK, Some(op_deadline));
+                        let verdict = output_grammar_ok(&out.value, &op.output_numeric, &mut meter)
+                            .and_then(|ok| {
+                                if !ok {
+                                    return Ok(false);
+                                }
+                                match instance::validate_metered(&op.output, &out.value, &mut meter)
+                                {
+                                    Ok(()) => Ok(true),
+                                    Err(instance::Error::Invalid(_)) => Ok(false),
+                                    Err(instance::Error::Stopped(stop)) => Err(stop),
+                                }
+                            });
+                        let checked = match verdict {
+                            Ok(true) => Checked::Release(out.value),
+                            Ok(false) | Err(Stop::Work) => Checked::Refuse("backend_error"),
+                            Err(Stop::Deadline) => Checked::Refuse("deadline_exceeded"),
                         };
-                        (size, checked)
+                        (size.max(read), checked)
                     }
                 },
             };
@@ -1180,26 +1408,33 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
 mod tests {
     use super::*;
 
+    fn out_ok(v: &Value, numeric: &[(Vec<Pat>, Grammar)]) -> bool {
+        output_grammar_ok(v, numeric, &mut Meter::unlimited()).unwrap()
+    }
+
+    fn check_input(
+        v: &Raw,
+        numeric: &[(Vec<Pat>, Grammar)],
+        deadline: Instant,
+        limit: u64,
+    ) -> Result<Canon, &'static str> {
+        super::check_input(v, numeric, &mut Meter::new(limit, Some(deadline)))
+    }
+
     #[test]
     fn wildcard_matches_array_items_only() {
         let numeric = vec![(vec![Pat::Item], Grammar::Int53)];
-        assert!(output_grammar_ok(&json!([1, 2, null]), &numeric));
-        assert!(!output_grammar_ok(&json!([1.5]), &numeric));
+        assert!(out_ok(&json!([1, 2, null]), &numeric));
+        assert!(!out_ok(&json!([1.5]), &numeric));
         // A literal `*` key is not an array item: its number is undeclared.
-        assert!(!output_grammar_ok(&json!({"*": 5}), &numeric));
-        assert!(output_grammar_ok(&json!({"*": "x"}), &numeric));
+        assert!(!out_ok(&json!({"*": 5}), &numeric));
+        assert!(out_ok(&json!({"*": "x"}), &numeric));
         let keyed = vec![(
             vec![Pat::Key("items".into()), Pat::Item, Pat::Key("n".into())],
             Grammar::Int53,
         )];
-        assert!(output_grammar_ok(
-            &json!({"items": [{"n": 1}, {"n": 2}]}),
-            &keyed
-        ));
-        assert!(!output_grammar_ok(
-            &json!({"items": {"*": {"n": 1}}}),
-            &keyed
-        ));
+        assert!(out_ok(&json!({"items": [{"n": 1}, {"n": 2}]}), &keyed));
+        assert!(!out_ok(&json!({"items": {"*": {"n": 1}}}), &keyed));
     }
 
     fn input(v: Value) -> Raw {
@@ -1293,6 +1528,44 @@ mod tests {
             Err("id_too_long")
         );
         assert_eq!(check(r#"{"x": 1}"#), Err("undeclared_number"));
+    }
+
+    #[test]
+    fn long_ancestor_keys_are_compared_once_per_edge() {
+        // A pattern with a long key matching a long ancestor key: the key is
+        // compared (and charged) once on the edge, not once per leaf.
+        let key = "k".repeat(100_000);
+        let numeric = patterns(
+            &BTreeMap::from([(format!("/input/{key}/*"), blitz_manifest::Grammar::IdString)]),
+            "/input",
+        );
+        let v = json!({ key.clone(): vec![""; 10_000] });
+        let mut meter = Meter::new(MAX_INPUT_WORK, Some(far()));
+        assert!(super::check_input(&input(v), &numeric, &mut meter).is_ok());
+        // One key comparison (~100k) plus a few units per item, not
+        // 10,000 x 100k.
+        assert!(meter.used() < 200_000, "{}", meter.used());
+        // The same through the output checker.
+        let v = json!({ key: vec!["x"; 10_000] });
+        let mut meter = Meter::unlimited();
+        assert_eq!(output_grammar_ok(&v, &numeric, &mut meter), Ok(true));
+        assert!(meter.used() < 200_000, "{}", meter.used());
+    }
+
+    #[test]
+    fn deep_values_are_checked_and_dropped_with_bounded_stacks() {
+        let mut v = json!(1);
+        for _ in 0..200_000 {
+            v = Value::Array(vec![v]);
+        }
+        assert!(!depth_within(&v, MAX_RESULT_DEPTH));
+        drop_iteratively(v);
+        let wide = json!(vec![json!({"a": [1]}); 100_000]);
+        assert!(depth_within(&wide, 4));
+        assert!(!depth_within(&wide, 3));
+        assert!(depth_within(&json!(1), 1));
+        assert!(!depth_within(&json!(1), 0));
+        drop_iteratively(wide);
     }
 
     #[test]

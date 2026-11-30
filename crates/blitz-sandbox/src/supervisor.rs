@@ -45,6 +45,87 @@ pub const MAX_HORIZON: Duration = Duration::from_secs(600);
 pub const LAUNCH_EXPIRED: i32 = 95;
 /// The launcher could not prepare the seccomp filter descriptor.
 pub const LAUNCH_SECCOMP: i32 = 94;
+/// How long after the run deadline the in-group watchdog kills the group.
+pub const WATCHDOG_GRACE: Duration = Duration::from_secs(2);
+/// Upper bound on a run's captured output.
+pub const MAX_OUTPUT: usize = 16 << 20;
+
+/// Fixed bubblewrap options every stage starts with. Only the supervisor
+/// builds bubblewrap command lines; callers describe a [`Stage`].
+const CONTAINMENT: [&str; 16] = [
+    "--unshare-all",
+    // --unshare-all only tries the user and cgroup namespaces; both are
+    // mandatory here, so bubblewrap fails instead of skipping them.
+    "--unshare-user",
+    "--unshare-cgroup",
+    "--die-with-parent",
+    "--new-session",
+    "--clearenv",
+    "--cap-drop",
+    "ALL",
+    "--seccomp",
+    crate::seccomp::FD_PLACEHOLDER,
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    "--tmpfs",
+    "/tmp",
+];
+
+/// What a contained stage mounts (read-only only) and runs.
+#[derive(Debug, Clone)]
+pub struct Stage {
+    /// Paths mounted read-only at the same location.
+    pub ro: Vec<PathBuf>,
+    /// Read-only binds `(source, destination)`.
+    pub binds: Vec<(PathBuf, PathBuf)>,
+    /// Absolute executable and its arguments.
+    pub command: Vec<String>,
+}
+
+/// Absolute, normalized (no `.`/`..`), valid UTF-8 path.
+fn plain_absolute(p: &Path) -> Option<String> {
+    use std::path::Component;
+    let ok = p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    ok.then(|| p.to_str().map(str::to_owned)).flatten()
+}
+
+impl Stage {
+    /// The bubblewrap command line: pinned binary, fixed containment
+    /// options, read-only mounts, then the command.
+    fn argv(&self, bwrap: &Path) -> Option<Vec<String>> {
+        let mut a = vec![bwrap.to_str()?.to_owned()];
+        a.extend(CONTAINMENT.iter().map(|s| (*s).to_owned()));
+        let unique: std::collections::BTreeSet<&PathBuf> = self.ro.iter().collect();
+        for m in unique {
+            let m = plain_absolute(m)?;
+            a.extend(["--ro-bind".into(), m.clone(), m]);
+        }
+        for (src, dst) in &self.binds {
+            a.extend([
+                "--ro-bind".into(),
+                plain_absolute(src)?,
+                plain_absolute(dst)?,
+            ]);
+        }
+        a.extend(["--chdir".into(), "/".into()]);
+        let exe = self.command.first()?;
+        plain_absolute(Path::new(exe))?;
+        // The command follows the options; bubblewrap never parses it.
+        a.extend(self.command.iter().cloned());
+        Some(a)
+    }
+}
+
+/// Whether `path` is a native ELF executable (a script would run through an
+/// interpreter that cannot reopen a close-on-exec descriptor path).
+fn is_elf(file: &std::fs::File) -> bool {
+    let mut magic = [0u8; 4];
+    rustix::io::pread(file, &mut magic, 0).is_ok_and(|n| n == 4) && magic == *b"\x7fELF"
+}
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
 /// one absolute deadline can cross process boundaries.
@@ -197,6 +278,8 @@ pub struct Delegated {
     launcher: PathBuf,
     /// (dev, inode) of the launcher executable recorded at start-up.
     launcher_id: (u64, u64),
+    /// Canonical bubblewrap executable pinned at start-up.
+    bwrap: PathBuf,
     /// The launcher opened at start-up; every launch executes this inode
     /// through `/proc/self/fd`, never a re-resolved path.
     launcher_file: std::fs::File,
@@ -268,8 +351,28 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 /// `--launch` mode: move into the run group, prepare the command, wait for
 /// the barrier token on stdin (read byte by byte so the payload that follows
 /// stays unread), re-check the absolute deadline, then exec the command.
-/// Exit 94: seccomp filter or descriptor/rlimit preparation; 95: deadline
+/// Exit 94: seccomp filter, descriptor or watchdog preparation; 95: deadline
 /// passed; 96: usage; 97: placement; 98: barrier; 99: exec.
+/// `--watchdog` mode: sleep until the absolute CLOCK_MONOTONIC instant,
+/// then kill the run group through `cgroup.kill`.
+pub fn watchdog_main(args: &[String]) -> ! {
+    let (Some(kill), Some(at)) = (
+        args.first(),
+        args.get(1).and_then(|d| d.parse::<u64>().ok()),
+    ) else {
+        std::process::exit(96)
+    };
+    loop {
+        let now = monotonic_ns();
+        if now >= at {
+            break;
+        }
+        std::thread::sleep(Duration::from_nanos(at - now));
+    }
+    let _ = std::fs::write(kill, "1");
+    std::process::exit(0)
+}
+
 pub fn launch_main(args: &[String]) -> ! {
     let (Some(procs), Some(deadline), Some(sep)) = (
         args.first(),
@@ -307,17 +410,25 @@ pub fn launch_main(args: &[String]) -> ! {
     if !cloexec_except(raw) {
         std::process::exit(LAUNCH_SECCOMP)
     }
-    // A CPU-time ceiling that holds even if the supervisor stalls and never
-    // kills the group: SIGXCPU at the deadline, SIGKILL one second later.
-    let secs = deadline
-        .saturating_sub(monotonic_ns())
-        .div_ceil(1_000_000_000)
-        + 1;
-    let limit = rustix::process::Rlimit {
-        current: Some(secs),
-        maximum: Some(secs + 1),
-    };
-    if rustix::process::setrlimit(rustix::process::Resource::Cpu, limit).is_err() {
+    // An independent run-wide deadline that holds even if the supervisor
+    // stalls: a watchdog in the run group (invisible from the sandbox's PID
+    // namespace) kills the whole group shortly after the deadline. The
+    // supervisor's own kill at the deadline normally removes it first.
+    let kill = Path::new(procs).with_file_name("cgroup.kill");
+    let watchdog = Command::new("/proc/self/exe")
+        .arg("--watchdog")
+        .arg(&kill)
+        .arg(
+            deadline
+                .saturating_add(WATCHDOG_GRACE.as_nanos() as u64)
+                .to_string(),
+        )
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if watchdog.is_err() {
         std::process::exit(LAUNCH_SECCOMP)
     }
     let mut command = Command::new(&argv[0]);
@@ -396,7 +507,11 @@ impl Delegated {
     /// `cgroup.kill` empties a populated group before reporting ready.
     /// `launcher` is the trusted executable implementing `--launch`; its
     /// identity is recorded now and every launch refuses a changed file.
-    pub fn init(launcher: &Path) -> Result<Self, &'static str> {
+    pub fn init(launcher: &Path, bwrap: &Path) -> Result<Self, &'static str> {
+        let bwrap = std::fs::canonicalize(bwrap).map_err(|_| "bwrap_unavailable")?;
+        if !std::fs::File::open(&bwrap).is_ok_and(|f| is_elf(&f)) {
+            return Err("bwrap_unavailable");
+        }
         let launcher = std::fs::canonicalize(launcher).map_err(|_| "launcher_unavailable")?;
         let launcher_id = file_id(&launcher).ok_or("launcher_unavailable")?;
         let launcher_file = std::fs::File::open(&launcher).map_err(|_| "launcher_unavailable")?;
@@ -406,6 +521,9 @@ impl Delegated {
             .map_err(|_| "launcher_unavailable")?;
         if held != launcher_id {
             return Err("launcher_changed");
+        }
+        if !is_elf(&launcher_file) {
+            return Err("launcher_not_native");
         }
         let own = std::fs::read_to_string("/proc/self/cgroup").map_err(|_| "no_proc_cgroup")?;
         let rel = own
@@ -428,6 +546,7 @@ impl Delegated {
             launcher,
             launcher_id,
             launcher_file,
+            bwrap,
             instance: random_hex(8)?,
             next: 0,
             healthy: true,
@@ -511,7 +630,7 @@ impl Delegated {
     }
 
     /// Launch `argv` into a fresh run cgroup and supervise it to one verdict.
-    pub fn run(&mut self, argv: &[String], stdin: &[u8], limits: &Limits) -> Verdict {
+    pub fn run(&mut self, stage: &Stage, stdin: &[u8], limits: &Limits) -> Verdict {
         if !self.healthy() {
             return Verdict::ContainmentFailure("supervisor_unhealthy");
         }
@@ -523,14 +642,13 @@ impl Delegated {
         if Instant::now() >= deadline {
             return Verdict::Deadline;
         }
-        // Containment is required at this boundary, not only by the client:
-        // the command must carry the seccomp filter option.
-        if !argv
-            .windows(2)
-            .any(|w| w[0] == "--seccomp" && w[1] == crate::seccomp::FD_PLACEHOLDER)
-        {
-            return Verdict::Invalid("seccomp_required");
+        if limits.max_output == 0 || limits.max_output > MAX_OUTPUT {
+            return Verdict::Invalid("max_output");
         }
+        // Containment is built here, never taken from the caller.
+        let Some(argv) = stage.argv(&self.bwrap) else {
+            return Verdict::Invalid("stage");
+        };
         if file_id(&self.launcher) != Some(self.launcher_id) {
             self.healthy = false;
             return Verdict::ContainmentFailure("launcher_changed");
@@ -567,7 +685,7 @@ impl Delegated {
         let candidate = launch_and_wait(
             &held,
             &group,
-            argv,
+            &argv,
             stdin,
             limits,
             deadline,
@@ -724,5 +842,52 @@ fn launch_and_wait(
             signal: status.signal(),
             diagnostic,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stage(ro: &[&str], binds: &[(&str, &str)], command: &[&str]) -> Stage {
+        Stage {
+            ro: ro.iter().map(PathBuf::from).collect(),
+            binds: binds
+                .iter()
+                .map(|(s, d)| (PathBuf::from(s), PathBuf::from(d)))
+                .collect(),
+            command: command.iter().map(|c| (*c).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn stages_always_start_with_the_fixed_containment() {
+        let argv = stage(
+            &["/nix/store/x"],
+            &[("/run/a", "/b")],
+            &["/nix/store/x/bin/t", "--share-net"],
+        )
+        .argv(Path::new("/nix/store/bw/bin/bwrap"))
+        .unwrap();
+        assert_eq!(argv[0], "/nix/store/bw/bin/bwrap");
+        assert_eq!(&argv[1..=CONTAINMENT.len()], CONTAINMENT.map(str::to_owned));
+        // Caller-supplied words only appear after the command path.
+        let cmd = argv.iter().position(|a| a == "/nix/store/x/bin/t").unwrap();
+        assert_eq!(&argv[cmd..], ["/nix/store/x/bin/t", "--share-net"]);
+        assert!(
+            argv[..cmd].iter().filter(|a| a.starts_with("--")).all(|a| {
+                CONTAINMENT.contains(&a.as_str()) || a == "--ro-bind" || a == "--chdir"
+            })
+        );
+    }
+
+    #[test]
+    fn stages_refuse_relative_or_dotted_paths() {
+        let bw = Path::new("/bin/bwrap");
+        assert!(stage(&["nix/store"], &[], &["/t"]).argv(bw).is_none());
+        assert!(stage(&["/nix/../etc"], &[], &["/t"]).argv(bw).is_none());
+        assert!(stage(&[], &[("/a", "b")], &["/t"]).argv(bw).is_none());
+        assert!(stage(&[], &[], &["t"]).argv(bw).is_none());
+        assert!(stage(&[], &[], &[]).argv(bw).is_none());
     }
 }

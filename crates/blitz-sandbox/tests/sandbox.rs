@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use blitz_core::ingress::Canon;
 use blitz_manifest::Manifest;
-use blitz_sandbox::broker::{CallContext, Handler, HandlerError, Output};
+use blitz_sandbox::broker::{CallContext, Grant, Handler, HandlerError, Output};
 use blitz_sandbox::runtime::{Mode, Outcome, RunLimits, Runtime, Tools};
 use serde_json::{Value, json};
 
@@ -16,10 +16,14 @@ struct Echo;
 impl Handler for Echo {
     fn authorize(
         &self,
+        grant: &Grant,
         _: &str,
         _: &Canon,
+        _: std::time::Instant,
     ) -> Result<blitz_sandbox::broker::Scope, blitz_sandbox::broker::Refusal> {
-        Ok(blitz_sandbox::broker::Scope::default())
+        Ok(blitz_sandbox::broker::Scope {
+            scopes: grant.scopes.clone(),
+        })
     }
 
     fn call(
@@ -35,7 +39,16 @@ impl Handler for Echo {
         Ok(Output {
             value: json!({"operation": operation, "fields": fields}),
             rows: 1,
+            bytes_read: 0,
         })
+    }
+}
+
+fn grant() -> Grant {
+    Grant {
+        session: "test".into(),
+        revision: "1".into(),
+        scopes: vec!["test".into()],
     }
 }
 
@@ -142,6 +155,7 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     assert_eq!(ok(&got), &json!({"operation": "t.op", "fields": 2}));
@@ -153,6 +167,7 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     assert_eq!(ok(&got), &json!("undefined"));
@@ -163,6 +178,7 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     assert!(
@@ -176,12 +192,13 @@ fn sandbox_end_to_end() {
         "ts",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     assert_eq!(ok(&got), &json!(42));
 
     // JavaScript syntax errors are deterministic program errors.
-    let got = rt.run("return (;", "js", &m, Arc::new(Echo), &limits);
+    let got = rt.run("return (;", "js", &m, Arc::new(Echo), &grant(), &limits);
     assert_eq!(code(&got), "program_error");
 
     // Programs cannot forge the terminal envelope or reach trusted bindings.
@@ -190,6 +207,7 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     // The last entry is the positive control: the program does see its api.
@@ -211,6 +229,7 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &limits,
     );
     assert_eq!(code(&got), "program_error");
@@ -221,7 +240,14 @@ fn sandbox_end_to_end() {
         ..RunLimits::default()
     };
     let started = std::time::Instant::now();
-    let got = rt.run("while (true) {}", "js", &m, Arc::new(Echo), &short);
+    let got = rt.run(
+        "while (true) {}",
+        "js",
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &short,
+    );
     assert_eq!(code(&got), "deadline_exceeded");
     assert!(started.elapsed() < Duration::from_secs(5));
 
@@ -235,12 +261,20 @@ fn sandbox_end_to_end() {
         "js",
         &m,
         Arc::new(Echo),
+        &grant(),
         &tight,
     );
     assert_eq!(code(&got), "budget_exhausted");
 
     // Oversized sources are refused before anything runs.
-    let got = rt.run(&"/".repeat(40 * 1024), "js", &m, Arc::new(Echo), &limits);
+    let got = rt.run(
+        &"/".repeat(40 * 1024),
+        "js",
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &limits,
+    );
     assert_eq!(code(&got), "invalid_argument");
 }
 
@@ -260,7 +294,14 @@ fn callback_vectors() {
             "return await api.t.op({});",
             v["expression"].as_str().unwrap()
         );
-        let got = rt.run(&program, "js", &m, Arc::new(Echo), &RunLimits::default());
+        let got = rt.run(
+            &program,
+            "js",
+            &m,
+            Arc::new(Echo),
+            &grant(),
+            &RunLimits::default(),
+        );
         let expect = v["expect"].as_str().unwrap();
         match (expect.split_once(':').map(|x| x.0).unwrap_or(expect), &got) {
             ("accept", Outcome::Value { .. }) => {}

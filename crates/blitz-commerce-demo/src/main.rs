@@ -8,7 +8,11 @@
 //! The SQLite connection is opened read-only; every query binds the tenant
 //! scope; a progress handler interrupts queries at the call deadline, so a
 //! failure is always settled (the query has stopped when the handler
-//! returns). This is a demo adapter, not a gated ReadScope adapter.
+//! returns). One usage counter per call accumulates every row and backend
+//! byte read across all of its statements (including rows read but not
+//! returned, such as a paginator's lookahead row) and is reported on success
+//! and on every failure. This is a demo adapter, not a gated ReadScope
+//! adapter.
 
 #![forbid(unsafe_code)]
 
@@ -16,12 +20,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use rusqlite::types::ValueRef;
+
 use blitz_core::ingress::{Canon, to_json};
 use blitz_sandbox::broker::{
-    CallContext, Handler, HandlerError, Output, Refusal, Scope, Settlement,
+    CallContext, Grant, Handler, HandlerError, Output, Refusal, Scope, Settlement,
 };
 use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
-use blitz_server::{BlitzServer, Grant};
+use blitz_server::BlitzServer;
 use rmcp::ServiceExt;
 use rusqlite::{Connection, OpenFlags, params_from_iter, types::Value as Sql};
 use serde_json::{Map, Value, json};
@@ -33,16 +39,49 @@ struct Commerce {
     tenant: String,
 }
 
+/// A failure before any backend read.
 fn fail(code: &str) -> HandlerError {
-    HandlerError {
-        code: code.into(),
-        settlement: Settlement::Done { rows: 0, bytes: 0 },
+    Usage::default().fail(code)
+}
+
+/// Backend usage of one call, across all of its statements.
+#[derive(Debug, Default, Clone, Copy)]
+struct Usage {
+    rows: u64,
+    bytes: u64,
+}
+
+impl Usage {
+    /// A failure settled with everything read so far.
+    fn fail(&self, code: &str) -> HandlerError {
+        HandlerError {
+            code: code.into(),
+            settlement: Settlement::Done {
+                rows: self.rows,
+                bytes: self.bytes,
+            },
+        }
+    }
+
+    fn output(&self, value: Value) -> Output {
+        Output {
+            value,
+            rows: self.rows,
+            bytes_read: self.bytes,
+        }
     }
 }
 
-/// Bytes of backend data a failed query consumed (its rows read so far).
-fn consumed(rows: &[Value]) -> u64 {
-    serde_json::to_vec(rows).map_or(u64::MAX, |b| b.len() as u64)
+/// Backend bytes of one cell as read (before conversion), plus its column
+/// name and JSON framing.
+fn cell_bytes(column: &str, v: ValueRef<'_>) -> u64 {
+    let raw = match v {
+        ValueRef::Null => 4,
+        ValueRef::Integer(n) => n.to_string().len(),
+        ValueRef::Real(_) => 24,
+        ValueRef::Text(t) | ValueRef::Blob(t) => t.len() + 2,
+    };
+    (column.len() + 4 + raw) as u64
 }
 
 /// Read operations this adapter serves.
@@ -66,19 +105,23 @@ struct Find<'a> {
 }
 
 impl Commerce {
+    /// Run one statement, accumulating its rows and bytes into `usage`
+    /// (shared by every statement of the call). Every failure after the
+    /// statement starts carries the call's whole usage so far.
     fn rows(
         &self,
         sql: &str,
         params: Vec<Sql>,
         columns: &[&str],
         ctx: &CallContext,
+        usage: &mut Usage,
     ) -> Result<Vec<Value>, HandlerError> {
-        let mut db = self.db.lock().map_err(|_| fail("backend_error"))?;
+        let mut db = self.db.lock().map_err(|_| usage.fail("backend_error"))?;
         let deadline = ctx.deadline;
         // Interrupt the query at the call deadline (end-to-end, in-process).
         db.progress_handler(1000, Some(move || Instant::now() >= deadline))
-            .map_err(|_| fail("backend_error"))?;
-        let result = Self::query(&db, sql, params, columns, ctx.max_rows);
+            .map_err(|_| usage.fail("backend_error"))?;
+        let result = Self::query(&db, sql, params, columns, ctx, usage);
         let _ = db.progress_handler(0, None::<fn() -> bool>);
         result
     }
@@ -88,51 +131,45 @@ impl Commerce {
         sql: &str,
         params: Vec<Sql>,
         columns: &[&str],
-        max_rows: u64,
+        ctx: &CallContext,
+        usage: &mut Usage,
     ) -> Result<Vec<Value>, HandlerError> {
-        let mut stmt = db.prepare(sql).map_err(|_| fail("backend_error"))?;
+        let mut stmt = db.prepare(sql).map_err(|_| usage.fail("backend_error"))?;
         let mut out = Vec::new();
         let mut rows = stmt
             .query(params_from_iter(params))
-            .map_err(|_| fail("deadline_exceeded"))?;
+            .map_err(|_| usage.fail("deadline_exceeded"))?;
         loop {
             match rows.next() {
                 Ok(Some(row)) => {
+                    usage.rows += 1;
                     let mut obj = Map::new();
                     for (i, c) in columns.iter().enumerate() {
-                        let v: Sql = row.get(i).map_err(|_| fail("backend_error"))?;
+                        // Charge the cell as read, before any conversion
+                        // can fail.
+                        let cell = row.get_ref(i).map_err(|_| usage.fail("backend_error"))?;
+                        usage.bytes = usage.bytes.saturating_add(cell_bytes(c, cell));
                         obj.insert(
                             (*c).to_owned(),
-                            match v {
-                                Sql::Null => Value::Null,
-                                Sql::Integer(n) => json!(n),
-                                Sql::Text(t) => json!(t),
-                                _ => return Err(fail("backend_error")),
+                            match cell {
+                                ValueRef::Null => Value::Null,
+                                ValueRef::Integer(n) => json!(n),
+                                ValueRef::Text(t) => match std::str::from_utf8(t) {
+                                    Ok(t) => json!(t),
+                                    Err(_) => return Err(usage.fail("backend_error")),
+                                },
+                                _ => return Err(usage.fail("backend_error")),
                             },
                         );
                     }
                     out.push(Value::Object(obj));
-                    if out.len() as u64 > max_rows {
-                        return Err(HandlerError {
-                            code: "capacity".into(),
-                            settlement: Settlement::Done {
-                                rows: out.len() as u64,
-                                bytes: consumed(&out),
-                            },
-                        });
+                    if usage.rows > ctx.max_rows || usage.bytes > ctx.max_bytes {
+                        return Err(usage.fail("capacity"));
                     }
                 }
                 Ok(None) => return Ok(out),
                 // Interrupted by the deadline: the query has stopped.
-                Err(_) => {
-                    return Err(HandlerError {
-                        code: "deadline_exceeded".into(),
-                        settlement: Settlement::Done {
-                            rows: out.len() as u64,
-                            bytes: consumed(&out),
-                        },
-                    });
-                }
+                Err(_) => return Err(usage.fail("deadline_exceeded")),
             }
         }
     }
@@ -142,6 +179,7 @@ impl Commerce {
         f: Find<'_>,
         args: &Map<String, Value>,
         ctx: &CallContext,
+        usage: &mut Usage,
     ) -> Result<Output, HandlerError> {
         let limit = args
             .get("limit")
@@ -170,18 +208,15 @@ impl Commerce {
         sql.push_str(" ORDER BY id LIMIT ? OFFSET ?");
         params.push(Sql::Integer(limit + 1));
         params.push(Sql::Integer(offset));
-        let mut items = self.rows(&sql, params, f.columns, ctx)?;
-        let rows = items.len() as u64;
+        let mut items = self.rows(&sql, params, f.columns, ctx, usage)?;
+        // The lookahead row is discarded here but stays in `usage`.
         let next = if items.len() as i64 > limit {
             items.truncate(limit as usize);
             Some(format!("c{}", offset + limit))
         } else {
             None
         };
-        Ok(Output {
-            value: json!({"items": items, "next_cursor": next}),
-            rows,
-        })
+        Ok(usage.output(json!({"items": items, "next_cursor": next})))
     }
 }
 
@@ -205,13 +240,21 @@ impl Commerce {
 
 impl Handler for Commerce {
     /// Every served read is granted within this server's single tenant
-    /// scope; anything else is not covered by the grant.
-    fn authorize(&self, operation: &str, _: &Canon) -> Result<Scope, Refusal> {
-        if !OPERATIONS.contains(&operation) {
+    /// scope, and only to a session whose grant covers that scope; anything
+    /// else is not covered by the grant.
+    fn authorize(
+        &self,
+        grant: &Grant,
+        operation: &str,
+        _: &Canon,
+        _: Instant,
+    ) -> Result<Scope, Refusal> {
+        let tenant = self.tenant_scope();
+        if !OPERATIONS.contains(&operation) || !grant.scopes.contains(&tenant) {
             return Err(Refusal::PermissionDenied);
         }
         Ok(Scope {
-            scopes: vec![self.tenant_scope()],
+            scopes: vec![tenant],
         })
     }
 
@@ -229,6 +272,7 @@ impl Handler for Commerce {
         let Value::Object(args) = to_json(arguments) else {
             return Err(fail("invalid_argument"));
         };
+        let usage = &mut Usage::default();
         let opt = |pairs: Vec<(&'static str, Option<Sql>)>| {
             pairs
                 .into_iter()
@@ -242,12 +286,9 @@ impl Handler for Commerce {
                     vec![Sql::Text(self.tenant.clone()), s(&args, "id").ok_or_else(|| fail("invalid_argument"))?],
                     CUSTOMER,
                     ctx,
+                    usage,
                 )?;
-                let rows = items.len() as u64;
-                Ok(Output {
-                    value: items.into_iter().next().unwrap_or(Value::Null),
-                    rows,
-                })
+                Ok(usage.output(items.into_iter().next().unwrap_or(Value::Null)))
             }
             "customers.find" => self.find(
                 Find {
@@ -260,6 +301,7 @@ impl Handler for Commerce {
                 },
                 &args,
                 ctx,
+                usage,
             ),
             "products.find" => self.find(
                 Find {
@@ -269,6 +311,7 @@ impl Handler for Commerce {
                 },
                 &args,
                 ctx,
+                usage,
             ),
             "orders.find" | "orders.count" => {
                 let filters = opt(vec![
@@ -286,6 +329,7 @@ impl Handler for Commerce {
                         },
                         &args,
                         ctx,
+                        usage,
                     );
                 }
                 let mut sql = "SELECT count(*) AS count FROM orders WHERE tenant_id = ?".to_owned();
@@ -295,32 +339,23 @@ impl Handler for Commerce {
                     sql.push_str(frag);
                     params.push(v);
                 }
-                let r = self.rows(&sql, params, &["count"], ctx)?;
-                Ok(Output {
-                    value: r.into_iter().next().unwrap_or(json!({"count": 0})),
-                    rows: 1,
-                })
+                let r = self.rows(&sql, params, &["count"], ctx, usage)?;
+                Ok(usage.output(r.into_iter().next().unwrap_or(json!({"count": 0}))))
             }
             "orders.get" => {
                 let id = s(&args, "id").ok_or_else(|| fail("invalid_argument"))?;
-                let order = self.rows("SELECT id, customer_id, created, status FROM orders WHERE tenant_id = ? AND id = ?", vec![Sql::Text(self.tenant.clone()), id.clone()], ORDER, ctx)?;
+                let order = self.rows("SELECT id, customer_id, created, status FROM orders WHERE tenant_id = ? AND id = ?", vec![Sql::Text(self.tenant.clone()), id.clone()], ORDER, ctx, usage)?;
                 let Some(order) = order.into_iter().next() else {
-                    return Ok(Output {
-                        value: Value::Null,
-                        rows: 0,
-                    });
+                    return Ok(usage.output(Value::Null));
                 };
                 let lines = self.rows(
                     "SELECT product_id, qty, unit_cents FROM order_lines WHERE tenant_id = ? AND order_id = ? ORDER BY product_id, qty",
                     vec![Sql::Text(self.tenant.clone()), id],
                     &["product_id", "qty", "unit_cents"],
                     ctx,
+                    usage,
                 )?;
-                let rows = 1 + lines.len() as u64;
-                Ok(Output {
-                    value: json!({"order": order, "lines": lines}),
-                    rows,
-                })
+                Ok(usage.output(json!({"order": order, "lines": lines})))
             }
             "orders.lines" => {
                 let ids: Vec<Sql> = args
@@ -332,10 +367,7 @@ impl Handler for Commerce {
                     .map(|v| Sql::Text(v.to_owned()))
                     .collect();
                 if ids.is_empty() {
-                    return Ok(Output {
-                        value: json!({"items": []}),
-                        rows: 0,
-                    });
+                    return Ok(usage.output(json!({"items": []})));
                 }
                 let marks = vec!["?"; ids.len()].join(", ");
                 let mut params = vec![Sql::Text(self.tenant.clone())];
@@ -345,12 +377,9 @@ impl Handler for Commerce {
                     params,
                     &["order_id", "product_id", "qty", "unit_cents"],
                     ctx,
+                    usage,
                 )?;
-                let rows = items.len() as u64;
-                Ok(Output {
-                    value: json!({"items": items}),
-                    rows,
-                })
+                Ok(usage.output(json!({"items": items})))
             }
             "payments.find" => self.find(
                 Find {
@@ -365,6 +394,7 @@ impl Handler for Commerce {
                 },
                 &args,
                 ctx,
+                usage,
             ),
             "tickets.search" => {
                 let text = args
@@ -388,6 +418,7 @@ impl Handler for Commerce {
                     },
                     &args,
                     ctx,
+                    usage,
                 )
             }
             _ => Err(fail("not_found")),
@@ -451,6 +482,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         handler,
         RunLimits::default(),
         Grant {
+            // One stdio client per process: the process is the session.
+            session: format!("stdio-{}", std::process::id()),
             revision: "demo-1".into(),
             scopes: vec![format!("tenant:{tenant}")],
         },
@@ -458,4 +491,118 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    fn commerce(schema: &str) -> Commerce {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        Commerce {
+            db: Mutex::new(db),
+            tenant: "A".into(),
+        }
+    }
+
+    fn ctx() -> CallContext {
+        CallContext {
+            deadline: Instant::now() + Duration::from_secs(10),
+            max_rows: 100,
+            max_bytes: 1 << 20,
+            scope: Scope {
+                scopes: vec!["tenant:A".into()],
+            },
+        }
+    }
+
+    fn args(pairs: &[(&str, Canon)]) -> Canon {
+        Canon::Obj(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+    }
+
+    const ORDERS: &str = "CREATE TABLE orders(tenant_id TEXT, id TEXT PRIMARY KEY, customer_id TEXT, created DATE, status TEXT);";
+
+    #[test]
+    fn the_lookahead_row_is_charged() {
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1','c1','2024-01-01','paid'), ('A','o2','c1','2024-01-02','{}');",
+            "x".repeat(500)
+        ));
+        let out = c
+            .call("orders.find", &args(&[("limit", Canon::Int(1))]), &ctx())
+            .unwrap_or_else(|_| panic!("find"));
+        assert_eq!(out.value["items"].as_array().unwrap().len(), 1);
+        assert_eq!(out.rows, 2);
+        // The discarded second row's 500-byte status is still charged.
+        let returned = serde_json::to_vec(&out.value).unwrap().len() as u64;
+        assert!(
+            out.bytes_read > returned + 400,
+            "{} {returned}",
+            out.bytes_read
+        );
+    }
+
+    #[test]
+    fn usage_is_retained_across_statements_and_conversion_failures() {
+        // The second statement of `orders.get` fails (no `order_lines`): the
+        // failure carries the first statement's row and bytes.
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1','c1','2024-01-01','paid');"
+        ));
+        let e = c
+            .call(
+                "orders.get",
+                &args(&[("id", Canon::Str("o1".into()))]),
+                &ctx(),
+            )
+            .err()
+            .expect("second statement fails");
+        assert_eq!(e.code, "backend_error");
+        match e.settlement {
+            Settlement::Done { rows, bytes } => assert!(rows == 1 && bytes > 0),
+            _ => panic!("settled"),
+        }
+        // A cell that cannot be converted after earlier rows were read.
+        let c = commerce(&format!(
+            "{ORDERS} INSERT INTO orders VALUES ('A','o1','c1','2024-01-01','paid'), ('A','o2','c1','2024-01-02', X'0102');"
+        ));
+        let e = c
+            .call("orders.find", &args(&[]), &ctx())
+            .err()
+            .expect("conversion fails");
+        assert_eq!(e.code, "backend_error");
+        match e.settlement {
+            Settlement::Done { rows, bytes } => assert!(rows == 2 && bytes > 40, "{rows} {bytes}"),
+            _ => panic!("settled"),
+        }
+    }
+
+    #[test]
+    fn grant_decisions_follow_the_session_grant() {
+        let c = commerce(ORDERS);
+        let grant = |scopes: &[&str]| Grant {
+            session: "s".into(),
+            revision: "1".into(),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let at = Instant::now();
+        assert_eq!(
+            c.authorize(&grant(&["tenant:A"]), "orders.find", &Canon::Null, at)
+                .map(|s| s.scopes),
+            Ok(vec!["tenant:A".to_owned()])
+        );
+        assert_eq!(
+            c.authorize(&grant(&["tenant:B"]), "orders.find", &Canon::Null, at)
+                .map(|s| s.scopes),
+            Err(Refusal::PermissionDenied)
+        );
+    }
 }

@@ -60,9 +60,13 @@ Program sandbox for the lean read profile (P1, development mode only).
   retired on first authenticated use, one strict parse of the original bytes,
   read operations only, input grammar validated over a borrowed tree with a
   typed segment stack under a work budget (`*` matches array items only;
-  deadline checked during traversal), input schema, a fresh
-  `Handler::authorize` grant decision per call before any reservation
-  (fail-closed; its scope reaches the handler), at most one call in flight
+  deadline checked during traversal) and schema validation sharing one
+  metered work allowance and the call deadline; admission eligibility and
+  the run's single in-flight slot first, then a fresh `Handler::authorize`
+  decision bound to the run's session `Grant` (session, revision, scopes;
+  the effective scope is intersected with the grant) under the call
+  deadline, then the reservation (fail-closed; every refusal releases the
+  slot; the scope reaches the handler), at most one call in flight
   per run (so aggregate backend time stays within the run horizon), exact
   per-call row/byte
   reservations (refused when unusable), deadlines from ingress, late results
@@ -110,35 +114,54 @@ non-query `personality` fail with `EPERM`. Filters exist only for audited
 ABIs (little-endian LP64 Linux on x86-64 and aarch64); elsewhere the runtime
 refuses to start.
 
-The filter is required at every layer: the runtime adds it to every
-bubblewrap invocation, the supervisor refuses a command without the
-`--seccomp` placeholder, and the launcher refuses to `exec` without building
-it. At start-up the runtime requires positive evidence that *this* filter is
+The filter is required at every layer: callers describe a *stage*
+(read-only mounts and a command), and only the supervisor builds the
+bubblewrap command line: the bubblewrap binary pinned at supervisor start,
+then a fixed option prefix (all namespaces with user and cgroup mandatory,
+`--die-with-parent`, `--new-session`, `--clearenv`, `--cap-drop ALL`,
+`--seccomp`, private `/proc`, `/dev`, `/tmp`), then only `--ro-bind` mounts of
+absolute normalized paths, then the command, which bubblewrap never parses.
+The launcher refuses to `exec` without building the filter. At start-up the runtime requires positive evidence that *this* filter is
 in force: the sandboxed compiler embeds its own `/proc/self/status`, which
-must report filter mode with exactly one more filter than the runtime itself
-has (filters are inherited and stack, so an inherited host or container
-filter cannot satisfy the check). Without it the runtime refuses to start in
+must report filter mode with exactly one more filter than the thread that
+spawned the supervisor (filters are per thread, inherited and stacked, so an
+inherited host or container filter cannot satisfy the check). Without it the runtime refuses to start in
 every mode.
 
 The launcher also marks every descriptor except stdio and the filter memfd
-close-on-exec, sets `RLIMIT_CPU` to the run deadline (SIGXCPU at the
-deadline, SIGKILL one second later) so a stalled supervisor cannot leave a
-busy payload running, and is itself executed through a descriptor opened at
-supervisor start-up rather than a re-resolved path. Bubblewrap is asked for
-mandatory user and cgroup namespaces (`--unshare-all` alone only tries them).
-Run directories left by a crashed process are removed at the next start-up
-once they are older than the maximum run horizon.
+close-on-exec, and starts an in-group watchdog (invisible from the sandbox's
+PID namespace) that kills the whole run group through `cgroup.kill` two
+seconds after the deadline, so a stalled supervisor cannot leave a payload
+running; the supervisor's own kill at the deadline normally removes it
+first. The launcher is executed through a descriptor opened at supervisor
+start-up rather than a re-resolved path; launcher and bubblewrap must be
+native ELF executables.
+
+Every run directory holds a marked `lease` file locked (`flock`) by its
+owner for the run's life. Before every run and at start-up the runtime
+removes run directories whose lease is marked and unlocked (the kernel drops
+the lock when the owner dies), and nothing else; `run_root` must be a
+directory dedicated to Blitz.
 
 `Mode::Production` requires a delegated cgroup, denied egress (a positive
 control) and the observed filter.
 
 ## Not yet guaranteed (provisional)
 
-- A stalled (alive but unresponsive) supervisor no longer leaves a busy
-  payload running indefinitely: `RLIMIT_CPU` bounds each process's CPU time
-  to the deadline. The limit is per process, so up to the run's `pids.max`
-  processes can each use that much; idle processes linger until the
-  supervisor recovers or dies.
+- The stalled-supervisor watchdog is not covered by an automated test (it
+  needs a supervisor stopped mid-run).
+- A directory left by a crash between its creation and its lease being
+  locked carries no lease and is never swept (it holds no run files yet).
+- The seccomp probe proves that exactly one filter was added inside the
+  sandbox, not which policy it holds; the policy's content rests on the
+  trusted launcher building it.
+- Runtime-wide backend permits (`PendingUntil`, `Unknown`) live in the
+  process: a replacement runtime keeps them only via `start_shared` with the
+  same `Capacity`, and they are lost if the process dies while remote work
+  continues.
+- Signed reply expiry is wall-clock based: a backward step of the host clock
+  after signing can let a buffered reply pass the gateway check after its
+  monotonic operation deadline.
 - Compilation and execution are two supervisor requests with separate
   verdicts under one shared absolute deadline; there is no single
   supervisor-owned terminal verdict for the logical run.
@@ -160,6 +183,9 @@ control) and the observed filter.
   bubblewrap's parent-death signal and the launcher's barrier EOF; there is no
   independent owner that records the verdict or cleans up afterwards. (A
   supervisor that merely stops answering is not killed; it keeps ownership.)
+- `Handler::authorize` cannot be interrupted: a hook that ignores its
+  deadline holds its run's slot and a connection permit until it returns
+  (its late decision is refused).
 - Authorization is decided at admission; a revocation between `authorize`
   and the handler's backend access is not re-checked by the broker (the
   handler sees the scope and may re-check).

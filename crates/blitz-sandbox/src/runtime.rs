@@ -205,7 +205,7 @@ struct SupervisorLink {
 }
 
 impl SupervisorLink {
-    fn start(path: &Path) -> Result<Self, String> {
+    fn start(path: &Path, bwrap: &Path) -> Result<Self, String> {
         let mut child = Command::new("systemd-run")
             .args([
                 "--user",
@@ -217,6 +217,8 @@ impl SupervisorLink {
                 "--",
             ])
             .arg(path)
+            .arg("--bwrap")
+            .arg(bwrap)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -306,15 +308,23 @@ pub struct Runtime {
     pub checks: Checks,
 }
 
-/// Remove run directories left by a crashed process (the in-process
-/// [`RunDir`] guard cannot run then). A run never outlives
-/// [`MAX_HORIZON`] plus supervisor slack, so anything older is stale even
-/// when several runtimes share the root.
+/// Name of the lease file in every run directory. Its owner holds an
+/// exclusive `flock` for the run's whole life; the kernel drops the lock when
+/// the owning process dies, however it dies.
+const LEASE: &str = "lease";
+const LEASE_MARK: &[u8] = b"blitz-run\n";
+
+/// Remove run directories whose owner is gone (a crashed process cannot run
+/// the [`RunDir`] guard). Only directories carrying a Blitz lease file whose
+/// lock can be taken are removed: live runs (any process, any runtime
+/// sharing the root) hold their lock, and nothing else under the root is
+/// touched. Runs on every start-up and before every run, so leftovers of an
+/// immediate restart are retried rather than kept forever.
 fn sweep_stale_runs(root: &Path) {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    let stale = MAX_HORIZON + SUPERVISOR_SLACK + Duration::from_secs(60);
     for e in entries.flatten() {
         let name = e.file_name();
         let is_run = name.len() == 16
@@ -322,21 +332,50 @@ fn sweep_stale_runs(root: &Path) {
                 .to_string_lossy()
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit());
-        let old = e
-            .metadata()
-            .ok()
-            .filter(|m| m.is_dir())
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > stale);
-        if is_run && old {
+        if !is_run || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let lease = e.path().join(LEASE);
+        let Ok(fd) = open(
+            &lease,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            continue;
+        };
+        let mut mark = [0u8; 16];
+        let marked = rustix::io::read(&fd, &mut mark).is_ok_and(|n| &mark[..n] == LEASE_MARK);
+        if marked && flock(&fd, FlockOperation::NonBlockingLockExclusive).is_ok() {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
 }
 
-/// Removes a run directory on every exit path.
-struct RunDir(PathBuf);
+/// A run directory: created with its lease held, removed on every exit path.
+struct RunDir(PathBuf, #[allow(dead_code)] std::os::fd::OwnedFd);
+
+impl RunDir {
+    fn create(dir: PathBuf) -> Option<Self> {
+        use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+        let lease = open(
+            dir.join(LEASE),
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        );
+        let held = lease.ok().filter(|fd| {
+            flock(fd, FlockOperation::NonBlockingLockExclusive).is_ok()
+                && rustix::io::write(fd, LEASE_MARK).is_ok_and(|n| n == LEASE_MARK.len())
+        });
+        match held {
+            Some(fd) => Some(Self(dir, fd)),
+            None => {
+                let _ = std::fs::remove_dir_all(&dir);
+                None
+            }
+        }
+    }
+}
 
 impl Drop for RunDir {
     fn drop(&mut self) {
@@ -433,20 +472,39 @@ fn canonical_path(p: &str, declared: &BTreeSet<String>) -> Option<String> {
         .cloned()
 }
 
-/// The host's primary non-loopback address, found without sending packets:
-/// `Ok(None)` only when the host has no route to a non-loopback address
-/// (`ENETUNREACH`) or the route uses a loopback/unspecified source; every
-/// other socket error is `Err` (a failed probe, not a missing control).
+/// A non-loopback local address usable as an egress positive control,
+/// found without sending packets: the source address the kernel would use
+/// towards a documentation address, IPv4 first, then IPv6. `Ok(None)` only
+/// when neither family has a route (`ENETUNREACH`, or no IPv6 support) or
+/// the route uses a loopback/unspecified source; any other socket error is
+/// `Err` (a failed probe, not a missing control).
 fn host_address() -> Result<Option<std::net::IpAddr>, ()> {
-    let s = UdpSocket::bind("0.0.0.0:0").map_err(drop)?;
-    if let Err(e) = s.connect("192.0.2.1:9") {
-        return match e.raw_os_error() {
-            Some(code) if code == rustix::io::Errno::NETUNREACH.raw_os_error() => Ok(None),
-            _ => Err(()),
+    let unreachable = |e: &std::io::Error| {
+        [
+            rustix::io::Errno::NETUNREACH,
+            rustix::io::Errno::AFNOSUPPORT,
+            rustix::io::Errno::ADDRNOTAVAIL,
+        ]
+        .iter()
+        .any(|c| e.raw_os_error() == Some(c.raw_os_error()))
+    };
+    for (bind, target) in [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")] {
+        let s = match UdpSocket::bind(bind) {
+            Ok(s) => s,
+            Err(e) if unreachable(&e) => continue,
+            Err(_) => return Err(()),
         };
+        match s.connect(target) {
+            Ok(()) => {}
+            Err(e) if unreachable(&e) => continue,
+            Err(_) => return Err(()),
+        }
+        let ip = s.local_addr().map_err(drop)?.ip();
+        if !ip.is_loopback() && !ip.is_unspecified() {
+            return Ok(Some(ip));
+        }
     }
-    let ip = s.local_addr().map_err(drop)?.ip();
-    Ok((!ip.is_loopback() && !ip.is_unspecified()).then_some(ip))
+    Ok(None)
 }
 
 impl Runtime {
@@ -491,7 +549,12 @@ impl Runtime {
             return Err("runtime_unavailable: closure_unavailable".into());
         };
         sweep_stale_runs(&root);
-        let mut sup = SupervisorLink::start(&tools.supervisor)?;
+        // Seccomp filters are per thread and inherited by children: the
+        // baseline is this thread's, the one that spawns the supervisor.
+        let baseline = std::fs::read_to_string("/proc/thread-self/status")
+            .ok()
+            .and_then(|s| crate::seccomp::filter_count(&s));
+        let mut sup = SupervisorLink::start(&tools.supervisor, &tools.bwrap)?;
         let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
             sup.detach();
@@ -513,7 +576,7 @@ impl Runtime {
         };
         // Every launch installs the filter (the launcher and supervisor
         // refuse otherwise); a failed probe refuses start-up in every mode.
-        rt.checks.seccomp = rt.seccomp_probe();
+        rt.checks.seccomp = baseline.is_some_and(|b| rt.seccomp_probe(b));
         if !rt.checks.seccomp {
             return Err("runtime_unavailable: seccomp_probe_failed".into());
         }
@@ -545,7 +608,7 @@ impl Runtime {
     /// Positive evidence that the filter is in force inside the sandbox: the
     /// sandboxed compiler embeds its own `/proc/self/status` as text, which
     /// must report seccomp filter mode with at least one filter.
-    fn seccomp_probe(&mut self) -> bool {
+    fn seccomp_probe(&mut self, baseline: u32) -> bool {
         let argv = self.bwrap(
             &self.esbuild_mounts,
             &[],
@@ -577,15 +640,9 @@ impl Runtime {
         // esbuild renders the file as a JS string literal with `\t`/`\n`.
         let text = out.replace("\\t", "\t").replace("\\n", "\n");
         // Filters are inherited and stack: the sandbox must show exactly one
-        // more than this process (whose filters the launcher inherits), so an
-        // inherited host filter cannot stand in for the Blitz filter.
-        let own = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| crate::seccomp::filter_count(&s));
-        match (own, crate::seccomp::filter_count(&text)) {
-            (Some(own), Some(inside)) => inside == own + 1,
-            _ => false,
-        }
+        // more than the thread that spawned the supervisor, so an inherited
+        // host filter cannot stand in for the Blitz filter.
+        crate::seccomp::filter_count(&text) == Some(baseline + 1)
     }
 
     /// Denied only if a listener on the host's non-loopback address is
@@ -600,8 +657,10 @@ impl Runtime {
             // The probe grants nothing: every call is refused at admission.
             fn authorize(
                 &self,
+                _: &crate::broker::Grant,
                 _: &str,
                 _: &blitz_core::ingress::Canon,
+                _: Instant,
             ) -> Result<crate::broker::Scope, crate::broker::Refusal> {
                 Err(crate::broker::Refusal::PermissionDenied)
             }
@@ -619,34 +678,48 @@ impl Runtime {
             }
         }
         let ip = match host_address() {
-            Ok(Some(ip)) => ip,
-            Ok(None) => return Egress::Inconclusive,
+            Ok(ip) => ip,
             Err(()) => return Egress::Failed,
         };
-        let (Ok(public), Ok(local)) =
-            (TcpListener::bind((ip, 0)), TcpListener::bind("127.0.0.1:0"))
-        else {
+        // The loopback check runs even without a positive control.
+        let Ok(local) = TcpListener::bind("127.0.0.1:0") else {
             return Egress::Failed;
         };
-        let (Ok(pa), Ok(la)) = (public.local_addr(), local.local_addr()) else {
+        let public = match ip.map(|ip| TcpListener::bind((ip, 0))) {
+            None => None,
+            Some(Ok(l)) => Some(l),
+            Some(Err(_)) => return Egress::Failed,
+        };
+        let Ok(la) = local.local_addr() else {
             return Egress::Failed;
         };
-        // Positive control: the host itself must reach the public listener.
-        if TcpStream::connect_timeout(&pa, Duration::from_secs(1)).is_err()
-            || public.accept().is_err()
-            || public.set_nonblocking(true).is_err()
-            || local.set_nonblocking(true).is_err()
-        {
+        if local.set_nonblocking(true).is_err() {
             return Egress::Failed;
         }
+        // Positive control: the host itself must reach the public listener.
+        let pa = match &public {
+            None => None,
+            Some(public) => {
+                let Ok(pa) = public.local_addr() else {
+                    return Egress::Failed;
+                };
+                if TcpStream::connect_timeout(&pa, Duration::from_secs(1)).is_err()
+                    || public.accept().is_err()
+                    || public.set_nonblocking(true).is_err()
+                {
+                    return Egress::Failed;
+                }
+                Some(pa)
+            }
+        };
         let url = |a: std::net::SocketAddr| match a {
             std::net::SocketAddr::V4(v) => format!("http://{}:{}/", v.ip(), v.port()),
             std::net::SocketAddr::V6(v) => format!("http://[{}]:{}/", v.ip(), v.port()),
         };
+        let targets: Vec<String> = pa.into_iter().chain([la]).map(url).collect();
         let program = format!(
-            "const out = []; for (const u of ['{}', '{}']) {{ try {{ await fetch(u); out.push('reached'); }} catch (e) {{ out.push('blocked'); }} }} return out;",
-            url(pa),
-            url(la)
+            "const out = []; for (const u of {}) {{ try {{ await fetch(u); out.push('reached'); }} catch (e) {{ out.push('blocked'); }} }} return out;",
+            json!(targets)
         );
         let manifest = blitz_manifest::parse(
             br#"{"manifest_version":"1","server":{"name":"probe","revision":"1"},"operations":[]}"#,
@@ -657,6 +730,7 @@ impl Runtime {
             "js",
             &manifest,
             Arc::new(Nothing),
+            &crate::broker::Grant::default(),
             &RunLimits::default(),
         );
         // Some(true): a connection arrived; Some(false): confirmed empty.
@@ -665,13 +739,22 @@ impl Runtime {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Some(false),
             Err(_) => None,
         };
-        let (Some(p), Some(l)) = (queue(&public), queue(&local)) else {
+        let p = match &public {
+            None => Some(false),
+            Some(public) => queue(public),
+        };
+        let (Some(p), Some(l)) = (p, queue(&local)) else {
             return Egress::Failed;
         };
+        let all_blocked = json!(vec!["blocked"; targets.len()]);
         match outcome {
             _ if p || l => Egress::Reachable,
-            Outcome::Value { ref value, .. } if value == &json!(["blocked", "blocked"]) => {
-                Egress::Denied
+            Outcome::Value { ref value, .. } if value == &all_blocked => {
+                if public.is_some() {
+                    Egress::Denied
+                } else {
+                    Egress::Inconclusive
+                }
             }
             Outcome::Value { ref value, .. }
                 if value
@@ -686,7 +769,7 @@ impl Runtime {
 
     fn supervise(
         &mut self,
-        argv: &[String],
+        stage: &Value,
         stdin: &[u8],
         memory: u64,
         deadline_ns: u64,
@@ -705,7 +788,7 @@ impl Runtime {
         let id = self.sup.next_id;
         let req = json!({
             "id": id,
-            "argv": argv,
+            "stage": stage,
             "stdin_b64": b64::encode(stdin),
             "limits": {
                 "memory_bytes": memory,
@@ -726,50 +809,18 @@ impl Runtime {
         self.sup.recv(remaining + SUPERVISOR_SLACK, Some(id))
     }
 
-    fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Vec<String> {
-        let mut a: Vec<String> = [
-            "--unshare-all",
-            // --unshare-all only tries the user and cgroup namespaces; both
-            // are mandatory here, so bubblewrap fails instead of skipping.
-            "--unshare-user",
-            "--unshare-cgroup",
-            "--die-with-parent",
-            "--new-session",
-            "--clearenv",
-            "--cap-drop",
-            "ALL",
-            "--seccomp",
-            crate::seccomp::FD_PLACEHOLDER,
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-        ]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    /// A stage description; the supervisor builds the bubblewrap command
+    /// line (fixed containment options, read-only mounts only) from it.
+    fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Value {
         let unique: BTreeSet<&PathBuf> = mounts.iter().collect();
-        for m in unique {
-            a.extend([
-                "--ro-bind".into(),
-                m.display().to_string(),
-                m.display().to_string(),
-            ]);
-        }
-        for (src, dst) in binds {
-            a.extend([
-                "--ro-bind".into(),
-                src.display().to_string(),
-                (*dst).to_owned(),
-            ]);
-        }
-        a.extend(["--chdir".into(), "/".into()]);
-        let mut argv = vec![self.tools.bwrap.display().to_string()];
-        argv.extend(a);
-        argv.extend(cmd.iter().cloned());
-        argv
+        json!({
+            "ro": unique.iter().map(|m| m.display().to_string()).collect::<Vec<_>>(),
+            "binds": binds
+                .iter()
+                .map(|(src, dst)| json!([src.display().to_string(), dst]))
+                .collect::<Vec<_>>(),
+            "command": cmd,
+        })
     }
 
     /// Run one read program against the read operations of `manifest`.
@@ -779,6 +830,7 @@ impl Runtime {
         language: &str,
         manifest: &Manifest,
         handler: Arc<dyn Handler>,
+        grant: &crate::broker::Grant,
         limits: &RunLimits,
     ) -> Outcome {
         let started = Instant::now();
@@ -789,6 +841,14 @@ impl Runtime {
         {
             return err("invalid_argument", None);
         }
+        // Validated before any stage starts; the capture limit must fit the
+        // supervisor's bound (16 MiB).
+        let Some(envelope_cap) = limits.max_output.checked_add(4096).filter(|c| {
+            c.checked_add(64 * 1024)
+                .is_some_and(|t| t <= crate::supervisor::MAX_OUTPUT)
+        }) else {
+            return err("invalid_argument", None);
+        };
         // One absolute deadline for the whole run, computed exactly once.
         let deadline_ns = monotonic_ns().saturating_add(limits.timeout.as_nanos() as u64);
         let deadline = crate::supervisor::instant_at(deadline_ns);
@@ -800,11 +860,11 @@ impl Runtime {
         ) else {
             return err("runtime_unavailable", None);
         };
+        sweep_stale_runs(&self.root);
         let dir = self.root.join(name);
-        if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
+        let Some(guard) = RunDir::create(dir.clone()) else {
             return err("runtime_unavailable", None);
-        }
-        let guard = RunDir(dir.clone());
+        };
         let (code, sock) = (dir.join("code"), dir.join("sock"));
         for d in [&code, &sock] {
             if std::fs::DirBuilder::new().mode(0o700).create(d).is_err() {
@@ -878,15 +938,6 @@ impl Runtime {
                 json!({"name": o.name, "numeric": numeric})
             })
             .collect();
-        // Validated before any stage starts; the capture limit must fit the
-        // supervisor's bound (16 MiB).
-        let Some(envelope_cap) = limits
-            .max_output
-            .checked_add(4096)
-            .filter(|c| c.checked_add(64 * 1024).is_some_and(|t| t <= 16 << 20))
-        else {
-            return err("invalid_argument", None);
-        };
         let files = [
             ("program_shim.js", PROGRAM_SHIM.to_owned()),
             ("gateway.js", GATEWAY.to_owned()),
@@ -915,6 +966,7 @@ impl Runtime {
             budget,
             deadline,
             handler,
+            grant.clone(),
             self.capacity.clone(),
         ) {
             Ok(b) => b,
@@ -1077,6 +1129,35 @@ const config :Workerd.Config = (
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_removes_only_unlocked_blitz_runs() {
+        let root = std::env::temp_dir().join(format!("blitz-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // A crashed run: marked lease, no holder.
+        let dead = root.join("00000000000000aa");
+        std::fs::create_dir(&dead).unwrap();
+        std::fs::write(dead.join(LEASE), LEASE_MARK).unwrap();
+        // A live run: lease held by this process.
+        let live = RunDir::create(root.join("00000000000000bb")).unwrap();
+        // Not Blitz runs: no lease, wrong marker, wrong name.
+        let bare = root.join("00000000000000cc");
+        std::fs::create_dir(&bare).unwrap();
+        let foreign = root.join("00000000000000dd");
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join(LEASE), b"other").unwrap();
+        let named = root.join("data");
+        std::fs::create_dir(&named).unwrap();
+        std::fs::write(named.join(LEASE), LEASE_MARK).unwrap();
+
+        sweep_stale_runs(&root);
+        assert!(!dead.exists());
+        assert!(live.0.exists());
+        assert!(bare.exists() && foreign.exists() && named.exists());
+        drop(live);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The untrusted program worker's only binding is GATEWAY; secrets and
     /// the nonce live in other workers.

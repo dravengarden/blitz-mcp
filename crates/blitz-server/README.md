@@ -8,6 +8,10 @@ The lean read profile as an MCP server on the official Rust SDK
 - `read({help})` returns the manifest's revisioned help (`index` or one
   topic); `read({program})` runs one TS/JS program in the sandbox runtime
   against the integrator's read `Handler`.
+- Every run is bound to the server's authenticated session `Grant`
+  (`session`, `revision`, `scopes`): the integrator's `Handler::authorize`
+  receives it with each call's deadline, and the broker intersects every
+  decision with the grant's scopes (an empty grant admits nothing).
 - Errors are structured tool errors (`isError`) with the stable code,
   retryability and fixed catalog hint from `spec/errors.json`, plus a
   schema-derived field path when available.
