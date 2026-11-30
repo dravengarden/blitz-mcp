@@ -19,5 +19,5 @@ nothing here is stable until the profile is accepted. Check everything with
 
 `tools/blitz_ref.py` is the executable reading of `digest/v1.md`; every host
 implementation must agree with it on all encoding vectors. `crates/blitz-core` runs the encoding vectors against its own ingress and has an
-executable runner for every frame vector. Callback and scope vectors are
-behavioral; runners arrive with the sandbox and adapters in P1.
+executable runner for every frame vector. `crates/blitz-sandbox` runs every callback vector end to end in the sandbox.
+Scope vectors are behavioral; runners arrive with the adapters in P1.

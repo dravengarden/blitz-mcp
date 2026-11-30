@@ -1,7 +1,8 @@
 # Blitz MCP
 
-**Status: pre-alpha, phase P0. Specification drafts, a manifest generator and a
-zero-token evaluation harness exist; no server runtime yet. Nothing here is
+**Status: pre-alpha, phase P0. Specification drafts, a manifest generator, a
+zero-token evaluation harness and a development-mode program sandbox exist;
+no MCP server yet. Nothing here is
 stable.**
 
 Blitz MCP is an aggressive, bleeding-edge toolkit for building extremely
@@ -56,6 +57,7 @@ flat tools and existing code-mode implementations.
 | [`spec/`](spec/) | Machine-readable schemas and test vectors; check with `python3 tools/check_spec.py` |
 | [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
 | [`crates/blitz-core/`](crates/blitz-core/) | Trusted core building blocks (P1, in progress): strict raw ingress and digests, authenticated frame protocol, run budgets |
+| [`crates/blitz-sandbox/`](crates/blitz-sandbox/) | Supervisor, workerd runtime in bubblewrap, JS shim and broker (P1, in progress; production mode blocked on seccomp) |
 | [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation and the reference generator (`blitz-gen`) for program-facing TS declarations and help |
 | [`examples/commerce/`](examples/commerce/) | Example manifest with generated `api.d.ts` and `help.json` |
 | [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |

@@ -44,7 +44,7 @@
     },
     {
       "id": "undefined-in-array",
-      "expression": "({ids:[1,undefined]})",
+      "expression": "({ids:['a',undefined]})",
       "expect": "reject:undefined"
     },
     {
@@ -99,7 +99,7 @@
     },
     {
       "id": "proto-pollution",
-      "expression": "JSON.parse('{\"__proto__\":{\"x\":1}}')",
+      "expression": "JSON.parse('{\"__proto__\":{\"note\":\"a\"}}')",
       "expect": "accept:own_property_named___proto__"
     },
     {
