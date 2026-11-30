@@ -255,6 +255,9 @@ impl Parser<'_> {
             code: "malformed_json",
             path: String::new(),
         })?;
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return reject("malformed_json", "");
+        }
         let v =
             u32::from_str_radix(std::str::from_utf8(h).unwrap_or("x"), 16).map_err(|_| Reject {
                 code: "malformed_json",
@@ -354,6 +357,9 @@ fn is_int_token(t: &str) -> bool {
 
 fn is_decimal(s: &str) -> bool {
     let u = s.strip_prefix('-').unwrap_or(s);
+    if u.starts_with('-') {
+        return false;
+    }
     let (int, frac) = match u.split_once('.') {
         Some((i, f)) => (i, Some(f)),
         None => (u, None),

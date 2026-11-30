@@ -235,6 +235,22 @@
       "reason": "too_deep"
     },
     {
+      "id": "unicode-escape-plus",
+      "description": "\\u escapes need four hex digits (no sign)",
+      "operation": "orders.find",
+      "raw": "{\"id\":\"\\u+041\"}",
+      "expect": "reject",
+      "reason": "malformed_json"
+    },
+    {
+      "id": "double-minus-decimal",
+      "description": "a decimal string has at most one sign",
+      "operation": "orders.find",
+      "raw": "{\"amount\":\"--1\"}",
+      "expect": "reject",
+      "reason": "not_decimal_string"
+    },
+    {
       "id": "invalid-utf8",
       "description": "invalid UTF-8 bytes rejected",
       "operation": "orders.find",

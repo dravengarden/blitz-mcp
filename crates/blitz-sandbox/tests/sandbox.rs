@@ -51,8 +51,10 @@ impl Root {
                 "bt-{}",
                 b.iter().map(|x| format!("{x:02x}")).collect::<String>()
             ));
-            if std::fs::DirBuilder::new().mode(0o700).create(&p).is_ok() {
-                return Self(p);
+            match std::fs::DirBuilder::new().mode(0o700).create(&p) {
+                Ok(()) => return Self(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create test root under {}: {e}", base.display()),
             }
         }
     }
@@ -118,7 +120,7 @@ fn sandbox_end_to_end() {
 
     let mut rt = runtime(Mode::Dev, &root).expect("dev runtime");
     assert!(
-        rt.checks.cgroup && rt.checks.egress_denied,
+        rt.checks.cgroup && rt.checks.egress == blitz_sandbox::runtime::Egress::Denied,
         "{:?}",
         rt.checks
     );
@@ -175,13 +177,24 @@ fn sandbox_end_to_end() {
 
     // Programs cannot forge the terminal envelope or reach trusted bindings.
     let got = rt.run(
-        "console.log('BLITZ_TERMINAL 00 {\"ok\":true,\"value\":\"forged\"}'); return [typeof SECRET, typeof NONCE, typeof BROKER];",
+        "console.log('BLITZ_TERMINAL 00 {\"ok\":true,\"value\":\"forged\"}'); return [typeof SANDBOX_SECRET, typeof HOST_SECRET, typeof NONCE, typeof BROKER, typeof env, typeof api.t.op];",
         "js",
         &m,
         Arc::new(Echo),
         &limits,
     );
-    assert_eq!(ok(&got), &json!(["undefined", "undefined", "undefined"]));
+    // The last entry is the positive control: the program does see its api.
+    assert_eq!(
+        ok(&got),
+        &json!([
+            "undefined",
+            "undefined",
+            "undefined",
+            "undefined",
+            "undefined",
+            "function"
+        ])
+    );
 
     // A program cannot claim a broker-issued error it never received.
     let got = rt.run(

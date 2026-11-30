@@ -45,7 +45,15 @@ fn settle_debits_usage_and_overruns_conservatively() {
     let r = b.dispatch(50, 500).unwrap();
     assert_eq!(b.settle(r, 10, 100), Ok((10, 100)));
     assert_eq!(b.remaining(), (9, 90, 900));
-    let r = b.dispatch(50, 500).unwrap();
-    assert_eq!(b.settle(r, 60, 10), Ok((50, 500)));
-    assert_eq!(b.remaining(), (8, 40, 400));
+    // An overrun is charged in full against the aggregate too.
+    let r = b.dispatch(10, 100).unwrap();
+    assert_eq!(b.settle(r, 80, 10), Ok((80, 10)));
+    assert_eq!(b.remaining(), (8, 10, 890));
+    // Charging beyond what is left saturates at zero.
+    let r = b.dispatch(5, 10).unwrap();
+    assert_eq!(b.settle(r, 1000, 0), Ok((1000, 0)));
+    assert_eq!(b.remaining().1, 0);
+    let r = b.dispatch(0, 10).unwrap();
+    b.forfeit(r).unwrap();
+    assert_eq!(b.remaining(), (6, 0, 880));
 }

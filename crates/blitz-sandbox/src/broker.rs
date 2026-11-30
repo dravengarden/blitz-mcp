@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use blitz_core::budget::{Reservation, RunBudget};
-use blitz_core::frame::{constant_time_eq, mac};
+use blitz_core::frame::{Secrets, constant_time_eq, mac};
 use blitz_core::ingress::{Canon, Grammar, Raw, apply_grammar, parse, to_json};
 use blitz_manifest::{Kind, Manifest, instance};
 use serde_json::{Value, json};
@@ -30,11 +30,13 @@ const MAX_REQUEST: usize = 1 << 20;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 32;
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(5);
-const MAX_CONNECTIONS: usize = 8;
+/// Concurrent broker connections across all runs of one runtime.
+pub const MAX_CONNECTIONS: usize = 8;
 const MAX_CALL_IDS: usize = 4096;
 const MAX_RESULT_DEPTH: usize = 64;
-/// Smallest reservation that can carry any JSON result.
-const MIN_BYTES: u64 = 16;
+/// Largest result payload; leaves room for the reply envelope within the
+/// gateway's reply limit.
+const MAX_PAYLOAD: u64 = (MAX_REQUEST - 1024) as u64;
 /// Error codes a handler may surface to programs; anything else is mapped
 /// to `backend_error` so backend diagnostics never reach a program.
 const HANDLER_CODES: &[&str] = &[
@@ -64,9 +66,10 @@ pub struct Output {
 pub enum Settlement {
     /// The work has completed or never started; `rows` were read.
     Done { rows: u64 },
-    /// Work may still run but is guaranteed to have stopped by `until`.
+    /// Work may still run but is guaranteed to have stopped by `until`; its
+    /// usage is unknown, so the whole reservation is charged at expiry.
     PendingUntil(Instant),
-    /// No evidence; the reservation stays held for the rest of the run.
+    /// No evidence; the whole reservation stays charged.
     Unknown,
 }
 
@@ -121,7 +124,7 @@ impl State {
             self.pending.drain(..).partition(|(_, until)| *until <= now);
         self.pending = keep;
         for (r, _) in due {
-            let _ = self.budget.expired(r);
+            let _ = self.budget.forfeit(r);
         }
     }
 }
@@ -137,6 +140,7 @@ struct Shared {
 
 pub struct Broker {
     stop: Arc<AtomicBool>,
+    /// This broker's connections still running.
     active: Arc<AtomicUsize>,
     accept: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Shared>,
@@ -160,24 +164,38 @@ fn grammar(g: &blitz_manifest::Grammar) -> Grammar {
     }
 }
 
-/// Releases a connection permit even if the handler panics.
-struct Permit(Arc<AtomicUsize>);
+/// Releases a connection permit (local and runtime-wide) even if the
+/// handler panics.
+struct Permit(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+        self.1.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Drop a value without recursion (deep values would overflow the stack).
+fn drop_iteratively(v: Value) {
+    let mut stack = vec![v];
+    while let Some(mut x) = stack.pop() {
+        match &mut x {
+            Value::Array(a) => stack.extend(std::mem::take(a)),
+            Value::Object(o) => stack.extend(std::mem::take(o).into_iter().map(|(_, y)| y)),
+            _ => {}
+        }
     }
 }
 
 impl Broker {
     pub fn start(
         path: &Path,
-        sandbox_secret: Vec<u8>,
-        host_secret: Vec<u8>,
+        secrets: Secrets,
         manifest: &Manifest,
         budget: RunBudget,
         run_deadline: Instant,
         handler: Arc<dyn Handler>,
+        inflight: Arc<AtomicUsize>,
     ) -> std::io::Result<Self> {
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -206,8 +224,8 @@ impl Broker {
             })
             .collect();
         let shared = Arc::new(Shared {
-            sandbox_secret,
-            host_secret,
+            sandbox_secret: secrets.sandbox,
+            host_secret: secrets.host,
             ops,
             run_deadline,
             state: Mutex::new(State {
@@ -227,12 +245,15 @@ impl Broker {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let accepted = Instant::now();
-                        if active2.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                            active2.fetch_sub(1, Ordering::SeqCst);
+                        // The bound is runtime-wide: connections still
+                        // running from earlier runs keep their permits.
+                        if inflight.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            inflight.fetch_sub(1, Ordering::SeqCst);
                             drop(stream);
                             continue;
                         }
-                        let permit = Permit(active2.clone());
+                        active2.fetch_add(1, Ordering::SeqCst);
+                        let permit = Permit(active2.clone(), inflight.clone());
                         let shared3 = shared2.clone();
                         std::thread::spawn(move || {
                             let _permit = permit;
@@ -364,10 +385,10 @@ fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<Request, (
 }
 
 fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
-    let deadline = accepted + CONNECTION_DEADLINE;
+    let read_deadline = accepted + CONNECTION_DEADLINE;
     // Framing failures are not attributable to an authenticated call: close
     // without a signed reply (the gateway reports a transport failure).
-    let Ok(req) = read_request(&mut stream, deadline) else {
+    let Ok(req) = read_request(&mut stream, read_deadline) else {
         return;
     };
     let mut prefixed = format!("{}\n", req.call).into_bytes();
@@ -375,18 +396,24 @@ fn connection(mut stream: UnixStream, accepted: Instant, shared: &Shared) {
     if !constant_time_eq(&mac(&shared.sandbox_secret, &prefixed), &req.tag) {
         return;
     }
-    let reply = serve(req.call, &req.body, accepted, shared).to_string();
+    let (reply, deadline) = serve(req.call, &req.body, accepted, shared);
+    // The deadline holds through the final write, for values and errors.
+    let reply = if Instant::now() >= deadline {
+        json!({"error": "deadline_exceeded"})
+    } else {
+        reply
+    };
+    let reply = reply.to_string();
     let mut signed = format!("{}\n", req.call).into_bytes();
     signed.extend_from_slice(reply.as_bytes());
     let tag: String = mac(&shared.host_secret, &signed)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let _ = stream.set_write_timeout(Some(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1)),
-    ));
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() || stream.set_write_timeout(Some(left)).is_err() {
+        return;
+    }
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-blitz-mac: {tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -462,61 +489,68 @@ fn output_grammar_ok(v: &Value, path: &str, numeric: &BTreeMap<String, Grammar>)
     }
 }
 
-fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> Value {
+fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, Instant) {
+    let early = (accepted + CONNECTION_DEADLINE).min(shared.run_deadline.max(accepted));
     // Retire the authenticated call id before any other outcome.
     {
         let Ok(mut st) = shared.state.lock() else {
-            return json!({"error": "runtime_unavailable"});
+            return (json!({"error": "runtime_unavailable"}), early);
         };
+        if st.seen.contains(&call) {
+            st.stats.refused += 1;
+            return (json!({"error": "call_id_reuse"}), early);
+        }
         if st.seen.len() >= MAX_CALL_IDS {
+            st.closed = true;
             st.stats.refused += 1;
-            return json!({"error": "capacity"});
+            return (json!({"error": "capacity"}), early);
         }
-        if !st.seen.insert(call) {
-            st.stats.refused += 1;
-            return json!({"error": "call_id_reuse"});
-        }
+        st.seen.insert(call);
     }
+    let early_refuse = |code: &str| (refuse(shared, code), early);
     let raw = match parse(body) {
         Ok(Raw::Obj(o)) => o,
-        Ok(_) => return refuse(shared, "malformed_request"),
-        Err(e) => return refuse(shared, e.code),
+        Ok(_) => return early_refuse("malformed_request"),
+        Err(e) => return early_refuse(e.code),
     };
     if raw.keys().any(|k| k != "operation" && k != "arguments") {
-        return refuse(shared, "malformed_request");
+        return early_refuse("malformed_request");
     }
     let Some(Raw::Str(operation)) = raw.get("operation") else {
-        return refuse(shared, "malformed_request");
+        return early_refuse("malformed_request");
     };
     // Only read operations are registered; actions are never dispatchable.
     let Some(op) = shared.ops.get(operation) else {
-        return refuse(shared, "unknown_operation");
+        return early_refuse("unknown_operation");
     };
     let canon = match apply_grammar(&Raw::Obj(raw.clone()), "/input", &op.input_numeric) {
         Ok(Canon::Obj(o)) => o,
-        Ok(_) => return refuse(shared, "malformed_request"),
-        Err(e) => return refuse(shared, e.code),
+        Ok(_) => return early_refuse("malformed_request"),
+        Err(e) => return early_refuse(e.code),
     };
     let arguments = canon.get("arguments").cloned().unwrap_or(Canon::Null);
-    if instance::validate(&op.input, &to_json(&arguments)).is_err() {
-        return refuse(shared, "invalid_argument");
-    }
     let op_deadline = (accepted + op.timeout).min(shared.run_deadline);
+    if Instant::now() >= op_deadline {
+        return (refuse(shared, "deadline_exceeded"), op_deadline);
+    }
+    if instance::validate(&op.input, &to_json(&arguments)).is_err() {
+        return (refuse(shared, "invalid_argument"), op_deadline);
+    }
     let (reservation, rows, bytes) = {
         let Ok(mut st) = shared.state.lock() else {
-            return json!({"error": "runtime_unavailable"});
+            return (json!({"error": "runtime_unavailable"}), op_deadline);
         };
         st.sweep();
         if st.closed || Instant::now() >= op_deadline {
             st.stats.refused += 1;
-            return json!({"error": "deadline_exceeded"});
+            return (json!({"error": "deadline_exceeded"}), op_deadline);
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
         let rows = op.max_rows.min(rows_left);
-        let bytes = op.max_bytes.min(bytes_left);
-        if calls_left == 0 || rows == 0 || bytes < MIN_BYTES {
+        let bytes = op.max_bytes.min(bytes_left).min(MAX_PAYLOAD);
+        if calls_left == 0 || rows == 0 || bytes == 0 {
             st.stats.refused += 1;
-            return json!({"error": "budget_exhausted"});
+            return (json!({"error": "budget_exhausted"}), op_deadline);
         }
         match st.budget.dispatch(rows, bytes) {
             Ok(r) => {
@@ -525,7 +559,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> Value {
             }
             Err(_) => {
                 st.stats.refused += 1;
-                return json!({"error": "budget_exhausted"});
+                return (json!({"error": "budget_exhausted"}), op_deadline);
             }
         }
     };
@@ -535,35 +569,33 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> Value {
         max_bytes: bytes,
     };
     let result = shared.handler.call(operation, &arguments, &ctx);
-    let late = Instant::now() > op_deadline;
-    // Size and shape checks on handler data happen outside the lock.
+    // Size, grammar and schema checks on handler data happen outside the lock.
     let checked = result.map(|out| {
-        let sized =
-            depth_within(&out.value, MAX_RESULT_DEPTH).then(|| out.value.to_string().len() as u64);
-        (out, sized)
+        if !depth_within(&out.value, MAX_RESULT_DEPTH) {
+            drop_iteratively(out.value);
+            return (None, out.rows, u64::MAX, false);
+        }
+        let size = out.value.to_string().len() as u64;
+        let valid = output_grammar_ok(&out.value, "/output", &op.output_numeric)
+            && instance::validate(&op.output, &out.value).is_ok();
+        (Some(out.value), out.rows, size, valid)
     });
     let Ok(mut st) = shared.state.lock() else {
-        return json!({"error": "runtime_unavailable"});
+        return (json!({"error": "runtime_unavailable"}), op_deadline);
     };
-    match checked {
-        Ok((out, sized)) => {
-            let used_bytes = sized.unwrap_or(u64::MAX);
+    let reply = match checked {
+        Ok((value, used_rows, size, valid)) => {
             let (r, b) = st
                 .budget
-                .settle(reservation, out.rows, used_bytes)
+                .settle(reservation, used_rows, size)
                 .unwrap_or((rows, bytes));
             st.stats.rows += r;
-            st.stats.bytes += b;
-            if late {
-                json!({"error": "deadline_exceeded"})
-            } else if sized.is_none() || out.rows > rows || used_bytes > bytes {
-                json!({"error": "result_too_large"})
-            } else if !output_grammar_ok(&out.value, "/output", &op.output_numeric)
-                || instance::validate(&op.output, &out.value).is_err()
-            {
-                json!({"error": "backend_error"})
-            } else {
-                json!({"value": out.value})
+            st.stats.bytes = st.stats.bytes.saturating_add(b);
+            match value {
+                Some(_) if used_rows > rows || size > bytes => json!({"error": "result_too_large"}),
+                None => json!({"error": "result_too_large"}),
+                Some(_) if !valid => json!({"error": "backend_error"}),
+                Some(v) => json!({"value": v}),
             }
         }
         Err(e) => {
@@ -571,11 +603,13 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> Value {
                 Settlement::Done { rows: used } => {
                     if let Ok((r, b)) = st.budget.settle(reservation, used, 0) {
                         st.stats.rows += r;
-                        st.stats.bytes += b;
+                        st.stats.bytes = st.stats.bytes.saturating_add(b);
                     }
                 }
                 Settlement::PendingUntil(until) => st.pending.push((reservation, until)),
-                Settlement::Unknown => {}
+                Settlement::Unknown => {
+                    let _ = st.budget.forfeit(reservation);
+                }
             }
             let code = if HANDLER_CODES.contains(&e.code.as_str()) {
                 e.code.as_str()
@@ -584,5 +618,6 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> Value {
             };
             json!({"error": code})
         }
-    }
+    };
+    (reply, op_deadline)
 }

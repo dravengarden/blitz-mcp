@@ -322,6 +322,9 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
             for (pointer, grammar) in map {
                 let at = format!("{base}/numeric/{}", esc(pointer));
                 match grammar.as_str().and_then(Grammar::parse) {
+                    // Protocol-defined numbers are not part of v1 operation
+                    // manifests; their grammar lives in the MCP spec.
+                    Some(Grammar::ProtocolNumber) => c.add(at, "unsupported_in_v1"),
                     Some(g) => {
                         numeric.insert(pointer.clone(), g);
                     }

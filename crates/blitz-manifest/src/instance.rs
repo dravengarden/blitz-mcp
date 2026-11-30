@@ -68,7 +68,6 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<(), String> {
         }
         _ => {}
     }
-    let num = |k: &str| o.get(k).and_then(Value::as_i64);
     // Exact integer comparison over i128 (manifests hold only integers).
     let wide = |x: &Value| {
         x.as_i64()
@@ -85,19 +84,22 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<(), String> {
         return fail(path);
     }
     if let Some(s) = v.as_str()
-        && (num("minLength").is_some_and(|m| (s.chars().count() as i64) < m)
-            || num("maxLength").is_some_and(|m| (s.chars().count() as i64) > m))
+        && (bound("minLength").is_some_and(|m| (s.chars().count() as i128) < m)
+            || bound("maxLength").is_some_and(|m| (s.chars().count() as i128) > m))
     {
         return fail(path);
     }
     if let Some(a) = v.as_array() {
-        let len = a.len() as i64;
-        if num("minItems").is_some_and(|m| len < m) || num("maxItems").is_some_and(|m| len > m) {
+        let len = a.len() as i128;
+        if bound("minItems").is_some_and(|m| len < m) || bound("maxItems").is_some_and(|m| len > m)
+        {
             return fail(path);
         }
         if o.get("uniqueItems") == Some(&Value::Bool(true)) {
+            // Linear: canonical (key-sorted) serializations in a hash set.
+            let mut seen = std::collections::HashSet::with_capacity(a.len());
             for (i, x) in a.iter().enumerate() {
-                if a[..i].contains(x) {
+                if !seen.insert(crate::canonical(x)) {
                     return fail(&format!("{path}/{i}"));
                 }
             }

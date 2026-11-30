@@ -28,13 +28,15 @@ Program sandbox for the lean read profile (P1, development mode only).
   exclusively with mode 0700 under a private root; files are 0600 and created
   with `create_new`.
 - **Three workerd isolates**: `program` (untrusted; only a `GATEWAY`
-  binding; validates native values and serializes an inert snapshot with
-  intrinsics captured before program code runs), `gateway` (trusted; broker
+  binding; validates native values into a null-prototype snapshot and
+  serializes it with its own writer and intrinsics captured before program
+  code runs, so no prototype hook can alter what is sent), `gateway` (trusted; broker
   binding and both direction secrets; forwards request bytes unchanged under
   a MAC binding its call id; verifies signed replies over exact bytes; reads
   bodies with byte limits; records broker-issued error codes) and `runner`
   (trusted; builds the single nonce-tagged terminal envelope from a closed set
-  of shapes and accepts broker error codes only if the gateway saw them). Global outbound is a
+  of shapes; native-validation codes may come from the program, every other
+  code needs evidence that the gateway received or decided it). Global outbound is a
   network service with no allowed destinations.
 - **Broker**: at most 8 concurrent connections with an absolute
   per-connection deadline, bounded headers and body, constant-time HMAC over
@@ -49,8 +51,11 @@ Program sandbox for the lean read profile (P1, development mode only).
 
 ## Self-checks and mode
 
-Start-up checks: cgroup delegation and kill probe, closure-limited mounts
-(required), and egress denial: a listener on the host's non-loopback address
+Start-up checks: cgroup delegation and kill probe (a process blocked on a
+supervisor-owned pipe must die by SIGKILL through `cgroup.kill` alone),
+closure-limited mounts (required), and egress. Confirmed reachability refuses
+start-up in every mode; an inconclusive probe (no positive control available)
+is tolerated only in `Mode::Dev`. Egress is denied when a listener on the host's non-loopback address
 must be reachable from the host (positive control) yet unreachable from the
 sandbox, a loopback listener must be unreachable too, and neither may see a
 connection. **seccomp is not
@@ -60,7 +65,9 @@ unsafe `Mode::Dev` runs.
 ## Not yet guaranteed (provisional)
 
 - Gates for delayed launch, delayed timer, caller loss, supervisor loss and
-  overlapping supervisor generations are not yet automated tests.
+  overlapping supervisor generations are not yet automated tests. The run
+  deadline is one absolute CLOCK_MONOTONIC instant shared by runtime and
+  supervisor and re-checked at barrier release and before result release.
 - After supervisor loss, a running run relies on bubblewrap's
   parent-death signal and the launcher's barrier EOF; there is no independent
   owner that records the verdict or cleans up afterwards.

@@ -25,6 +25,14 @@ const encoder = new TextEncoder();
 const encode = encoder.encode.bind(encoder);
 const wellFormed = Function.prototype.call.bind(String.prototype.isWellFormed);
 const freeze = Object.freeze;
+const create = Object.create;
+const toStr = String;
+const keysOf = Object.keys;
+// Snapshot arrays are null-prototype objects tracked here, so no
+// Array.prototype hook (setters, toJSON) can observe or alter them.
+const ARRAYS = new WeakSet();
+const isSnapshotArray = WeakSet.prototype.has.bind(ARRAYS);
+const markArray = WeakSet.prototype.add.bind(ARRAYS);
 
 class Reject extends Error {
   constructor(code, path) {
@@ -81,7 +89,9 @@ export function validate(value, path, numeric, seen = new Set()) {
       if (key === "length") continue;
       if (typeof key === "symbol" || !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= len) throw new Reject("non_plain", path);
     }
-    out = [];
+    out = create(null);
+    out.length = len;
+    markArray(out);
     for (let i = 0; i < len; i++) {
       const d = getDesc(value, i);
       if (d === undefined) throw new Reject("undefined", `${path}/${i}`);
@@ -91,19 +101,40 @@ export function validate(value, path, numeric, seen = new Set()) {
     }
   } else {
     if (proto !== ObjectProto && proto !== null) throw new Reject("non_plain", path);
-    out = {};
+    out = create(null);
     for (const key of keys) {
       if (typeof key === "symbol") throw new Reject("non_plain", path);
       if (!wellFormed(key)) throw new Reject("lone_surrogate", path);
       const d = getDesc(value, key);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${esc(key)}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${esc(key)}`);
-      // defineProperty semantics: "__proto__" stays an own data property.
-      Object.defineProperty(out, key, { value: validate(d.value, `${path}/${esc(key)}`, numeric, seen), enumerable: true, writable: true, configurable: true });
+      // Null-prototype object: "__proto__" is an ordinary own key here.
+      out[key] = validate(d.value, `${path}/${esc(key)}`, numeric, seen);
     }
   }
   seen.delete(value);
   return freeze(out);
+}
+
+/** Serialize a snapshot without consulting any user-modifiable hook. */
+function serialize(v) {
+  if (v === null) return "null";
+  if (v === true) return "true";
+  if (v === false) return "false";
+  if (typeof v === "number") return toStr(v);
+  if (typeof v === "string") return stringify(v);
+  if (isSnapshotArray(v)) {
+    let out = "[";
+    for (let i = 0; i < v.length; i++) out += (i ? "," : "") + serialize(v[i]);
+    return out + "]";
+  }
+  let out = "{";
+  let first = true;
+  for (const k of keysOf(v)) {
+    out += (first ? "" : ",") + stringify(k) + ":" + serialize(v[k]);
+    first = false;
+  }
+  return out + "}";
 }
 
 function buildApi(env) {
@@ -117,7 +148,7 @@ function buildApi(env) {
       const snapshot = validate(args, "/input", op.numeric);
       const res = await env.GATEWAY.fetch("http://gateway/call", {
         method: "POST",
-        body: stringify({ operation: op.name, arguments: snapshot }),
+        body: `{"operation":${stringify(op.name)},"arguments":${serialize(snapshot)}}`,
       });
       const out = parseJson(await res.text());
       if (out.error) throw new Reject(out.error, out.path ?? null);

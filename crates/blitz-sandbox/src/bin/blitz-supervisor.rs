@@ -6,7 +6,7 @@
 //! verdict per stdout line. Request: {"argv":[...],"stdin_b64":"...","limits":{...}}.
 
 use std::io::{BufRead, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use blitz_sandbox::supervisor::{Delegated, Limits, Verdict};
 use serde_json::{Value, json};
@@ -37,22 +37,26 @@ fn main() {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let reply = if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') {
+        if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') {
             // Oversized or truncated control frame: stop serving (fail closed).
             let _ = writeln!(out, "{}", json!({"verdict": "invalid_request"}));
             break;
-        } else {
-            match serde_json::from_slice::<Value>(&line) {
-                Ok(req) => handle(&mut sup, &req),
-                Err(_) => json!({"verdict": "invalid_request"}),
+        }
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Ok(req) => {
+                let mut v = handle(&mut sup, &req);
+                v["id"] = req["id"].clone();
+                v
             }
+            Err(_) => json!({"verdict": "invalid_request"}),
         };
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
-        if !sup.healthy() {
-            break;
-        }
+        // An unhealthy supervisor keeps answering (runs are refused) and
+        // keeps ownership of what it could not clean up.
     }
+    // Input closed: keep trying to reap retained launchers before exiting.
+    sup.reap_orphans(Instant::now() + Duration::from_secs(30));
 }
 
 fn bounded(l: &Value, key: &str, min: u64, max: u64) -> Option<u64> {
@@ -75,7 +79,7 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
             pids: bounded(l, "pids", 1, 1024)?,
             cpu_quota_us: bounded(l, "cpu_quota_us", 1_000, 10_000_000)?,
             cpu_period_us: bounded(l, "cpu_period_us", 1_000, 1_000_000)?,
-            timeout: Duration::from_millis(bounded(l, "timeout_ms", 1, 600_000)?),
+            deadline_ns: l["deadline_ns"].as_u64()?,
             max_output: bounded(l, "max_output", 1, 16 << 20)? as usize,
         })
     })();
@@ -90,7 +94,13 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
         Verdict::Completed { output } => {
             json!({"verdict": "completed", "output_b64": blitz_sandbox::b64::encode(&output)})
         }
-        Verdict::Failed { exit } => json!({"verdict": "failed", "exit": exit}),
+        Verdict::Failed {
+            exit,
+            signal,
+            output,
+        } => {
+            json!({"verdict": "failed", "exit": exit, "signal": signal, "output_b64": blitz_sandbox::b64::encode(&output)})
+        }
         Verdict::Deadline => json!({"verdict": "deadline"}),
         Verdict::OutputTooLarge => json!({"verdict": "output_too_large"}),
         Verdict::ContainmentFailure(e) => json!({"verdict": "containment_failure", "error": e}),

@@ -2,15 +2,15 @@
 //!
 //! Source is checked and (for TS) stripped by esbuild, and the program runs in
 //! `workerd test` mode; both run inside bubblewrap, are launched by the
-//! independent supervisor, and share one absolute deadline that the runtime
-//! re-checks before releasing any result. Inside workerd, three workers run
-//! in separate isolates:
+//! independent supervisor under one absolute CLOCK_MONOTONIC deadline, and
+//! the runtime re-checks that deadline immediately before releasing a result.
+//! Inside workerd, three workers run in separate isolates:
 //!
 //! - `program` (untrusted): the program plus a best-effort native validator;
 //!   its only binding is `GATEWAY`.
 //! - `gateway` (trusted): broker binding and both direction secrets; forwards
 //!   request bytes unchanged under a MAC that binds the call id, verifies
-//!   signed replies, records broker-issued error codes.
+//!   signed replies, records the error codes it received or decided itself.
 //! - `runner` (trusted): calls the program once and prints the single
 //!   nonce-tagged terminal envelope it constructs itself.
 
@@ -21,15 +21,20 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 use blitz_core::budget::RunBudget;
+use blitz_core::frame::Secrets;
 use blitz_manifest::Manifest;
 use serde_json::{Value, json};
 
 use crate::b64;
-use crate::broker::{Broker, CallContext, Handler, HandlerError, Output, Settlement, read_ops};
+use crate::broker::{
+    Broker, CallContext, Handler, HandlerError, Output, Settlement, Stats, read_ops,
+};
+use crate::supervisor::monotonic_ns;
 
 const PROGRAM_SHIM: &str = include_str!("../js/program_shim.js");
 const GATEWAY: &str = include_str!("../js/gateway.js");
@@ -39,11 +44,11 @@ const MAX_COMPILED: usize = 256 * 1024;
 const MAX_BROKER_BODY: usize = 1 << 20;
 /// Supervisor replies carry base64 of at most `max_output`; bound records.
 const MAX_SUPERVISOR_REPLY: u64 = 24 << 20;
-/// Time the supervisor may need beyond a run's timeout (two cleanup windows).
+/// Time the supervisor may need beyond a run's deadline (cleanup windows).
 const SUPERVISOR_SLACK: Duration = Duration::from_secs(6);
 
-/// Public error codes: the catalog plus the validation codes of the spec
-/// vectors. Anything else becomes `program_error`.
+/// Public error codes: the catalog, the validation codes of the spec vectors
+/// and the core parser's codes. Anything else becomes `program_error`.
 const PUBLIC_CODES: &[&str] = &[
     "invalid_argument",
     "invalid_help",
@@ -82,14 +87,18 @@ const PUBLIC_CODES: &[&str] = &[
     "unknown_operation",
     "call_id_reuse",
     "malformed_request",
+    "invalid_utf8",
+    "malformed_json",
+    "non_json_constant",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Every containment guarantee must pass its self-check.
     Production,
-    /// Explicitly unsafe development mode: missing guarantees other than the
-    /// closure-limited mounts are reported, not fatal.
+    /// Explicitly unsafe development mode: an inconclusive egress probe and
+    /// missing seccomp are reported, not fatal. Confirmed egress and missing
+    /// store closures are fatal in every mode.
     Dev,
 }
 
@@ -166,17 +175,28 @@ pub enum Outcome {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Egress {
+    /// Positive control succeeded and the sandbox reached nothing.
+    Denied,
+    /// The sandbox reached a destination (fatal in every mode).
+    Reachable,
+    /// No usable positive control (e.g. no non-loopback address).
+    Inconclusive,
+}
+
 #[derive(Debug, Clone)]
 pub struct Checks {
     pub cgroup: bool,
-    pub egress_denied: bool,
+    pub egress: Egress,
     pub seccomp: bool,
 }
 
 struct SupervisorLink {
     child: Child,
-    requests: Sender<String>,
+    requests: SyncSender<String>,
     replies: Receiver<Option<Vec<u8>>>,
+    next_id: u64,
     broken: bool,
 }
 
@@ -200,7 +220,7 @@ impl SupervisorLink {
             .map_err(|e| format!("supervisor_spawn: {e}"))?;
         let mut input = child.stdin.take().ok_or("supervisor_stdin")?;
         let output = child.stdout.take().ok_or("supervisor_stdout")?;
-        let (requests, rx) = mpsc::channel::<String>();
+        let (requests, rx) = mpsc::sync_channel::<String>(1);
         std::thread::spawn(move || {
             for r in rx {
                 if writeln!(input, "{r}").and_then(|_| input.flush()).is_err() {
@@ -208,7 +228,8 @@ impl SupervisorLink {
                 }
             }
         });
-        let (tx, replies) = mpsc::channel();
+        // At most one reply is ever queued; the reader blocks otherwise.
+        let (tx, replies) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
@@ -233,20 +254,26 @@ impl SupervisorLink {
             child,
             requests,
             replies,
+            next_id: 0,
             broken: false,
         })
     }
 
-    fn recv(&mut self, timeout: Duration) -> Value {
+    fn lose(&mut self) -> Value {
+        self.broken = true;
+        let _ = self.child.kill();
+        json!({"verdict": "supervisor_lost"})
+    }
+
+    /// Receive one reply; `id` must match when given. Anything malformed,
+    /// late or uncorrelated permanently closes the link.
+    fn recv(&mut self, timeout: Duration, id: Option<u64>) -> Value {
         match self.replies.recv_timeout(timeout) {
-            Ok(Some(line)) => {
-                serde_json::from_slice(&line).unwrap_or(json!({"verdict": "supervisor_lost"}))
-            }
-            _ => {
-                self.broken = true;
-                let _ = self.child.kill();
-                json!({"verdict": "supervisor_lost"})
-            }
+            Ok(Some(line)) => match serde_json::from_slice::<Value>(&line) {
+                Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,
+                _ => self.lose(),
+            },
+            _ => self.lose(),
         }
     }
 }
@@ -258,6 +285,8 @@ pub struct Runtime {
     workerd_mounts: Vec<PathBuf>,
     esbuild_mounts: Vec<PathBuf>,
     ca: Option<PathBuf>,
+    /// Broker connections still running across all runs (bounded).
+    inflight: Arc<AtomicUsize>,
     pub checks: Checks,
 }
 
@@ -314,17 +343,27 @@ fn err(code: &str, path: Option<String>) -> Outcome {
     }
 }
 
-/// Property paths declared by the read operations' input schemas.
+/// Property paths declared by the read operations' input schemas, as JSON
+/// Pointers with `*` for array items (union branches included).
 fn declared_paths(m: &Manifest) -> BTreeSet<String> {
     fn walk(s: &Value, path: &str, out: &mut BTreeSet<String>) {
         out.insert(path.to_owned());
         if let Some(props) = s.get("properties").and_then(Value::as_object) {
             for (k, sub) in props {
-                walk(sub, &format!("{path}/{k}"), out);
+                walk(
+                    sub,
+                    &format!("{path}/{}", k.replace('~', "~0").replace('/', "~1")),
+                    out,
+                );
             }
         }
         if let Some(items) = s.get("items") {
             walk(items, &format!("{path}/*"), out);
+        }
+        for key in ["oneOf", "anyOf"] {
+            for v in s.get(key).and_then(Value::as_array).into_iter().flatten() {
+                walk(v, path, out);
+            }
         }
     }
     let mut out = BTreeSet::new();
@@ -334,16 +373,20 @@ fn declared_paths(m: &Manifest) -> BTreeSet<String> {
     out
 }
 
-fn path_declared(p: &str, declared: &BTreeSet<String>) -> bool {
+/// The declared path a program-reported path corresponds to, rendered from
+/// the schema (array indices become `*`), so no program text is echoed.
+fn canonical_path(p: &str, declared: &BTreeSet<String>) -> Option<String> {
     let have: Vec<&str> = p.split('/').collect();
-    declared.iter().any(|d| {
-        let want: Vec<&str> = d.split('/').collect();
-        want.len() == have.len()
-            && want
-                .iter()
-                .zip(&have)
-                .all(|(w, h)| w == h || (*w == "*" && h.bytes().all(|b| b.is_ascii_digit())))
-    })
+    declared
+        .iter()
+        .find(|d| {
+            let want: Vec<&str> = d.split('/').collect();
+            want.len() == have.len()
+                && want.iter().zip(&have).all(|(w, h)| {
+                    w == h || (*w == "*" && !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit()))
+                })
+        })
+        .cloned()
 }
 
 /// The host's primary non-loopback address, found without sending packets.
@@ -356,8 +399,7 @@ fn host_address() -> Option<std::net::IpAddr> {
 
 impl Runtime {
     /// Start the supervisor in a fresh delegated user scope and run the
-    /// self-checks. Production mode refuses any failed guarantee; both modes
-    /// refuse to run without closure-limited mounts.
+    /// self-checks.
     pub fn start(tools: Tools, root: &Path, mode: Mode) -> Result<Self, String> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -382,7 +424,7 @@ impl Runtime {
             return Err("runtime_unavailable: closure_unavailable".into());
         };
         let mut sup = SupervisorLink::start(&tools.supervisor)?;
-        let ready = sup.recv(Duration::from_secs(15));
+        let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
             let _ = sup.child.kill();
             let _ = sup.child.wait();
@@ -395,15 +437,19 @@ impl Runtime {
             tools,
             sup,
             root,
+            inflight: Arc::new(AtomicUsize::new(0)),
             checks: Checks {
                 cgroup: true,
-                egress_denied: false,
+                egress: Egress::Inconclusive,
                 seccomp: false,
             },
         };
-        rt.checks.egress_denied = rt.egress_probe();
+        rt.checks.egress = rt.egress_probe();
+        if rt.checks.egress == Egress::Reachable {
+            return Err("runtime_unavailable: egress_reachable".into());
+        }
         let missing: Vec<&str> = [
-            ("egress", rt.checks.egress_denied),
+            ("egress", rt.checks.egress == Egress::Denied),
             ("seccomp", rt.checks.seccomp),
         ]
         .into_iter()
@@ -416,11 +462,10 @@ impl Runtime {
         Ok(rt)
     }
 
-    /// Egress is denied only if a listener on the host's non-loopback address
-    /// is positively reachable from the host (control) yet unreachable from
-    /// the sandbox, the loopback listener is unreachable too, and neither
-    /// listener saw a connection from the run.
-    fn egress_probe(&mut self) -> bool {
+    /// Denied only if a listener on the host's non-loopback address is
+    /// reachable from the host (positive control) yet the sandbox reaches
+    /// neither it nor a loopback listener, and neither saw a connection.
+    fn egress_probe(&mut self) -> Egress {
         struct Nothing;
         impl Handler for Nothing {
             fn call(
@@ -436,21 +481,20 @@ impl Runtime {
             }
         }
         let Some(ip) = host_address() else {
-            return false;
+            return Egress::Inconclusive;
         };
         let (Ok(public), Ok(local)) =
             (TcpListener::bind((ip, 0)), TcpListener::bind("127.0.0.1:0"))
         else {
-            return false;
+            return Egress::Inconclusive;
         };
         let (Ok(pa), Ok(la)) = (public.local_addr(), local.local_addr()) else {
-            return false;
+            return Egress::Inconclusive;
         };
-        // Positive control: the host can reach its own listener.
         if TcpStream::connect_timeout(&pa, Duration::from_secs(1)).is_err()
             || public.accept().is_err()
         {
-            return false;
+            return Egress::Inconclusive;
         }
         let _ = public.set_nonblocking(true);
         let _ = local.set_nonblocking(true);
@@ -475,8 +519,20 @@ impl Runtime {
             &RunLimits::default(),
         );
         let contacted = public.accept().is_ok() || local.accept().is_ok();
-        !contacted
-            && matches!(outcome, Outcome::Value { ref value, .. } if value == &json!(["blocked", "blocked"]))
+        match outcome {
+            _ if contacted => Egress::Reachable,
+            Outcome::Value { ref value, .. } if value == &json!(["blocked", "blocked"]) => {
+                Egress::Denied
+            }
+            Outcome::Value { ref value, .. }
+                if value
+                    .as_array()
+                    .is_some_and(|a| a.contains(&json!("reached"))) =>
+            {
+                Egress::Reachable
+            }
+            _ => Egress::Inconclusive,
+        }
     }
 
     fn supervise(
@@ -484,13 +540,20 @@ impl Runtime {
         argv: &[String],
         stdin: &[u8],
         memory: u64,
-        timeout: Duration,
+        deadline: Instant,
         max_output: usize,
     ) -> Value {
         if self.sup.broken {
             return json!({"verdict": "supervisor_lost"});
         }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < Duration::from_millis(1) {
+            return json!({"verdict": "deadline"});
+        }
+        self.sup.next_id += 1;
+        let id = self.sup.next_id;
         let req = json!({
+            "id": id,
             "argv": argv,
             "stdin_b64": b64::encode(stdin),
             "limits": {
@@ -498,15 +561,14 @@ impl Runtime {
                 "pids": 64,
                 "cpu_quota_us": 100_000,
                 "cpu_period_us": 100_000,
-                "timeout_ms": timeout.as_millis() as u64,
+                "deadline_ns": monotonic_ns().saturating_add(remaining.as_nanos() as u64),
                 "max_output": max_output,
             }
         });
         if self.sup.requests.send(req.to_string()).is_err() {
-            self.sup.broken = true;
-            return json!({"verdict": "supervisor_lost"});
+            return self.sup.lose();
         }
-        self.sup.recv(timeout + SUPERVISOR_SLACK)
+        self.sup.recv(remaining + SUPERVISOR_SLACK, Some(id))
     }
 
     fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Vec<String> {
@@ -560,7 +622,6 @@ impl Runtime {
     ) -> Outcome {
         let started = Instant::now();
         let deadline = started + limits.timeout;
-        let remaining = || deadline.saturating_duration_since(Instant::now());
         if program.len() > MAX_SOURCE || !matches!(language, "js" | "ts") {
             return err("invalid_argument", None);
         }
@@ -577,9 +638,6 @@ impl Runtime {
         }
         // Syntax check (JS) or type stripping (TS) inside the containment.
         let body = format!("export default async ({{ api }}) => {{\n{program}\n}};\n");
-        if remaining().is_zero() {
-            return err("deadline_exceeded", None);
-        }
         let argv = self.bwrap(
             &self.esbuild_mounts,
             &[],
@@ -594,7 +652,7 @@ impl Runtime {
             &argv,
             body.as_bytes(),
             limits.memory_bytes,
-            remaining(),
+            deadline,
             MAX_COMPILED,
         );
         let js = match v["verdict"].as_str() {
@@ -605,7 +663,24 @@ impl Runtime {
                 None => return err("runtime_unavailable", None),
             },
             Some("deadline") => return err("deadline_exceeded", None),
-            Some("failed" | "output_too_large") => return err("program_error", None),
+            Some("output_too_large") => return err("program_error", None),
+            // Only a genuine compiler diagnostic is the program's fault;
+            // setup, signal and transport failures are infrastructure.
+            Some("failed") => {
+                let diag =
+                    b64::decode_strict(v["output_b64"].as_str().unwrap_or("")).unwrap_or_default();
+                let compiler_error = v["exit"] == json!(1)
+                    && v["signal"].is_null()
+                    && String::from_utf8_lossy(&diag).contains("[ERROR]");
+                return err(
+                    if compiler_error {
+                        "program_error"
+                    } else {
+                        "runtime_unavailable"
+                    },
+                    None,
+                );
+            }
             _ => return err("runtime_unavailable", None),
         };
         let reads: Vec<Value> = read_ops(manifest)
@@ -649,12 +724,15 @@ impl Runtime {
         let socket = sock.join("b");
         let broker = match Broker::start(
             &socket,
-            sandbox_secret.into_bytes(),
-            host_secret.into_bytes(),
+            Secrets {
+                sandbox: sandbox_secret.into_bytes(),
+                host: host_secret.into_bytes(),
+            },
             manifest,
             budget,
             deadline,
             handler,
+            self.inflight.clone(),
         ) {
             Ok(b) => b,
             Err(_) => return err("runtime_unavailable", None),
@@ -667,9 +745,6 @@ impl Runtime {
             // workerd refuses to start without a CA bundle; egress is denied,
             // so a read-only bundle grants nothing.
             binds.push((ca.clone(), "/etc/ssl/certs/ca-certificates.crt"));
-        }
-        if remaining().is_zero() {
-            return err("deadline_exceeded", None);
         }
         let argv = self.bwrap(
             &self.workerd_mounts,
@@ -684,63 +759,80 @@ impl Runtime {
             &argv,
             b"",
             limits.memory_bytes,
-            remaining(),
+            deadline,
             envelope_cap + 64 * 1024,
         );
         let stats = broker.finish();
         drop(guard);
-        // The runtime's own final check of the single absolute deadline.
+        // Unfinished handler work means usage is not final: never publish.
+        if stats.unresolved > 0 {
+            return err("runtime_unavailable", None);
+        }
+        let outcome = finish_outcome(&v, &nonce, envelope_cap, limits, manifest, &stats, started);
+        // The single absolute deadline, re-checked immediately before release.
         if Instant::now() >= deadline {
             return err("deadline_exceeded", None);
         }
-        match v["verdict"].as_str() {
-            Some("completed") => {}
-            Some("deadline") => return err("deadline_exceeded", None),
-            Some("output_too_large") => return err("result_too_large", None),
-            _ => return err("runtime_unavailable", None),
-        }
-        let Some(out) = b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-        else {
-            return err("runtime_unavailable", None);
-        };
-        let prefix = format!("BLITZ_TERMINAL {nonce} ");
-        let mut envelopes = out.lines().filter_map(|l| l.strip_prefix(&prefix));
-        let (Some(envelope), None) = (envelopes.next(), envelopes.next()) else {
-            return err("runtime_unavailable", None);
-        };
-        if envelope.len() > envelope_cap {
-            return err("result_too_large", None);
-        }
-        let Ok(parsed) = serde_json::from_str::<Value>(envelope) else {
-            return err("runtime_unavailable", None);
-        };
-        match (parsed["ok"].as_bool(), parsed.get("value")) {
-            (Some(true), Some(value)) => {
-                if value.to_string().len() > limits.max_output {
-                    return err("result_too_large", None);
-                }
-                Outcome::Value {
-                    value: value.clone(),
-                    calls: stats.calls,
-                    bytes: stats.bytes,
-                    elapsed: started.elapsed(),
-                }
+        outcome
+    }
+}
+
+fn finish_outcome(
+    v: &Value,
+    nonce: &str,
+    envelope_cap: usize,
+    limits: &RunLimits,
+    manifest: &Manifest,
+    stats: &Stats,
+    started: Instant,
+) -> Outcome {
+    match v["verdict"].as_str() {
+        Some("completed") => {}
+        Some("deadline") => return err("deadline_exceeded", None),
+        Some("output_too_large") => return err("result_too_large", None),
+        _ => return err("runtime_unavailable", None),
+    }
+    let Some(out) = b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+    else {
+        return err("runtime_unavailable", None);
+    };
+    let prefix = format!("BLITZ_TERMINAL {nonce} ");
+    let mut envelopes = out.lines().filter_map(|l| l.strip_prefix(&prefix));
+    let (Some(envelope), None) = (envelopes.next(), envelopes.next()) else {
+        return err("runtime_unavailable", None);
+    };
+    if envelope.len() > envelope_cap {
+        return err("result_too_large", None);
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(envelope) else {
+        return err("runtime_unavailable", None);
+    };
+    match (parsed["ok"].as_bool(), parsed.get("value")) {
+        (Some(true), Some(value)) => {
+            if value.to_string().len() > limits.max_output {
+                return err("result_too_large", None);
             }
-            (Some(false), _) => {
-                let code = parsed["code"]
-                    .as_str()
-                    .filter(|c| PUBLIC_CODES.contains(c))
-                    .unwrap_or("program_error");
-                let declared = declared_paths(manifest);
-                let path = parsed["path"]
-                    .as_str()
-                    .filter(|p| p.len() <= 128 && path_declared(p, &declared))
-                    .map(str::to_owned);
-                err(code, path)
+            Outcome::Value {
+                value: value.clone(),
+                calls: stats.calls,
+                bytes: stats.bytes,
+                elapsed: started.elapsed(),
             }
-            _ => err("runtime_unavailable", None),
         }
+        (Some(false), _) => {
+            let code = parsed["code"]
+                .as_str()
+                .filter(|c| PUBLIC_CODES.contains(c))
+                .unwrap_or("program_error");
+            let declared = declared_paths(manifest);
+            let path = parsed["path"]
+                .as_str()
+                .filter(|p| p.len() <= 512)
+                .and_then(|p| canonical_path(p, &declared));
+            err(code, path)
+        }
+        _ => err("runtime_unavailable", None),
     }
 }
 
@@ -794,4 +886,56 @@ const config :Workerd.Config = (
 );
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The untrusted program worker's only binding is GATEWAY; secrets and
+    /// the nonce live in other workers.
+    #[test]
+    fn program_worker_holds_only_the_gateway_binding() {
+        let c = config("SANDBOXSECRETX", "HOSTSECRETX", "NONCEX", 100);
+        let start = c.find("(name = \"program\"").unwrap();
+        let end = c.find("(name = \"gateway\", worker").unwrap();
+        let program = &c[start..end];
+        assert!(program.contains("bindings = [(name = \"GATEWAY\", service = \"gateway\")]"));
+        for secret in [
+            "SANDBOXSECRETX",
+            "HOSTSECRETX",
+            "NONCEX",
+            "BROKER",
+            "SANDBOX_SECRET",
+            "HOST_SECRET",
+            "NONCE",
+        ] {
+            assert!(
+                !program.contains(secret),
+                "{secret} leaked into the program worker"
+            );
+        }
+        assert!(
+            c[end..].contains("SANDBOXSECRETX") && c.contains("NONCEX"),
+            "positive control"
+        );
+    }
+
+    #[test]
+    fn error_paths_render_from_the_schema() {
+        let declared: BTreeSet<String> = ["/input", "/input/ids", "/input/ids/*", "/input/a~1b"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            canonical_path("/input/ids/12", &declared).as_deref(),
+            Some("/input/ids/*")
+        );
+        assert_eq!(
+            canonical_path("/input/a~1b", &declared).as_deref(),
+            Some("/input/a~1b")
+        );
+        assert_eq!(canonical_path("/input/secret_key", &declared), None);
+        assert_eq!(canonical_path("/inputX", &declared), None);
+    }
 }

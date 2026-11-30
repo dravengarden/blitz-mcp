@@ -63,12 +63,15 @@ fn start(calls: u64) -> (Broker, std::path::PathBuf, Dir) {
     let path = dir.join("b.sock");
     let broker = Broker::start(
         &path,
-        SANDBOX.to_vec(),
-        HOST.to_vec(),
+        blitz_core::frame::Secrets {
+            sandbox: SANDBOX.to_vec(),
+            host: HOST.to_vec(),
+        },
         &manifest,
         RunBudget::new(calls, 1000, 1 << 20),
         Instant::now() + Duration::from_secs(30),
         Arc::new(Fixed),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     )
     .unwrap();
     (broker, path, Dir(dir))

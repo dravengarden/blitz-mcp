@@ -5,7 +5,9 @@
 // over the exact reply bytes, and records broker-issued error codes so the
 // runner can tell them apart from codes a program merely claims.
 let nextCall = 0;
-const issued = [];
+// Distinct error codes this gateway received from the broker or decided
+// itself (bounded by the size of the code vocabulary).
+const issued = new Set();
 
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -51,12 +53,18 @@ async function readBounded(stream, limit) {
   return out;
 }
 
-const refuse = (code) => new Response(JSON.stringify({ error: code }));
+const refuse = (code) => {
+  issued.add(code);
+  return new Response(JSON.stringify({ error: code }));
+};
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname === "/issued") return new Response(JSON.stringify(issued));
+    if (url.pathname === "/issued") {
+      const code = url.searchParams.get("code") ?? "";
+      return new Response(JSON.stringify({ issued: issued.has(code) }));
+    }
     const call = ++nextCall;
     const limit = Number(env.MAX_BODY);
     const body = await readBounded(req.body, limit);
@@ -71,12 +79,13 @@ export default {
     } catch {
       return refuse("runtime_unavailable");
     }
-    const reply = await readBounded(res.body, limit);
+    // Replies carry at most `limit` payload bytes plus a small envelope.
+    const reply = await readBounded(res.body, limit + 4096);
     const tag = res.headers.get("x-blitz-mac") ?? "";
     if (reply === null || !eq(tag, await hmac(env.HOST_SECRET, `${call}\n`, reply))) return refuse("runtime_unavailable");
     try {
       const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(reply));
-      if (typeof parsed.error === "string") issued.push(parsed.error);
+      if (typeof parsed.error === "string" && parsed.error.length <= 64) issued.add(parsed.error);
     } catch {
       return refuse("runtime_unavailable");
     }
