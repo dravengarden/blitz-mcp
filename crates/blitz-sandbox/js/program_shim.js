@@ -113,6 +113,8 @@ export function validate(value, path, numeric, seen = new Set()) {
       const d = getDesc(value, key);
       if (d.get || d.set) throw new Reject("accessor", `${path}/${esc(key)}`);
       if (!d.enumerable) throw new Reject("non_enumerable", `${path}/${esc(key)}`);
+      // As in JSON, an undefined-valued property is simply absent.
+      if (d.value === undefined) continue;
       // Null-prototype object: "__proto__" is an ordinary own key here.
       out[key] = validate(d.value, `${path}/${esc(key)}`, numeric, seen);
     }

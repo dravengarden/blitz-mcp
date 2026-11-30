@@ -1,8 +1,8 @@
 # Blitz MCP
 
 **Status: pre-alpha, phase P0. Specification drafts, a manifest generator, a
-zero-token evaluation harness and a development-mode program sandbox exist;
-no MCP server yet. Nothing here is
+zero-token evaluation harness, a development-mode program sandbox and a
+read-only MCP server with a runnable demo exist. Not production-ready. Nothing here is
 stable.**
 
 Blitz MCP is an aggressive, bleeding-edge toolkit for building extremely
@@ -58,6 +58,8 @@ flat tools and existing code-mode implementations.
 | [`eval/p0/`](eval/p0/) | Zero-token P0 harness: fixture, tasks, graders, statistics, power simulation |
 | [`crates/blitz-core/`](crates/blitz-core/) | Trusted core building blocks (P1, in progress): strict raw ingress and digests, authenticated frame protocol, run budgets |
 | [`crates/blitz-sandbox/`](crates/blitz-sandbox/) | Supervisor, workerd runtime in bubblewrap, JS shim and broker (P1, in progress; production mode blocked on seccomp) |
+| [`crates/blitz-server/`](crates/blitz-server/) | MCP server (rmcp 3.12): `status` and `read`, both protocol eras |
+| [`crates/blitz-commerce-demo/`](crates/blitz-commerce-demo/) | Runnable demo server over the synthetic commerce fixture |
 | [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation and the reference generator (`blitz-gen`) for program-facing TS declarations and help |
 | [`examples/commerce/`](examples/commerce/) | Example manifest with generated `api.d.ts` and `help.json` |
 | [`tools/`](tools/) | Reference digest validator, P0 decision rule, spec checker |

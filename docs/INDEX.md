@@ -39,6 +39,8 @@ material**; the profile is a draft proposal, not yet a normative contract.
 - [P0 zero-token harness](../eval/p0/README.md)
 - [Manifest generator crate](../crates/blitz-manifest/README.md)
 - [Sandbox crate](../crates/blitz-sandbox/README.md)
+- [MCP server crate](../crates/blitz-server/README.md)
+- [Commerce demo server](../crates/blitz-commerce-demo/README.md)
 
 ## Plans and research
 

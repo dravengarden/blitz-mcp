@@ -12,6 +12,7 @@ Everything here runs without calling any model. Live trials are deferred
 | `run.py` | Dry run: fixture → simulated trials → intervals → `tools/decision_rule.py` verdict |
 | `power.py` | Simulated power of a design (how often a truly better Blitz yields `go`) |
 | `test_p0.py` | Fast tests, run in CI |
+| `mcp_smoke.py` | Stdio smoke test of the demo server in both protocol eras (needs the sandbox toolchain) |
 
 ```bash
 python3 eval/p0/run.py --scenario go        # or redesign / inconclusive / breach

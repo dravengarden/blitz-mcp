@@ -40,7 +40,8 @@
     {
       "id": "undefined-field",
       "expression": "({id:undefined})",
-      "expect": "reject:undefined"
+      "expect": "accept",
+      "note": "An object property whose value is undefined is omitted, as in JSON; the field counts as missing (distinct from null)."
     },
     {
       "id": "undefined-in-array",
