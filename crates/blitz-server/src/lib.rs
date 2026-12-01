@@ -432,9 +432,10 @@ mod tests {
 
     #[test]
     fn status_follows_the_current_grant_revision() {
-        let manifest =
-            blitz_manifest::parse(br#"{"manifest_version":"1","server":{"name":"test","revision":"1"},"operations":[]}"#)
-                .unwrap();
+        let manifest = blitz_manifest::parse(
+            br#"{"manifest_version":"1","server":{"name":"test","revision":"1"},"operations":[]}"#,
+        )
+        .unwrap();
         let live = Live(RwLock::new(grant("1", &["tenant:A"])));
         let s = status_payload(&manifest, &live.current());
         assert_eq!(s["grant"]["revision"], "1");
