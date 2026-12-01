@@ -14,6 +14,8 @@ const PROGRAM_CODES = new Set([
 ]);
 const MAX_PATH = 512;
 const MAX_DEPTH = 64;
+const MAX_LOGS = 4096;
+const encoder = new TextEncoder();
 
 /** Nesting depth of JSON text, scanned before parsing allocates a tree. */
 function depthOf(text) {
@@ -85,10 +87,26 @@ export default {
         envelope = fail("result_too_large");
       } else {
         const p = JSON.parse(text);
-        if (p && p.ok === true && Object.hasOwn(p, "value") && Object.keys(p).length === 2) {
+        if (
+          p &&
+          p.ok === true &&
+          Object.hasOwn(p, "value") &&
+          (Object.keys(p).length === 2 ||
+            (Object.keys(p).length === 3 &&
+              Object.hasOwn(p, "logs") &&
+              typeof p.logs === "string" &&
+              p.logs.isWellFormed() &&
+              encoder.encode(p.logs).length <= MAX_LOGS))
+        ) {
           // The text pre-scan bounds containers; the payload bound also
           // counts scalar leaves.
-          envelope = valueDepthWithin(p.value, MAX_DEPTH) ? { ok: true, value: p.value } : fail("result_too_large");
+          if (!valueDepthWithin(p.value, MAX_DEPTH)) {
+            envelope = fail("result_too_large");
+          } else if (Object.hasOwn(p, "logs") && p.logs.length > 0) {
+            envelope = { ok: true, value: p.value, logs: p.logs };
+          } else {
+            envelope = { ok: true, value: p.value };
+          }
         } else if (p && p.ok === false && typeof p.code === "string") {
           let code = /^[a-z][a-z0-9_]{0,39}$/.test(p.code) ? p.code : "program_error";
           if (!PROGRAM_CODES.has(code)) {

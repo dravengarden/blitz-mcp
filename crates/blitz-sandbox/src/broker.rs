@@ -88,6 +88,8 @@ const HANDLER_CODES: &[&str] = &[
     "not_found",
     "invalid_argument",
     "permission_denied",
+    "grant_stale",
+    "cursor_invalid",
     "deadline_exceeded",
     "capacity",
     "result_too_large",

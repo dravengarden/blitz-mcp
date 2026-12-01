@@ -6,7 +6,7 @@ members = ["crates/blitz-core", "crates/blitz-manifest", "crates/blitz-sandbox",
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/dravengarden/blitz-mcp"
-rust-version = "1.99"
+rust-version = "1.95"
 
 [workspace.lints.rust]
 # deny, not forbid: two audited, locally allowed exemptions in blitz-sandbox,

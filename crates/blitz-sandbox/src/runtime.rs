@@ -160,10 +160,30 @@ impl Default for RunLimits {
     }
 }
 
+pub const MAX_LOGS: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Format {
+    #[default]
+    Body,
+    Module,
+}
+
+impl Format {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "body" => Some(Self::Body),
+            "module" => Some(Self::Module),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Value {
         value: Value,
+        logs: Option<String>,
         calls: u64,
         bytes: u64,
         elapsed: Duration,
@@ -846,11 +866,35 @@ impl Runtime {
         })
     }
 
-    /// Run one read program against the read operations of `manifest`.
+    /// Run one read program (in `body` format) against the read operations of `manifest`.
     pub fn run(
         &mut self,
         program: &str,
         language: &str,
+        manifest: &Manifest,
+        handler: Arc<dyn Handler>,
+        grant: &crate::broker::Grant,
+        limits: &RunLimits,
+    ) -> Outcome {
+        self.run_with_format(
+            program,
+            language,
+            Format::Body,
+            manifest,
+            handler,
+            grant,
+            limits,
+        )
+    }
+
+    /// Run one read program in the given [`Format`] against the read operations
+    /// of `manifest`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_format(
+        &mut self,
+        program: &str,
+        language: &str,
+        format: Format,
         manifest: &Manifest,
         handler: Arc<dyn Handler>,
         grant: &crate::broker::Grant,
@@ -864,9 +908,10 @@ impl Runtime {
         {
             return err("invalid_argument", None);
         }
-        // Validated before any stage starts; the capture limit must fit the
-        // supervisor's bound (16 MiB).
-        let Some(envelope_cap) = limits.max_output.checked_add(4096).filter(|c| {
+        // Validated before any stage starts; leave room for JSON-escaped logs
+        // (up to 4 KiB raw, worst-case 6x escaped) plus envelope framing,
+        // while still fitting the supervisor's bound (16 MiB).
+        let Some(envelope_cap) = limits.max_output.checked_add(32 * 1024).filter(|c| {
             c.checked_add(64 * 1024)
                 .is_some_and(|t| t <= crate::supervisor::MAX_OUTPUT)
         }) else {
@@ -895,7 +940,10 @@ impl Runtime {
             }
         }
         // Syntax check (JS) or type stripping (TS) inside the containment.
-        let body = format!("export default async ({{ api }}) => {{\n{program}\n}};\n");
+        let body = match format {
+            Format::Body => format!("export default async ({{ api }}) => {{\n{program}\n}};\n"),
+            Format::Module => program.to_owned(),
+        };
         let argv = self.bwrap(
             &self.esbuild_mounts,
             &[],
@@ -1072,8 +1120,14 @@ fn finish_outcome(
             if value.to_string().len() > limits.max_output {
                 return err("result_too_large", None);
             }
+            let logs = match parsed.get("logs") {
+                None => None,
+                Some(Value::String(s)) if s.len() <= MAX_LOGS => (!s.is_empty()).then(|| s.clone()),
+                _ => return err("runtime_unavailable", None),
+            };
             Outcome::Value {
                 value: value.clone(),
+                logs,
                 calls: stats.calls,
                 bytes: stats.bytes,
                 elapsed: started.elapsed(),

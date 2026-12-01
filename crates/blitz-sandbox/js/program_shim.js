@@ -3,13 +3,14 @@
 // best-effort check for well-behaved programs; the trusted gateway and the
 // core re-validate everything.
 import manifest from "./operations.json";
-import program from "./program.js";
 
 const INT53 = 9007199254740991;
+const MAX_LOGS = 4096;
 
-// Intrinsics captured before any program code runs (program.js only defines
-// a function at module evaluation). Validation builds an inert snapshot that
-// is serialized with these, so later tampering cannot change what is sent.
+// Intrinsics captured before any program code runs (program.js is loaded via
+// dynamic import inside fetch, so even module-format top-level code cannot
+// run before these captures). Validation builds an inert snapshot that is
+// serialized with these, so later tampering cannot change what is sent.
 const stringify = JSON.stringify;
 const parseJson = JSON.parse;
 const getProto = Object.getPrototypeOf;
@@ -187,11 +188,87 @@ function buildApi(env) {
   return Object.freeze(api);
 }
 
+const Bytes = Uint8Array;
+const bytesSet = Function.prototype.call.bind(Uint8Array.prototype.set);
+const bytesSubarray = Function.prototype.call.bind(Uint8Array.prototype.subarray);
+const decoder = new TextDecoder("utf-8", { fatal: false });
+const decode = decoder.decode.bind(decoder);
+const concatLogs = () => {
+  let buf = new Bytes(0);
+  let used = 0;
+  const append = (line) => {
+    if (used >= MAX_LOGS) return;
+    const prefix = used > 0 ? "\n" : "";
+    const bytes = encode(prefix + line);
+    const take = bytes.length <= MAX_LOGS - used ? bytes : bytesSubarray(bytes, 0, MAX_LOGS - used);
+    if (take.length === 0) return;
+    const next = new Bytes(used + take.length);
+    bytesSet(next, buf, 0);
+    bytesSet(next, take, used);
+    buf = next;
+    used += take.length;
+  };
+  const fmt = (arg) => {
+    if (typeof arg === "string") return arg;
+    try {
+      const s = stringify(arg);
+      if (s !== undefined) return s;
+    } catch {
+      // Fall through to String() below.
+    }
+    try {
+      return toStr(arg);
+    } catch {
+      return "[unserializable]";
+    }
+  };
+  const record = (...args) => {
+    if (used >= MAX_LOGS) return;
+    let line = "";
+    for (let i = 0; i < args.length; i++) line += (i ? " " : "") + fmt(args[i]);
+    append(line);
+  };
+  return {
+    record,
+    finish: () => {
+      if (used === 0) return "";
+      // Trim trailing incomplete UTF-8 sequence if truncated mid-character.
+      let end = used;
+      while (end > 0 && (buf[end - 1] & 0xc0) === 0x80) end--;
+      if (end > 0) {
+        const lead = buf[end - 1];
+        const need = lead < 0x80 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+        if (used - (end - 1) < need) end--;
+        else end = used;
+      }
+      const s = decode(bytesSubarray(buf, 0, end));
+      return wellFormed(s) ? s : "";
+    },
+  };
+};
+
 export default {
   async fetch(_req, env) {
+    const logger = concatLogs();
+    if (typeof console === "object" && console !== null) {
+      for (const m of ["log", "info", "warn", "error", "debug"]) {
+        try {
+          console[m] = logger.record;
+        } catch {
+          // Ignore non-writable console bindings.
+        }
+      }
+    }
     try {
+      const mod = await import("./program.js");
+      const program = mod && mod.default;
+      if (typeof program !== "function") throw new Reject("program_error", null);
       const value = await program({ api: buildApi(env) });
-      return new Response(stringify({ ok: true, value: value === undefined ? null : value }));
+      const logs = logger.finish();
+      const body = logs.length > 0
+        ? { ok: true, value: value === undefined ? null : value, logs }
+        : { ok: true, value: value === undefined ? null : value };
+      return new Response(stringify(body));
     } catch (e) {
       return new Response(stringify({ ok: false, code: e instanceof Reject ? e.code : "program_error", path: e instanceof Reject ? e.path : null }));
     }

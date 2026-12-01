@@ -214,8 +214,6 @@ control) and the observed filter.
 - Authorization is decided at admission; a revocation between `authorize`
   and the handler's backend access is not re-checked by the broker (the
   handler sees the scope and may re-check).
-- The core digest path (`blitz-core` ingest) still matches a `*` pattern
-  segment against object keys; the broker's own input validation does not.
 - Handlers materialize a result before the broker checks its size; adapters
   must honor `CallContext` limits. The broker itself never allocates a second
   copy to size it.

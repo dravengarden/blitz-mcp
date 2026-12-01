@@ -257,6 +257,46 @@
       "raw_base64": "eyJpZCI6Iv8ifQ==",
       "expect": "reject",
       "reason": "invalid_utf8"
+    },
+    {
+      "id": "wildcard-object-key",
+      "description": "array wildcard * does not match numeric object keys",
+      "operation": "orders.find",
+      "raw": "{\"ids\":{\"0\":1}}",
+      "expect": "reject",
+      "reason": "undeclared_number"
+    },
+    {
+      "id": "wildcard-literal-star-key",
+      "description": "array wildcard * does not match a literal * object key",
+      "operation": "orders.find",
+      "raw": "{\"ids\":{\"*\":1}}",
+      "expect": "reject",
+      "reason": "undeclared_number"
+    },
+    {
+      "id": "bool-for-grammar-field",
+      "description": "boolean rejected at a grammar-declared pointer",
+      "operation": "orders.find",
+      "raw": "{\"limit\":true}",
+      "expect": "reject",
+      "reason": "invalid_argument"
+    },
+    {
+      "id": "array-for-grammar-field",
+      "description": "array rejected at a grammar-declared pointer",
+      "operation": "orders.find",
+      "raw": "{\"limit\":[1]}",
+      "expect": "reject",
+      "reason": "invalid_argument"
+    },
+    {
+      "id": "object-for-grammar-field",
+      "description": "object rejected at a grammar-declared pointer",
+      "operation": "orders.find",
+      "raw": "{\"amount\":{}}",
+      "expect": "reject",
+      "reason": "invalid_argument"
     }
   ]
 }

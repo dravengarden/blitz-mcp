@@ -72,7 +72,8 @@ pub fn ingest(raw: &[u8], numeric: &BTreeMap<String, Grammar>) -> Result<Canon, 
     if !matches!(value, Raw::Obj(_)) {
         return reject("arguments_not_object", "");
     }
-    apply(&value, "/input", numeric)
+    let mut segs = root_segs("/input");
+    apply(&value, &mut segs, numeric)
 }
 
 /// Strictly parse raw bytes once (size, UTF-8, duplicate keys, surrogates,
@@ -101,7 +102,8 @@ pub fn apply_grammar(
     root: &str,
     numeric: &BTreeMap<String, Grammar>,
 ) -> Result<Canon, Reject> {
-    apply(value, root, numeric)
+    let mut segs = root_segs(root);
+    apply(value, &mut segs, numeric)
 }
 
 struct Parser<'a> {
@@ -337,16 +339,57 @@ impl Parser<'_> {
     }
 }
 
+#[derive(Debug, Clone)]
+enum Seg {
+    Key(String),
+    Index(usize),
+}
+
 fn esc(segment: &str) -> String {
     segment.replace('~', "~0").replace('/', "~1")
 }
 
-fn grammar_at(numeric: &BTreeMap<String, Grammar>, path: &str) -> Option<Grammar> {
-    let have: Vec<&str> = path.split('/').skip(1).collect();
+fn unesc(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+fn root_segs(root: &str) -> Vec<Seg> {
+    if root.is_empty() {
+        return Vec::new();
+    }
+    root.split('/')
+        .skip(1)
+        .map(|s| Seg::Key(unesc(s)))
+        .collect()
+}
+
+fn render_path(segs: &[Seg]) -> String {
+    let mut out = String::new();
+    for seg in segs {
+        out.push('/');
+        match seg {
+            Seg::Key(k) => out.push_str(&esc(k)),
+            Seg::Index(i) => out.push_str(&i.to_string()),
+        }
+    }
+    out
+}
+
+/// Match a manifest numeric pointer against typed path segments: `*` matches
+/// array indices only, never an object key (even a numeric-looking key or `*`).
+fn grammar_at(numeric: &BTreeMap<String, Grammar>, segs: &[Seg]) -> Option<Grammar> {
     numeric.iter().find_map(|(pattern, g)| {
-        let want: Vec<&str> = pattern.split('/').skip(1).collect();
-        (want.len() == have.len() && want.iter().zip(&have).all(|(w, h)| *w == "*" || w == h))
-            .then_some(*g)
+        let want: Vec<&str> = if pattern.is_empty() {
+            Vec::new()
+        } else {
+            pattern.split('/').skip(1).collect()
+        };
+        (want.len() == segs.len()
+            && want.iter().zip(segs).all(|(w, h)| match h {
+                Seg::Index(_) => *w == "*",
+                Seg::Key(k) => *w != "*" && unesc(w) == *k,
+            }))
+        .then_some(*g)
     })
 }
 
@@ -367,53 +410,75 @@ fn is_decimal(s: &str) -> bool {
     is_int_token(int) && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn apply(v: &Raw, path: &str, numeric: &BTreeMap<String, Grammar>) -> Result<Canon, Reject> {
+fn apply(
+    v: &Raw,
+    segs: &mut Vec<Seg>,
+    numeric: &BTreeMap<String, Grammar>,
+) -> Result<Canon, Reject> {
+    if matches!(v, Raw::Bool(_) | Raw::Arr(_) | Raw::Obj(_)) && grammar_at(numeric, segs).is_some()
+    {
+        return reject("invalid_argument", render_path(segs));
+    }
     Ok(match v {
         Raw::Null => Canon::Null,
         Raw::Bool(b) => Canon::Bool(*b),
-        Raw::Num(token) => match grammar_at(numeric, path) {
-            None => return reject("undeclared_number", path),
+        Raw::Num(token) => match grammar_at(numeric, segs) {
+            None => return reject("undeclared_number", render_path(segs)),
             Some(Grammar::DecimalString | Grammar::IdString) => {
-                return reject("number_for_string_field", path);
+                return reject("number_for_string_field", render_path(segs));
             }
-            Some(Grammar::ProtocolNumber) => return reject("protocol_number_not_digestible", path),
+            Some(Grammar::ProtocolNumber) => {
+                return reject("protocol_number_not_digestible", render_path(segs));
+            }
             Some(Grammar::Int53) => {
                 if !is_int_token(token) {
-                    return reject("not_int53", path);
+                    return reject("not_int53", render_path(segs));
                 }
                 if token == "-0" {
-                    return reject("negative_zero", path);
+                    return reject("negative_zero", render_path(segs));
                 }
                 let magnitude: u64 = token.trim_start_matches('-').parse().unwrap_or(u64::MAX);
                 if magnitude > INT53 {
-                    return reject("int53_out_of_range", path);
+                    return reject("int53_out_of_range", render_path(segs));
                 }
                 Canon::Int(token.parse().unwrap_or_default())
             }
         },
         Raw::Str(s) => {
-            match grammar_at(numeric, path) {
+            match grammar_at(numeric, segs) {
                 Some(Grammar::DecimalString) if !is_decimal(s) => {
-                    return reject("not_decimal_string", path);
+                    return reject("not_decimal_string", render_path(segs));
                 }
-                Some(Grammar::IdString) if s.len() > 128 => return reject("id_too_long", path),
-                Some(Grammar::Int53) => return reject("string_for_number_field", path),
+                Some(Grammar::IdString) if s.len() > 128 => {
+                    return reject("id_too_long", render_path(segs));
+                }
+                Some(Grammar::Int53) => {
+                    return reject("string_for_number_field", render_path(segs));
+                }
                 _ => {}
             }
             Canon::Str(s.clone())
         }
-        Raw::Arr(items) => Canon::Arr(
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, x)| apply(x, &format!("{path}/{i}"), numeric))
-                .collect::<Result<_, _>>()?,
-        ),
-        Raw::Obj(map) => Canon::Obj(
-            map.iter()
-                .map(|(k, x)| Ok((k.clone(), apply(x, &format!("{path}/{}", esc(k)), numeric)?)))
-                .collect::<Result<_, Reject>>()?,
-        ),
+        Raw::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, x) in items.iter().enumerate() {
+                segs.push(Seg::Index(i));
+                let item = apply(x, segs, numeric);
+                segs.pop();
+                out.push(item?);
+            }
+            Canon::Arr(out)
+        }
+        Raw::Obj(map) => {
+            let mut out = BTreeMap::new();
+            for (k, x) in map {
+                segs.push(Seg::Key(k.clone()));
+                let item = apply(x, segs, numeric);
+                segs.pop();
+                out.insert(k.clone(), item?);
+            }
+            Canon::Obj(out)
+        }
     })
 }
 

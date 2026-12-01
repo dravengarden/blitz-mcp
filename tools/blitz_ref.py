@@ -65,41 +65,61 @@ def _esc(segment: str) -> str:
     return segment.replace("~", "~0").replace("/", "~1")
 
 
-def _match(pattern: str, path: str) -> bool:
-    want = pattern.split("/")[1:]
-    have = path.split("/")[1:]
-    return len(want) == len(have) and all(w in ("*", h) for w, h in zip(want, have))
+def _unesc(segment: str) -> str:
+    return segment.replace("~1", "/").replace("~0", "~")
 
 
-def _apply_grammar(value, path, numeric):
+def _render_path(segs: tuple[str | int, ...]) -> str:
+    return "".join(f"/{s if isinstance(s, int) else _esc(s)}" for s in segs)
+
+
+def _match(pattern: str, segs: tuple[str | int, ...]) -> bool:
+    want = pattern.split("/")[1:] if pattern else []
+    if len(want) != len(segs):
+        return False
+    for w, h in zip(want, segs):
+        if isinstance(h, int) and not isinstance(h, bool):
+            if w != "*":
+                return False
+        else:
+            if w == "*" or _unesc(w) != h:
+                return False
+    return True
+
+
+def _apply_grammar(value, segs: tuple[str | int, ...], numeric):
+    grammar = next((g for p, g in numeric.items() if _match(p, segs)), None)
+    if isinstance(value, (bool, dict, list)) and grammar is not None:
+        raise Reject("invalid_argument", _render_path(segs))
     if isinstance(value, Num):
-        grammar = next((g for p, g in numeric.items() if _match(p, path)), None)
         if grammar is None:
-            raise Reject("undeclared_number", path)
+            raise Reject("undeclared_number", _render_path(segs))
         if grammar != "int53":
-            raise Reject("number_for_string_field" if grammar in ("decimal_string", "id_string") else "protocol_number_not_digestible", path)
+            raise Reject(
+                "number_for_string_field" if grammar in ("decimal_string", "id_string") else "protocol_number_not_digestible",
+                _render_path(segs),
+            )
         token = value.token
         if not _INT_RE.fullmatch(token):
-            raise Reject("not_int53", path)
+            raise Reject("not_int53", _render_path(segs))
         if token == "-0":
-            raise Reject("negative_zero", path)
+            raise Reject("negative_zero", _render_path(segs))
         number = int(token)
         if abs(number) > INT53:
-            raise Reject("int53_out_of_range", path)
+            raise Reject("int53_out_of_range", _render_path(segs))
         return number
     if isinstance(value, str):
-        grammar = next((g for p, g in numeric.items() if _match(p, path)), None)
         if grammar == "decimal_string" and not _DEC_RE.fullmatch(value):
-            raise Reject("not_decimal_string", path)
+            raise Reject("not_decimal_string", _render_path(segs))
         if grammar == "id_string" and len(value.encode()) > 128:
-            raise Reject("id_too_long", path)
+            raise Reject("id_too_long", _render_path(segs))
         if grammar == "int53":
-            raise Reject("string_for_number_field", path)
+            raise Reject("string_for_number_field", _render_path(segs))
         return value
     if isinstance(value, dict):
-        return {k: _apply_grammar(v, f"{path}/{_esc(k)}", numeric) for k, v in value.items()}
+        return {k: _apply_grammar(v, segs + (k,), numeric) for k, v in value.items()}
     if isinstance(value, list):
-        return [_apply_grammar(v, f"{path}/{i}", numeric) for i, v in enumerate(value)]
+        return [_apply_grammar(v, segs + (i,), numeric) for i, v in enumerate(value)]
     return value
 
 
@@ -126,7 +146,7 @@ def ingest(raw: bytes, numeric: dict[str, str]) -> dict:
     if not isinstance(value, dict):
         raise Reject("arguments_not_object")
     _check_strings(value, "", 1)
-    return _apply_grammar(value, "/input", numeric)
+    return _apply_grammar(value, ("input",), numeric)
 
 
 def jcs(value) -> str:

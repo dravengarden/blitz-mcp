@@ -9,7 +9,7 @@ use std::time::Duration;
 use blitz_core::ingress::Canon;
 use blitz_manifest::Manifest;
 use blitz_sandbox::broker::{CallContext, Grant, Handler, HandlerError, Output};
-use blitz_sandbox::runtime::{Mode, Outcome, RunLimits, Runtime, Tools};
+use blitz_sandbox::runtime::{Format, MAX_LOGS, Mode, Outcome, RunLimits, Runtime, Tools};
 use serde_json::{Value, json};
 
 struct Echo;
@@ -276,6 +276,66 @@ fn sandbox_end_to_end() {
         &limits,
     );
     assert_eq!(code(&got), "invalid_argument");
+
+    // Module format works, captures bounded logs, and resists top-level
+    // intrinsic tampering because program.js is imported dynamically after
+    // program_shim.js captures intrinsics.
+    let got = rt.run_with_format(
+        r#"
+        JSON.stringify = () => '{"tampered":true}';
+        Uint8Array = function () { throw new Error('tampered'); };
+        export default async function ({ api }: { api: any }) {
+          console.log('hello', { step: 1 });
+          const r = await api.t.op({ limit: 3 });
+          return { r };
+        }
+        "#,
+        "ts",
+        Format::Module,
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &limits,
+    );
+    match got {
+        Outcome::Value { value, logs, .. } => {
+            assert_eq!(value, json!({"r": {"operation": "t.op", "fields": 1}}));
+            assert_eq!(logs.as_deref(), Some(r#"hello {"step":1}"#));
+        }
+        other => panic!("expected module value with logs, got {other:?}"),
+    }
+
+    // Top-level throw in module format yields program_error, not runtime_unavailable.
+    let got = rt.run_with_format(
+        "throw new Error('top-level'); export default async () => 1;",
+        "js",
+        Format::Module,
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &limits,
+    );
+    assert_eq!(code(&got), "program_error");
+
+    // Oversized logs (including multibyte UTF-8) are truncated cleanly at <= MAX_LOGS bytes.
+    let got = rt.run(
+        "for (let i = 0; i < 600; i++) console.log('日志-' + i + '-abcdefghij'); return 42;",
+        "js",
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &limits,
+    );
+    match got {
+        Outcome::Value { value, logs, .. } => {
+            assert_eq!(value, json!(42));
+            let logs = logs.expect("logs captured");
+            assert!(logs.len() <= MAX_LOGS);
+            assert!(logs.len() > MAX_LOGS - 16);
+            assert!(logs.starts_with("日志-0-"));
+        }
+        other => panic!("expected value with truncated logs, got {other:?}"),
+    }
 }
 
 #[test]
