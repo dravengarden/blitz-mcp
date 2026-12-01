@@ -7,7 +7,7 @@
 //! verdict per stdout line, correlated by `id`.
 
 use std::io::{BufRead, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -80,21 +80,33 @@ fn main() {
     let mut out = std::io::stdout().lock();
     // This executable implements `--launch`; its identity is pinned by init.
     let launcher = std::env::current_exe();
-    let mut sup =
-        match launcher
-            .map_err(|_| "launcher_unavailable")
-            .and_then(|l| match args.as_slice() {
-                [f1, bwrap, f2, root] if f1 == "--bwrap" && f2 == "--run-root" => {
-                    Delegated::init(&l, Path::new(bwrap), Path::new(root))
-                }
-                _ => Err("usage"),
-            }) {
-            Ok(s) => s,
-            Err(code) => {
-                let _ = writeln!(out, "{}", json!({"ready": false, "error": code}));
-                std::process::exit(1);
+    let mut sup = match launcher.map_err(|_| "launcher_unavailable").and_then(|l| {
+        let mut bwrap: Option<&str> = None;
+        let mut root: Option<&str> = None;
+        let mut tools: Vec<PathBuf> = Vec::new();
+        let mut i = 0;
+        while i < args.len() {
+            match (args[i].as_str(), args.get(i + 1).map(String::as_str)) {
+                ("--bwrap", Some(v)) if bwrap.is_none() => bwrap = Some(v),
+                ("--run-root", Some(v)) if root.is_none() => root = Some(v),
+                ("--tool", Some(v)) => tools.push(PathBuf::from(v)),
+                _ => return Err("usage"),
             }
-        };
+            i += 2;
+        }
+        match (bwrap, root) {
+            (Some(bwrap), Some(root)) => {
+                Delegated::init_with_tools(&l, Path::new(bwrap), Path::new(root), &tools)
+            }
+            _ => Err("usage"),
+        }
+    }) {
+        Ok(s) => s,
+        Err(code) => {
+            let _ = writeln!(out, "{}", json!({"ready": false, "error": code}));
+            std::process::exit(1);
+        }
+    };
     let _ = writeln!(out, "{}", json!({"ready": true}));
     let _ = out.flush();
     let cancelled = Arc::new(AtomicU64::new(0));

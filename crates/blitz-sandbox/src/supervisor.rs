@@ -27,6 +27,7 @@
 //! repeated kills reach only the original group, and a directory is removed
 //! only while its path still names that same group.
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -93,13 +94,129 @@ fn plain_absolute(p: &Path) -> Option<String> {
     ok.then(|| p.to_str().map(str::to_owned)).flatten()
 }
 
+/// Resolved read-only mounts and shared-library binds for one tool executable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolClosure {
+    pub ro: Vec<PathBuf>,
+    pub binds: Vec<(PathBuf, PathBuf)>,
+}
+
+const SYSTEM_LIB_ROOTS: &[&str] = &["/lib", "/lib64", "/usr/lib", "/usr/lib64"];
+
+fn is_system_lib_path(path: &Path) -> bool {
+    SYSTEM_LIB_ROOTS
+        .iter()
+        .any(|root| path != Path::new(root) && path.starts_with(root))
+}
+
+fn parse_ldd_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with("linux-vdso")
+            || line.starts_with("linux-gate")
+            || line.contains("statically linked")
+            || line.contains("not a dynamic executable")
+        {
+            continue;
+        }
+        if line.contains("=> not found") {
+            return None;
+        }
+        let candidate = if let Some((_, rhs)) = line.split_once("=>") {
+            rhs.split_whitespace().next()
+        } else {
+            line.split_whitespace().next()
+        };
+        let Some(path_str) = candidate.filter(|p| p.starts_with('/')) else {
+            continue;
+        };
+        let p = PathBuf::from(path_str);
+        if plain_absolute(&p).is_none() || !is_system_lib_path(&p) {
+            return None;
+        }
+        out.push(p);
+    }
+    Some(out)
+}
+
+/// Resolve the minimal read-only mount closure for one native ELF tool:
+/// - Nix store tools (`/nix/store/...`) use `nix-store -qR`.
+/// - Non-Nix FHS Linux tools pin the canonical executable itself plus only the
+///   exact system ELF shared libraries reported by `ldd`.
+pub fn resolve_tool_closure(path: &Path) -> Option<ToolClosure> {
+    let canon = std::fs::canonicalize(path).ok()?;
+    let file = std::fs::File::open(&canon).ok()?;
+    if !is_elf(&file) {
+        return None;
+    }
+    if canon.starts_with("/nix/store/") {
+        let out = Command::new("nix-store")
+            .arg("-qR")
+            .arg(&canon)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let ro: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(PathBuf::from)
+            .collect();
+        let covers = ro.iter().any(|p| canon.starts_with(p));
+        return (covers && ro.iter().all(|p| p.starts_with("/nix/store/"))).then_some(
+            ToolClosure {
+                ro,
+                binds: Vec::new(),
+            },
+        );
+    }
+    let out = Command::new("ldd")
+        .env("LC_ALL", "C")
+        .arg(&canon)
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let static_bin = stdout.contains("not a dynamic executable")
+        || stderr.contains("not a dynamic executable")
+        || stdout.contains("statically linked")
+        || stderr.contains("statically linked");
+    let mut binds = BTreeSet::new();
+    if !static_bin {
+        if !out.status.success() {
+            return None;
+        }
+        for dst in parse_ldd_paths(&stdout)? {
+            let src = std::fs::canonicalize(&dst).ok()?;
+            if !is_system_lib_path(&src) {
+                return None;
+            }
+            let lib = std::fs::File::open(&src).ok()?;
+            if !is_elf_image(&lib) {
+                return None;
+            }
+            binds.insert((src, dst));
+        }
+    }
+    Some(ToolClosure {
+        ro: vec![canon],
+        binds: binds.into_iter().collect(),
+    })
+}
+
 /// Which host objects a stage may mount. Read-only tool mounts must be
-/// canonical store paths; binds may only place run files (inside the run
-/// root) at the fixed run locations, or the host CA bundle at its path.
+/// canonical store paths or startup-pinned tool executables; binds may only
+/// place run files (inside the run root) at the fixed run locations, the host
+/// CA bundle at its path, or startup-pinned ELF shared libraries.
 pub struct MountPolicy {
     pub store: PathBuf,
     pub run_root: PathBuf,
     pub ca: Option<PathBuf>,
+    pub allowed_ro: BTreeSet<PathBuf>,
+    pub allowed_binds: BTreeSet<(PathBuf, PathBuf)>,
 }
 
 /// Fixed in-sandbox locations for run files.
@@ -119,11 +236,11 @@ impl MountPolicy {
         let ro = stage
             .ro
             .iter()
-            .all(|m| Self::canonical_within(m, &self.store));
+            .all(|m| Self::canonical_within(m, &self.store) || self.allowed_ro.contains(m));
         let binds = stage.binds.iter().all(|(src, dst)| match dst.to_str() {
             Some(RUN_FILES | BROKER_SOCKET) => Self::canonical_within(src, &self.run_root),
             Some(CA_BUNDLE) => self.ca.as_deref() == Some(src.as_path()),
-            _ => false,
+            _ => self.allowed_binds.contains(&(src.clone(), dst.clone())),
         });
         // The command must come from a mounted tool closure.
         let command = stage
@@ -169,7 +286,7 @@ impl Stage {
 /// little-endian, `ET_EXEC`/`ET_DYN`, this machine, with an execute bit (a
 /// script would run through an interpreter that cannot reopen a
 /// close-on-exec descriptor path; a foreign image through a binfmt handler).
-fn is_elf(file: &std::fs::File) -> bool {
+fn is_elf_image(file: &std::fs::File) -> bool {
     #[cfg(target_arch = "x86_64")]
     const MACHINE: u16 = 62;
     #[cfg(target_arch = "aarch64")]
@@ -180,13 +297,19 @@ fn is_elf(file: &std::fs::File) -> bool {
     let read = rustix::io::pread(file, &mut h, 0).is_ok_and(|n| n == h.len());
     let e_type = u16::from_le_bytes([h[16], h[17]]);
     let e_machine = u16::from_le_bytes([h[18], h[19]]);
-    let exec = file.metadata().is_ok_and(|m| m.mode() & 0o111 != 0);
-    read && h[..4] == *b"\x7fELF"
+    let regular = file.metadata().is_ok_and(|m| m.is_file());
+    regular
+        && read
+        && h[..4] == *b"\x7fELF"
         && h[4] == 2
         && h[5] == 1
         && matches!(e_type, 2 | 3)
         && e_machine == MACHINE
-        && exec
+}
+
+fn is_elf(file: &std::fs::File) -> bool {
+    let exec = file.metadata().is_ok_and(|m| m.mode() & 0o111 != 0);
+    is_elf_image(file) && exec
 }
 
 /// CLOCK_MONOTONIC in nanoseconds; shared by all processes on the host, so
@@ -572,6 +695,15 @@ impl Delegated {
     /// `launcher` is the trusted executable implementing `--launch`; its
     /// identity is recorded now and every launch refuses a changed file.
     pub fn init(launcher: &Path, bwrap: &Path, run_root: &Path) -> Result<Self, &'static str> {
+        Self::init_with_tools(launcher, bwrap, run_root, &[])
+    }
+
+    pub fn init_with_tools(
+        launcher: &Path,
+        bwrap: &Path,
+        run_root: &Path,
+        tools: &[PathBuf],
+    ) -> Result<Self, &'static str> {
         let bwrap = std::fs::canonicalize(bwrap).map_err(|_| "bwrap_unavailable")?;
         let bwrap: std::os::fd::OwnedFd = rustix::fs::open(&bwrap, OFlags::RDONLY, Mode::empty())
             .map_err(|_| "bwrap_unavailable")?;
@@ -581,10 +713,25 @@ impl Delegated {
         }
         drop(bwrap_file);
         let run_root = std::fs::canonicalize(run_root).map_err(|_| "run_root_unavailable")?;
+        let mut allowed_ro = BTreeSet::new();
+        let mut allowed_binds = BTreeSet::new();
+        for tool in tools {
+            let closure = resolve_tool_closure(tool).ok_or("tool_closure_unavailable")?;
+            for ro in closure.ro {
+                if !ro.starts_with("/nix/store/") {
+                    allowed_ro.insert(ro);
+                }
+            }
+            for bind in closure.binds {
+                allowed_binds.insert(bind);
+            }
+        }
         let mounts = MountPolicy {
             store: PathBuf::from("/nix/store"),
             run_root,
             ca: std::fs::canonicalize(CA_BUNDLE).ok(),
+            allowed_ro,
+            allowed_binds,
         };
         let launcher = std::fs::canonicalize(launcher).map_err(|_| "launcher_unavailable")?;
         let launcher_id = file_id(&launcher).ok_or("launcher_unavailable")?;
@@ -1031,6 +1178,8 @@ mod tests {
                 store: root.join("store"),
                 run_root: root.join("runs"),
                 ca: None,
+                allowed_ro: BTreeSet::new(),
+                allowed_binds: BTreeSet::new(),
             };
             Self { root, policy }
         }
@@ -1129,5 +1278,59 @@ mod tests {
         let script = f.root.join("script");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         assert!(!is_elf(&std::fs::File::open(&script).unwrap()));
+    }
+
+    #[test]
+    fn fhs_pinned_tool_and_libs_are_allowed_while_unpinned_paths_are_rejected() {
+        let mut f = Fixture::new();
+        let tool = f.root.join("elsewhere/workerd");
+        let lib_src = f.root.join("elsewhere/libc.so.6");
+        std::fs::write(&tool, b"").unwrap();
+        std::fs::write(&lib_src, b"").unwrap();
+        let lib_dst = PathBuf::from("/usr/lib/x86_64-linux-gnu/libc.so.6");
+        f.policy.allowed_ro.insert(tool.clone());
+        f.policy
+            .allowed_binds
+            .insert((lib_src.clone(), lib_dst.clone()));
+
+        let ok_stage = Stage {
+            ro: vec![tool.clone()],
+            binds: vec![(lib_src.clone(), lib_dst.clone())],
+            command: vec![tool.display().to_string(), "--version".into()],
+        };
+        assert!(ok_stage.argv("/proc/self/fd/7", &f.policy).is_some());
+
+        // Unpinned bind destination or source is rejected.
+        let bad_bind = Stage {
+            ro: vec![tool.clone()],
+            binds: vec![(lib_src, PathBuf::from("/etc/passwd"))],
+            command: vec![tool.display().to_string()],
+        };
+        assert!(bad_bind.argv("/proc/self/fd/7", &f.policy).is_none());
+
+        // Unpinned tool binary is rejected.
+        let other = f.root.join("elsewhere/other");
+        std::fs::write(&other, b"").unwrap();
+        let bad_tool = Stage {
+            ro: vec![other.clone()],
+            binds: vec![],
+            command: vec![other.display().to_string()],
+        };
+        assert!(bad_tool.argv("/proc/self/fd/7", &f.policy).is_none());
+    }
+
+    #[test]
+    fn ldd_parser_extracts_only_system_libs_and_rejects_missing_or_foreign() {
+        let sample = "\tlinux-vdso.so.1 (0x00007fff)\n\tlibm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x1)\n\t/lib64/ld-linux-x86-64.so.2 (0x2)\n";
+        let libs = parse_ldd_paths(sample).unwrap();
+        assert_eq!(
+            libs,
+            vec![
+                PathBuf::from("/usr/lib/x86_64-linux-gnu/libm.so.6"),
+                PathBuf::from("/lib64/ld-linux-x86-64.so.2"),
+            ]
+        );
+        assert!(parse_ldd_paths("\tlibfoo.so => not found\n").is_none());
+        assert!(parse_ldd_paths("\tlibfoo.so => /tmp/evil.so (0x1)\n").is_none());
     }
 }

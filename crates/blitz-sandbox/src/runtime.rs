@@ -34,7 +34,7 @@ use crate::b64;
 use crate::broker::{
     Broker, CallContext, Capacity, Handler, HandlerError, Output, Settlement, Stats, read_ops,
 };
-use crate::supervisor::{MAX_HORIZON, monotonic_ns};
+use crate::supervisor::{MAX_HORIZON, ToolClosure, monotonic_ns, resolve_tool_closure};
 
 const PROGRAM_SHIM: &str = include_str!("../js/program_shim.js");
 const GATEWAY: &str = include_str!("../js/gateway.js");
@@ -226,22 +226,31 @@ struct SupervisorLink {
 }
 
 impl SupervisorLink {
-    fn start(path: &Path, bwrap: &Path, run_root: &Path) -> Result<Self, String> {
-        let mut child = Command::new("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "-p",
-                "Delegate=yes",
-                "--slice=blitz.slice",
-                "--",
-            ])
-            .arg(path)
-            .arg("--bwrap")
-            .arg(bwrap)
-            .arg("--run-root")
-            .arg(run_root)
+    fn start(
+        path: &Path,
+        bwrap: &Path,
+        run_root: &Path,
+        pinned_tools: &[&Path],
+    ) -> Result<Self, String> {
+        let mut cmd = Command::new("systemd-run");
+        cmd.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "-p",
+            "Delegate=yes",
+            "--slice=blitz.slice",
+            "--",
+        ])
+        .arg(path)
+        .arg("--bwrap")
+        .arg(bwrap)
+        .arg("--run-root")
+        .arg(run_root);
+        for tool in pinned_tools {
+            cmd.arg("--tool").arg(tool);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -361,8 +370,8 @@ pub struct Runtime {
     tools: Tools,
     sup: SupervisorLink,
     root: PathBuf,
-    workerd_mounts: Vec<PathBuf>,
-    esbuild_mounts: Vec<PathBuf>,
+    workerd_closure: ToolClosure,
+    esbuild_closure: ToolClosure,
     ca: Option<PathBuf>,
     /// Broker connections and unsettled backend work across all runs.
     capacity: Arc<Capacity>,
@@ -461,25 +470,6 @@ impl Drop for RunDir {
     fn drop(&mut self) {
         remove_run(&self.0);
     }
-}
-
-/// Store closure of a tool; the sandbox mounts only these paths.
-fn closure(path: &Path) -> Option<Vec<PathBuf>> {
-    let out = Command::new("nix-store")
-        .arg("-qR")
-        .arg(path)
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(PathBuf::from)
-        .collect();
-    let covers = paths.iter().any(|p| path.starts_with(p));
-    (covers && paths.iter().all(|p| p.starts_with("/nix/store/"))).then_some(paths)
 }
 
 fn random_hex(bytes: usize) -> Option<String> {
@@ -623,9 +613,10 @@ impl Runtime {
         if root.as_os_str().len() + 24 > 100 {
             return Err("run_root: path too long for Unix sockets".into());
         }
-        let (Some(workerd_mounts), Some(esbuild_mounts)) =
-            (closure(&tools.workerd), closure(&tools.esbuild))
-        else {
+        let (Some(workerd_closure), Some(esbuild_closure)) = (
+            resolve_tool_closure(&tools.workerd),
+            resolve_tool_closure(&tools.esbuild),
+        ) else {
             return Err("runtime_unavailable: closure_unavailable".into());
         };
         sweep_stale_runs(&root);
@@ -634,7 +625,12 @@ impl Runtime {
         let baseline = std::fs::read_to_string("/proc/thread-self/status")
             .ok()
             .and_then(|s| crate::seccomp::filter_count(&s));
-        let mut sup = SupervisorLink::start(&tools.supervisor, &tools.bwrap, &root)?;
+        let mut sup = SupervisorLink::start(
+            &tools.supervisor,
+            &tools.bwrap,
+            &root,
+            &[tools.workerd.as_path(), tools.esbuild.as_path()],
+        )?;
         let ready = sup.recv(Duration::from_secs(15), None);
         if ready["ready"] != true {
             sup.detach();
@@ -642,8 +638,8 @@ impl Runtime {
         }
         let mut rt = Self {
             ca: std::fs::canonicalize("/etc/ssl/certs/ca-certificates.crt").ok(),
-            workerd_mounts,
-            esbuild_mounts,
+            workerd_closure,
+            esbuild_closure,
             tools,
             sup,
             root,
@@ -690,7 +686,7 @@ impl Runtime {
     /// must report seccomp filter mode with at least one filter.
     fn seccomp_probe(&mut self, baseline: u32) -> bool {
         let argv = self.bwrap(
-            &self.esbuild_mounts,
+            &self.esbuild_closure,
             &[],
             &[
                 self.tools.esbuild.display().to_string(),
@@ -900,14 +896,21 @@ impl Runtime {
 
     /// A stage description; the supervisor builds the bubblewrap command
     /// line (fixed containment options, read-only mounts only) from it.
-    fn bwrap(&self, mounts: &[PathBuf], binds: &[(PathBuf, &str)], cmd: &[String]) -> Value {
-        let unique: BTreeSet<&PathBuf> = mounts.iter().collect();
+    fn bwrap(&self, closure: &ToolClosure, binds: &[(PathBuf, &str)], cmd: &[String]) -> Value {
+        let unique: BTreeSet<&PathBuf> = closure.ro.iter().collect();
+        let mut all_binds: Vec<Value> = closure
+            .binds
+            .iter()
+            .map(|(src, dst)| json!([src.display().to_string(), dst.display().to_string()]))
+            .collect();
+        all_binds.extend(
+            binds
+                .iter()
+                .map(|(src, dst)| json!([src.display().to_string(), dst])),
+        );
         json!({
             "ro": unique.iter().map(|m| m.display().to_string()).collect::<Vec<_>>(),
-            "binds": binds
-                .iter()
-                .map(|(src, dst)| json!([src.display().to_string(), dst]))
-                .collect::<Vec<_>>(),
+            "binds": all_binds,
             "command": cmd,
         })
     }
@@ -1010,7 +1013,7 @@ impl Runtime {
             Format::Module => program.to_owned(),
         };
         let argv = self.bwrap(
-            &self.esbuild_mounts,
+            &self.esbuild_closure,
             &[],
             &[
                 self.tools.esbuild.display().to_string(),
@@ -1119,7 +1122,7 @@ impl Runtime {
             binds.push((ca.clone(), "/etc/ssl/certs/ca-certificates.crt"));
         }
         let argv = self.bwrap(
-            &self.workerd_mounts,
+            &self.workerd_closure,
             &binds,
             &[
                 self.tools.workerd.display().to_string(),
@@ -1232,7 +1235,7 @@ const config :Workerd.Config = (
   services = [
     (name = "runner", worker = (
       modules = [(name = "runner.js", esModule = embed "runner.js")],
-      compatibilityDate = "2026-11-01",
+      compatibilityDate = "2026-10-01",
       globalOutbound = "none",
       bindings = [
         (name = "PROGRAM", service = "program"),
@@ -1247,13 +1250,13 @@ const config :Workerd.Config = (
         (name = "program.js", esModule = embed "program.js"),
         (name = "operations.json", json = embed "operations.json"),
       ],
-      compatibilityDate = "2026-11-01",
+      compatibilityDate = "2026-10-01",
       globalOutbound = "none",
       bindings = [(name = "GATEWAY", service = "gateway")],
     )),
     (name = "gateway", worker = (
       modules = [(name = "gateway.js", esModule = embed "gateway.js")],
-      compatibilityDate = "2026-11-01",
+      compatibilityDate = "2026-10-01",
       globalOutbound = "none",
       bindings = [
         (name = "BROKER", service = "broker"),
