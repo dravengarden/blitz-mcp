@@ -62,6 +62,17 @@ def check_errors() -> None:
         fail("errors.json: duplicate codes")
 
 
+def check_packaged_spec() -> None:
+    pairs = [
+        ("spec/tools/status.json", "crates/blitz-server/spec/status.json"),
+        ("spec/tools/read.json", "crates/blitz-server/spec/read.json"),
+        ("spec/errors.json", "crates/blitz-server/spec/errors.json"),
+    ]
+    for canonical, packaged in pairs:
+        if (ROOT / canonical).read_bytes() != (ROOT / packaged).read_bytes():
+            fail(f"{packaged}: drifted from {canonical}")
+
+
 def check_encoding() -> None:
     doc = load(ROOT / "spec" / "vectors" / "encoding" / "v1.json")
     numeric = doc["numeric"]
@@ -92,6 +103,7 @@ def main() -> int:
     print(f"json documents: {len(docs)}")
     check_tools()
     check_errors()
+    check_packaged_spec()
     check_encoding()
     check_decision()
     for message in failures:

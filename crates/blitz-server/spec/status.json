@@ -1,0 +1,65 @@
+{
+  "name": "status",
+  "description": "Server state, help revision and your grant. Cheap; no program.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": [
+      "server_revision",
+      "help_revision",
+      "features",
+      "grant"
+    ],
+    "properties": {
+      "server_revision": {
+        "type": "string"
+      },
+      "help_revision": {
+        "type": "string"
+      },
+      "features": {
+        "type": "object",
+        "description": "Enabled features for the caller's protocol era",
+        "additionalProperties": {
+          "type": "boolean"
+        }
+      },
+      "grant": {
+        "type": "object",
+        "required": [
+          "mode",
+          "revision"
+        ],
+        "properties": {
+          "mode": {
+            "enum": [
+              "read",
+              "read_execute"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "idempotentHint": true
+  }
+}

@@ -36,9 +36,9 @@ use rmcp::model::{
 #[cfg(feature = "rmcp")]
 use rmcp::service::{RequestContext, RoleServer};
 
-const STATUS_TOOL: &str = include_str!("../../../spec/tools/status.json");
-const READ_TOOL: &str = include_str!("../../../spec/tools/read.json");
-const ERRORS: &str = include_str!("../../../spec/errors.json");
+const STATUS_TOOL: &str = include_str!("../spec/status.json");
+const READ_TOOL: &str = include_str!("../spec/read.json");
+const ERRORS: &str = include_str!("../spec/errors.json");
 const MAX_PROGRAM: usize = 32 * 1024;
 const MAX_HELP_TOPIC: usize = 128;
 
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn status_follows_the_current_grant_revision() {
         let manifest =
-            blitz_manifest::parse(include_bytes!("../../../examples/commerce/manifest.json"))
+            blitz_manifest::parse(br#"{"manifest_version":"1","server":{"name":"test","revision":"1"},"operations":[]}"#)
                 .unwrap();
         let live = Live(RwLock::new(grant("1", &["tenant:A"])));
         let s = status_payload(&manifest, &live.current());
