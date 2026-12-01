@@ -706,8 +706,25 @@ impl Delegated {
 
     /// Launch `argv` into a fresh run cgroup and supervise it to one verdict.
     pub fn run(&mut self, stage: &Stage, stdin: &[u8], limits: &Limits) -> Verdict {
+        self.run_cancellable(stage, stdin, limits, &|| false)
+    }
+
+    /// Launch `argv` into a fresh run cgroup and supervise it to one verdict,
+    /// checking `cancelled` before launch, at the launch barrier, while
+    /// waiting, and before result release. Cancelled runs are killed and
+    /// confirmed recursively empty before returning [`Verdict::Deadline`].
+    pub fn run_cancellable(
+        &mut self,
+        stage: &Stage,
+        stdin: &[u8],
+        limits: &Limits,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Verdict {
         if !self.healthy() {
             return Verdict::ContainmentFailure("supervisor_unhealthy");
+        }
+        if cancelled() {
+            return Verdict::Deadline;
         }
         let now = monotonic_ns();
         if limits.deadline_ns > now.saturating_add(MAX_HORIZON.as_nanos() as u64) {
@@ -777,6 +794,7 @@ impl Delegated {
             stdin,
             limits,
             deadline,
+            cancelled,
             &mut self.orphans,
         );
         let _ = watchdog.kill();
@@ -795,7 +813,9 @@ impl Delegated {
             self.healthy = false;
         }
         match candidate {
-            Verdict::Completed { .. } if Instant::now() >= deadline => Verdict::Deadline,
+            Verdict::Completed { .. } if Instant::now() >= deadline || cancelled() => {
+                Verdict::Deadline
+            }
             v => v,
         }
     }
@@ -862,6 +882,7 @@ fn arm_watchdog(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_and_wait(
     launcher: &Path,
     group: &Group,
@@ -869,6 +890,7 @@ fn launch_and_wait(
     stdin: &[u8],
     limits: &Limits,
     deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
     orphans: &mut Vec<Child>,
 ) -> Verdict {
     let procs = group.path.join("cgroup.procs");
@@ -892,23 +914,27 @@ fn launch_and_wait(
     };
     let pid = child.id().to_string();
 
-    // Launch barrier: release only once the launcher is inside the run group.
+    // Launch barrier: release only once the launcher is inside the run group
+    // and neither deadline nor cooperative cancellation has fired.
     let placed = loop {
+        if cancelled() || Instant::now() >= deadline {
+            break false;
+        }
         if group.contains(&pid) {
             break true;
         }
-        if Instant::now() >= deadline || matches!(child.try_wait(), Ok(Some(_))) {
+        if matches!(child.try_wait(), Ok(Some(_))) {
             break false;
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    if !placed || Instant::now() >= deadline {
+    if !placed || cancelled() || Instant::now() >= deadline {
         let _ = child.kill();
         if !reap(&mut child) {
             orphans.push(child);
             return Verdict::ContainmentFailure("launcher_not_reaped");
         }
-        return if Instant::now() >= deadline {
+        return if cancelled() || Instant::now() >= deadline {
             Verdict::Deadline
         } else {
             Verdict::ContainmentFailure("placement")
@@ -935,7 +961,7 @@ fn launch_and_wait(
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() >= deadline => break None,
+            Ok(None) if Instant::now() >= deadline || cancelled() => break None,
             Ok(None) => std::thread::sleep(Duration::from_millis(2)),
             Err(_) => break None,
         }

@@ -8,6 +8,8 @@
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -31,8 +33,9 @@ enum Control {
 }
 
 /// Read bounded control lines on their own thread, so cleanup is driven by
-/// a timer rather than by control traffic.
-fn control_reader() -> mpsc::Receiver<Control> {
+/// a timer and out-of-band `{"cancel": id}` signals interrupt an active run
+/// without waiting for the main loop to finish.
+fn control_reader(cancelled: Arc<AtomicU64>) -> mpsc::Receiver<Control> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -47,7 +50,16 @@ fn control_reader() -> mpsc::Receiver<Control> {
                 Ok(_) if line.len() as u64 > MAX_REQUEST || line.last() != Some(&b'\n') => {
                     Control::Invalid
                 }
-                Ok(_) => Control::Line(line),
+                Ok(_) => {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&line)
+                        && v.as_object().is_some_and(|o| o.len() == 1)
+                        && let Some(id) = v.get("cancel").and_then(Value::as_u64)
+                    {
+                        cancelled.fetch_max(id, Ordering::SeqCst);
+                        continue;
+                    }
+                    Control::Line(line)
+                }
             };
             let last = !matches!(msg, Control::Line(_));
             if tx.send(msg).is_err() || last {
@@ -85,7 +97,8 @@ fn main() {
         };
     let _ = writeln!(out, "{}", json!({"ready": true}));
     let _ = out.flush();
-    let control = control_reader();
+    let cancelled = Arc::new(AtomicU64::new(0));
+    let control = control_reader(cancelled.clone());
     loop {
         let line = match control.recv_timeout(CLEANUP_TICK) {
             Ok(Control::Line(line)) => line,
@@ -105,7 +118,7 @@ fn main() {
         };
         let reply = match serde_json::from_slice::<Value>(&line) {
             Ok(req) => {
-                let mut v = handle(&mut sup, &req);
+                let mut v = handle(&mut sup, &req, &cancelled);
                 v["id"] = req["id"].clone();
                 v
             }
@@ -125,7 +138,7 @@ fn bounded(l: &Value, key: &str, min: u64, max: u64) -> Option<u64> {
     l[key].as_u64().filter(|v| (min..=max).contains(v))
 }
 
-fn handle(sup: &mut Delegated, req: &Value) -> Value {
+fn handle(sup: &mut Delegated, req: &Value, cancelled: &AtomicU64) -> Value {
     let strings = |v: &Value| -> Option<Vec<String>> {
         v.as_array()?
             .iter()
@@ -181,7 +194,9 @@ fn handle(sup: &mut Delegated, req: &Value) -> Value {
     if monotonic_ns() >= limits.deadline_ns {
         return json!({"verdict": "deadline"});
     }
-    match sup.run(&stage, &stdin, &limits) {
+    let req_id = req["id"].as_u64();
+    let is_cancelled = || req_id.is_some_and(|id| cancelled.load(Ordering::SeqCst) >= id);
+    match sup.run_cancellable(&stage, &stdin, &limits, &is_cancelled) {
         Verdict::Completed { output } => {
             json!({"verdict": "completed", "output_b64": blitz_sandbox::b64::encode(&output)})
         }

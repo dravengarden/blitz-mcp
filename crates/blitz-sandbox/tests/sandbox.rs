@@ -336,6 +336,40 @@ fn sandbox_end_to_end() {
         }
         other => panic!("expected value with truncated logs, got {other:?}"),
     }
+
+    // Cooperative cancellation kills and reaps a busy-looping run well before
+    // its 30s deadline and keeps the runtime healthy for subsequent runs.
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_bg = cancel.clone();
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        cancel_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let long = RunLimits {
+        timeout: Duration::from_secs(30),
+        ..RunLimits::default()
+    };
+    let started = std::time::Instant::now();
+    let got = rt.run_with_format_and_cancel(
+        "while (true) {}",
+        "js",
+        Format::Body,
+        &m,
+        Arc::new(Echo),
+        &grant(),
+        &long,
+        Some(&cancel),
+    );
+    trigger.join().unwrap();
+    assert_eq!(code(&got), "deadline_exceeded");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "early cancel took {:?}",
+        started.elapsed()
+    );
+    // Supervisor stays healthy after killing a cancelled run.
+    let got = rt.run("return 99;", "js", &m, Arc::new(Echo), &grant(), &limits);
+    assert_eq!(ok(&got), &json!(99));
 }
 
 #[test]

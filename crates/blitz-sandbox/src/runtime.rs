@@ -21,6 +21,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -248,7 +249,7 @@ impl SupervisorLink {
             .map_err(|e| format!("supervisor_spawn: {e}"))?;
         let mut input = child.stdin.take().ok_or("supervisor_stdin")?;
         let output = child.stdout.take().ok_or("supervisor_stdout")?;
-        let (requests, rx) = mpsc::sync_channel::<String>(1);
+        let (requests, rx) = mpsc::sync_channel::<String>(4);
         std::thread::spawn(move || {
             for r in rx {
                 if writeln!(input, "{r}").and_then(|_| input.flush()).is_err() {
@@ -308,12 +309,50 @@ impl SupervisorLink {
     /// Receive one reply; `id` must match when given. Anything malformed,
     /// late or uncorrelated permanently closes the link.
     fn recv(&mut self, timeout: Duration, id: Option<u64>) -> Value {
-        match self.replies.recv_timeout(timeout) {
-            Ok(Some(line)) => match serde_json::from_slice::<Value>(&line) {
-                Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,
+        self.recv_cancellable(timeout, id, None)
+    }
+
+    /// Receive one reply while forwarding cooperative cancellation to the
+    /// supervisor so it terminates and reaps the active run group early.
+    fn recv_cancellable(
+        &mut self,
+        timeout: Duration,
+        id: Option<u64>,
+        cancel: Option<&AtomicBool>,
+    ) -> Value {
+        let Some(flag) = cancel else {
+            return match self.replies.recv_timeout(timeout) {
+                Ok(Some(line)) => match serde_json::from_slice::<Value>(&line) {
+                    Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,
+                    _ => self.lose(),
+                },
                 _ => self.lose(),
-            },
-            _ => self.lose(),
+            };
+        };
+        let until = Instant::now() + timeout;
+        let mut sent_cancel = false;
+        loop {
+            if !sent_cancel && flag.load(Ordering::SeqCst) {
+                sent_cancel = true;
+                if let (Some(req_id), Some(requests)) = (id, &self.requests) {
+                    let _ = requests.try_send(json!({"cancel": req_id}).to_string());
+                }
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return self.lose();
+            }
+            let step = remaining.min(Duration::from_millis(10));
+            match self.replies.recv_timeout(step) {
+                Ok(Some(line)) => {
+                    return match serde_json::from_slice::<Value>(&line) {
+                        Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,
+                        _ => self.lose(),
+                    };
+                }
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => return self.lose(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
         }
     }
 }
@@ -669,6 +708,7 @@ impl Runtime {
             deadline,
             1 << 20,
             false,
+            None,
         );
         if v["verdict"] != "completed" {
             return false;
@@ -810,6 +850,7 @@ impl Runtime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn supervise(
         &mut self,
         stage: &Value,
@@ -818,9 +859,13 @@ impl Runtime {
         deadline_ns: u64,
         max_output: usize,
         diagnostics: bool,
+        cancel: Option<&AtomicBool>,
     ) -> Value {
         if self.sup.broken {
             return json!({"verdict": "supervisor_lost"});
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return json!({"verdict": "deadline"});
         }
         // The exact run deadline is passed through; never re-derived.
         let remaining = Duration::from_nanos(deadline_ns.saturating_sub(monotonic_ns()));
@@ -849,7 +894,8 @@ impl Runtime {
         if requests.send(req.to_string()).is_err() {
             return self.sup.lose();
         }
-        self.sup.recv(remaining + SUPERVISOR_SLACK, Some(id))
+        self.sup
+            .recv_cancellable(remaining + SUPERVISOR_SLACK, Some(id), cancel)
     }
 
     /// A stage description; the supervisor builds the bubblewrap command
@@ -899,6 +945,25 @@ impl Runtime {
         handler: Arc<dyn Handler>,
         grant: &crate::broker::Grant,
         limits: &RunLimits,
+    ) -> Outcome {
+        self.run_with_format_and_cancel(
+            program, language, format, manifest, handler, grant, limits, None,
+        )
+    }
+
+    /// Run one read program in the given [`Format`] with an optional
+    /// cooperative cancellation flag forwarded to the supervisor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_format_and_cancel(
+        &mut self,
+        program: &str,
+        language: &str,
+        format: Format,
+        manifest: &Manifest,
+        handler: Arc<dyn Handler>,
+        grant: &crate::broker::Grant,
+        limits: &RunLimits,
+        cancel: Option<&AtomicBool>,
     ) -> Outcome {
         let started = Instant::now();
         // The shared horizon is enforced before anything waits on it.
@@ -961,6 +1026,7 @@ impl Runtime {
             deadline_ns,
             MAX_COMPILED,
             true,
+            cancel,
         );
         let js = match v["verdict"].as_str() {
             Some("completed") => match b64::decode_strict(v["output_b64"].as_str().unwrap_or(""))
@@ -1068,6 +1134,7 @@ impl Runtime {
             deadline_ns,
             envelope_cap + 64 * 1024,
             false,
+            cancel,
         );
         let stats = broker.finish();
         drop(guard);
@@ -1076,8 +1143,8 @@ impl Runtime {
             return err("runtime_unavailable", None);
         }
         let outcome = finish_outcome(&v, &nonce, envelope_cap, limits, manifest, &stats, started);
-        // The single absolute deadline, re-checked immediately before release.
-        if Instant::now() >= deadline {
+        // The single absolute deadline (and cancellation), re-checked immediately before release.
+        if Instant::now() >= deadline || cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return err("deadline_exceeded", None);
         }
         outcome

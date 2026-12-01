@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use blitz_manifest::Manifest;
@@ -125,19 +126,14 @@ enum ParsedRead<'a> {
 }
 
 fn parse_read_args(args: &serde_json::Map<String, Value>) -> ParsedRead<'_> {
-    let program = args.get("program").and_then(Value::as_str);
-    let help = args.get("help").and_then(Value::as_str);
     let known = args
         .keys()
         .all(|k| matches!(k.as_str(), "program" | "language" | "format" | "help"));
     if !known {
         return ParsedRead::Error(error_payload("invalid_argument", None));
     }
-    match (program, help) {
-        (Some(_), Some(_)) | (None, None) => {
-            ParsedRead::Error(error_payload("invalid_argument", None))
-        }
-        (None, Some(topic)) => {
+    match (args.get("program"), args.get("help")) {
+        (None, Some(Value::String(topic))) => {
             if args.contains_key("language") || args.contains_key("format") {
                 return ParsedRead::Error(error_payload("invalid_argument", None));
             }
@@ -147,7 +143,7 @@ fn parse_read_args(args: &serde_json::Map<String, Value>) -> ParsedRead<'_> {
                 ParsedRead::Error(error_payload("invalid_help", None))
             }
         }
-        (Some(p), None) => {
+        (Some(Value::String(p)), None) => {
             let language = match args.get("language") {
                 None => "ts",
                 Some(Value::String(s)) if matches!(s.as_str(), "ts" | "js") => s.as_str(),
@@ -170,6 +166,7 @@ fn parse_read_args(args: &serde_json::Map<String, Value>) -> ParsedRead<'_> {
                 format,
             }
         }
+        _ => ParsedRead::Error(error_payload("invalid_argument", None)),
     }
 }
 
@@ -247,7 +244,7 @@ impl ReadService {
     /// Synchronously handle one `read` tool call using the configured
     /// [`GrantProvider`].
     pub fn read_sync(&self, args: &serde_json::Map<String, Value>) -> Value {
-        self.read_sync_with(args, || self.grants.current())
+        self.read_sync_with(args, || self.grants.current(), None)
     }
 
     /// Synchronously handle one `read` tool call bound to an explicit
@@ -257,13 +254,25 @@ impl ReadService {
         args: &serde_json::Map<String, Value>,
         grant: &Grant,
     ) -> Value {
-        self.read_sync_with(args, || grant.clone())
+        self.read_sync_with(args, || grant.clone(), None)
+    }
+
+    /// Synchronously handle one `read` tool call bound to an explicit
+    /// per-request authenticated [`Grant`] and cooperative cancellation flag.
+    pub fn read_sync_with_grant_and_cancel(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        grant: &Grant,
+        cancel: Option<&AtomicBool>,
+    ) -> Value {
+        self.read_sync_with(args, || grant.clone(), cancel)
     }
 
     fn read_sync_with(
         &self,
         args: &serde_json::Map<String, Value>,
         resolve_grant: impl FnOnce() -> Grant,
+        cancel: Option<&AtomicBool>,
     ) -> Value {
         match parse_read_args(args) {
             ParsedRead::Error(err) => err,
@@ -278,7 +287,7 @@ impl ReadService {
                     // queued behind another sees the latest revision; the
                     // snapshot then stays fixed for the whole run.
                     let grant = resolve_grant();
-                    rt.run_with_format(
+                    rt.run_with_format_and_cancel(
                         program,
                         language,
                         format,
@@ -286,6 +295,7 @@ impl ReadService {
                         self.handler.clone(),
                         &grant,
                         &self.limits,
+                        cancel,
                     )
                 });
                 outcome_payload(outcome)
@@ -480,5 +490,15 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(parse_read_args(&bad_fmt), ParsedRead::Error(_)));
+
+        let non_str_help: serde_json::Map<String, Value> = serde_json::from_value(json!({
+            "program": "return 1;",
+            "help": 123
+        }))
+        .unwrap();
+        assert!(matches!(
+            parse_read_args(&non_str_help),
+            ParsedRead::Error(_)
+        ));
     }
 }
