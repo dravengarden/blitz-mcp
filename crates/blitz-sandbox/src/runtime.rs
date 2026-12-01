@@ -459,12 +459,13 @@ impl SupervisorClient {
             "id": id,
             "stage": stage,
             "stdin_b64": b64::encode(stdin),
-            "deadline_ns": deadline_ns,
             "limits": {
                 "memory_bytes": memory_bytes,
                 "pids": 64,
                 "cpu_quota_us": 100_000,
                 "cpu_period_us": 100_000,
+                "deadline_ns": deadline_ns,
+                "max_output": crate::supervisor::MAX_OUTPUT,
                 "diagnostics": diagnostics,
             }
         });
