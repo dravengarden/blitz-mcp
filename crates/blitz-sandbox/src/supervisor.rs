@@ -152,12 +152,20 @@ pub fn resolve_tool_closure(path: &Path) -> Option<ToolClosure> {
         return None;
     }
     if canon.starts_with("/nix/store/") {
-        let out = Command::new("nix-store")
+        let nix_store = Command::new("nix-store")
             .arg("-qR")
             .arg(&canon)
             .stderr(Stdio::null())
             .output()
+            .or_else(|_| {
+                Command::new("/run/current-system/sw/bin/nix-store")
+                    .arg("-qR")
+                    .arg(&canon)
+                    .stderr(Stdio::null())
+                    .output()
+            })
             .ok()?;
+        let out = nix_store;
         if !out.status.success() {
             return None;
         }

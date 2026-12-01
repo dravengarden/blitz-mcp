@@ -233,6 +233,13 @@ impl SupervisorLink {
         pinned_tools: &[&Path],
     ) -> Result<Self, String> {
         let mut cmd = Command::new("systemd-run");
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty()) {
+            let uid = rustix::process::geteuid().as_raw();
+            let candidate = PathBuf::from(format!("/run/user/{uid}"));
+            if candidate.join("bus").exists() {
+                cmd.env("XDG_RUNTIME_DIR", candidate);
+            }
+        }
         cmd.args([
             "--user",
             "--scope",
@@ -363,6 +370,118 @@ impl SupervisorLink {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
+    }
+}
+
+/// Decode base64 bytes from a supervisor verdict payload.
+pub fn decode_base64(input: &str) -> Vec<u8> {
+    b64::decode(input)
+}
+
+/// Parse `Seccomp:` and `Seccomp_filters:` from `/proc/self/status`; returns
+/// `Some(count)` only when seccomp filter mode (2) is active.
+pub fn seccomp_filter_count(status: &str) -> Option<u32> {
+    crate::seccomp::filter_count(status)
+}
+
+/// Public low-level client to a dedicated `blitz-supervisor` instance running
+/// inside its own delegated systemd cgroup scope. Intended for embedders
+/// (such as Cowboy's CodeAct runtime) that compose `blitz-supervisor`'s
+/// cgroup, seccomp, pinned-bwrap, and deadline-watchdog containment with a
+/// custom host broker.
+pub struct SupervisorClient {
+    link: SupervisorLink,
+}
+
+impl SupervisorClient {
+    /// Start a dedicated `blitz-supervisor` inside `blitz.slice` and wait for
+    /// its `ready: true` self-check (delegated cgroup + `cgroup.kill` proof).
+    pub fn start(
+        supervisor: &Path,
+        bwrap: &Path,
+        run_root: &Path,
+        pinned_tools: &[&Path],
+    ) -> Result<Self, String> {
+        let mut link = SupervisorLink::start(supervisor, bwrap, run_root, pinned_tools)?;
+        let ready = link.recv(Duration::from_secs(15), None);
+        if ready["ready"] != true {
+            link.detach();
+            return Err(format!("runtime_unavailable: {}", ready["error"]));
+        }
+        Ok(Self { link })
+    }
+
+    pub fn healthy(&self) -> bool {
+        !self.link.broken && self.link.requests.is_some()
+    }
+
+    /// Execute one contained stage under the supervisor's delegated cgroup,
+    /// seccomp-BPF filter, pinned bubblewrap, and absolute monotonic deadline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_stage(
+        &mut self,
+        closure: &ToolClosure,
+        binds: &[(PathBuf, &str)],
+        cmd: &[String],
+        stdin: &[u8],
+        memory_bytes: u64,
+        deadline_ns: u64,
+        diagnostics: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Value {
+        if self.link.broken {
+            return json!({"verdict": "supervisor_lost"});
+        }
+        let now = monotonic_ns();
+        let remaining = Duration::from_nanos(deadline_ns.saturating_sub(now));
+        if remaining.is_zero() || remaining > MAX_HORIZON {
+            return json!({"verdict": "deadline"});
+        }
+        let unique: BTreeSet<&PathBuf> = closure.ro.iter().collect();
+        let mut all_binds: Vec<Value> = closure
+            .binds
+            .iter()
+            .map(|(src, dst)| json!([src.display().to_string(), dst.display().to_string()]))
+            .collect();
+        all_binds.extend(
+            binds
+                .iter()
+                .map(|(src, dst)| json!([src.display().to_string(), dst])),
+        );
+        let stage = json!({
+            "ro": unique.iter().map(|m| m.display().to_string()).collect::<Vec<_>>(),
+            "binds": all_binds,
+            "command": cmd,
+        });
+        self.link.next_id += 1;
+        let id = self.link.next_id;
+        let req = json!({
+            "id": id,
+            "stage": stage,
+            "stdin_b64": b64::encode(stdin),
+            "deadline_ns": deadline_ns,
+            "limits": {
+                "memory_bytes": memory_bytes,
+                "pids": 64,
+                "cpu_quota_us": 100_000,
+                "cpu_period_us": 100_000,
+                "diagnostics": diagnostics,
+            }
+        });
+        let Some(requests) = &self.link.requests else {
+            return self.link.lose();
+        };
+        if requests.send(req.to_string()).is_err() {
+            return self.link.lose();
+        }
+        self.link
+            .recv_cancellable(remaining + SUPERVISOR_SLACK, Some(id), cancel)
+    }
+}
+
+impl Drop for SupervisorClient {
+    fn drop(&mut self) {
+        self.link.detach();
     }
 }
 
