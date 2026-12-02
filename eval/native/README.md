@@ -221,3 +221,22 @@ The grouped arm issued more program calls and used more total model
 tokens than canonical Blitz in this sample. There is one trial per arm,
 with compact always last. This sample gives no estimate of the variance
 or of the effect of changing arm order and provider cache state.
+
+### Reverse-order calibration
+
+Each available case was replayed with the canonical arms in reverse order.
+The compact GH-01 arm again ran last. Each file is a separate run and has
+its own pair identifier. Replay each record with the matching case.
+
+```sh
+python3 eval/native/run.py report --case FS-01 --records eval/native/results/fs01-reverse.jsonl
+python3 eval/native/run.py report --case FS-02 --records eval/native/results/fs02-reverse.jsonl
+python3 eval/native/run.py report --case GH-01 --records eval/native/results/gh01-reverse.jsonl
+```
+
+All seven reverse-order trials verified. GH-01 grouped help again reduced
+help calls from five to three. Its total model tokens relative to canonical
+Blitz moved in opposite directions across the two runs. Reversing the
+canonical arms exposes one source of variation, while compact order and
+provider cache remain uncontrolled. FS replays used the GH-01 runner
+revision and retain their individual run provenance.
