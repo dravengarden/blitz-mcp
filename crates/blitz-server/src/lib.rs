@@ -53,7 +53,7 @@ const EXECUTE_TOOL: &str = include_str!("../spec/execute.json");
 const RECEIPT_TOOL: &str = include_str!("../spec/receipt.json");
 const ERRORS: &str = include_str!("../spec/errors.json");
 const MAX_PROGRAM: usize = 32 * 1024;
-const MAX_HELP_TOPIC: usize = 128;
+const MAX_HELP_TOPIC: usize = 131;
 
 /// The read profile's resident tool definitions as raw JSON values, in a fixed
 /// order (prompt-cache stability).
@@ -417,6 +417,7 @@ pub struct BlitzServiceBuilder {
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
+    help_hints: bool,
 }
 
 impl BlitzServiceBuilder {
@@ -450,9 +451,17 @@ impl BlitzServiceBuilder {
         self
     }
 
+    /// Advertise bounded help guidance in MCP handshake instructions.
+    /// Enable this when the client exposes the read tool to its model.
+    pub fn with_help_hints(mut self, enabled: bool) -> Self {
+        self.help_hints = enabled;
+        self
+    }
+
     pub fn build(self) -> BlitzService {
         let help = blitz_manifest::help(&self.manifest);
         let sdk = blitz_manifest::sdk_document(&self.manifest);
+        let effective_instructions = self.help_hints.then(|| self.help_instructions());
         let receipt_resolver = self.receipt_resolver.or_else(|| {
             self.receipt_store
                 .clone()
@@ -472,6 +481,41 @@ impl BlitzServiceBuilder {
             receipt_resolver,
             status_extender: self.status_extender,
             surface: self.surface,
+            effective_instructions,
+        }
+    }
+
+    fn help_instructions(&self) -> String {
+        const HINT_BUDGET: usize = 512;
+        let read = self.surface.tool_name("read");
+        let mut hints = format!(
+            "Use {read} with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision."
+        );
+        if hints.len() > HINT_BUDGET {
+            hints = "Use the read tool with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision.".into();
+        }
+        if self.surface.expose_direct_tools {
+            let mut shortcuts: Vec<_> = self
+                .manifest
+                .operations
+                .iter()
+                .filter_map(|op| {
+                    let tool = op.direct_tool.as_ref()?;
+                    (op.kind == Kind::Read || self.action_executor.is_some())
+                        .then_some((&tool.name, &op.name))
+                })
+                .collect();
+            shortcuts.sort_unstable();
+            for (tool, operation) in shortcuts.into_iter().take(8) {
+                let pointer = format!("\n{tool}: {read}(help={operation})");
+                if pointer.len() <= 80 && hints.len() + pointer.len() <= HINT_BUDGET {
+                    hints.push_str(&pointer);
+                }
+            }
+        }
+        match &self.surface.instructions {
+            Some(custom) if !custom.is_empty() => format!("{custom}\n\n{hints}"),
+            _ => hints,
         }
     }
 }
@@ -494,6 +538,7 @@ pub struct BlitzService {
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
+    effective_instructions: Option<String>,
 }
 
 impl BlitzService {
@@ -516,6 +561,7 @@ impl BlitzService {
             receipt_resolver: None,
             status_extender: None,
             surface: SurfaceConfig::default(),
+            help_hints: false,
         }
     }
 
@@ -528,7 +574,9 @@ impl BlitzService {
     }
 
     pub fn instructions(&self) -> Option<&str> {
-        self.surface.instructions.as_deref()
+        self.effective_instructions
+            .as_deref()
+            .or(self.surface.instructions.as_deref())
     }
 
     pub fn execute_enabled(&self) -> bool {
@@ -726,13 +774,12 @@ impl BlitzService {
         }
         let lookup = topic.split('.').next().unwrap_or(topic);
         match self.help["topics"].get(lookup) {
-            Some(entry) => json!({
-                "revision": self.help["revision"],
-                "topic": lookup,
-                "declarations": entry["declarations"],
-                "write_declarations": entry.get("write_declarations"),
-                "actions": entry["actions"],
-            }),
+            Some(entry) => {
+                let mut result = entry.clone();
+                result["revision"] = self.help["revision"].clone();
+                result["topic"] = json!(lookup);
+                result
+            }
             None => error_payload("invalid_help", None),
         }
     }

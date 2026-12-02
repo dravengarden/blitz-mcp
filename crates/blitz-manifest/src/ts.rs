@@ -6,6 +6,22 @@ use serde_json::Value;
 
 use crate::{Kind, Manifest, Operation};
 
+pub(crate) fn one_line(text: &str, max_bytes: usize) -> String {
+    let cleaned = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.len() <= max_bytes {
+        return cleaned;
+    }
+    let mut end = max_bytes - '…'.len_utf8();
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", cleaned[..end].trim_end())
+}
+
 fn render_ops<'a>(
     ops: impl Iterator<Item = &'a Operation>,
     topic: Option<&str>,
@@ -26,10 +42,11 @@ fn render_ops<'a>(
         for seg in &segments[..segments.len() - 1] {
             node = node.children.entry((*seg).to_owned()).or_default();
         }
+        let summary = one_line(&op.summary, 800).replace("*/", "* /");
         let summary = if annotate_staged && op.is_staged_action() {
-            format!("[staged write] {}", op.summary.replace("*/", "* /"))
+            format!("[staged write] {summary}")
         } else {
-            op.summary.replace("*/", "* /")
+            summary
         };
         node.functions.push(format!(
             "/** {} */\nfunction {}(input: {}): Promise<{}>;",
@@ -133,7 +150,7 @@ pub fn sdk_document(m: &Manifest) -> String {
                 domain,
                 guarantee,
                 flag_str,
-                op.summary,
+                one_line(&op.summary, 800),
                 render(&op.input),
                 render(&op.output),
             ));

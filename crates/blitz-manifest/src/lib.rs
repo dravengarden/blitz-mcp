@@ -867,11 +867,27 @@ pub fn help(m: &Manifest) -> Value {
     let index: Vec<Value> = topics
         .iter()
         .map(|(t, ops)| {
-            serde_json::json!({
+            let mut names: Vec<_> = ops
+                .iter()
+                .map(|op| {
+                    let name = op.name.split_once('.').expect("validated operation name").1;
+                    match op.kind {
+                        Kind::Read => name.to_owned(),
+                        Kind::Action => format!("{name} (action)"),
+                    }
+                })
+                .collect();
+            names.sort_unstable();
+            let mut entry = serde_json::json!({
                 "topic": t,
                 "reads": ops.iter().filter(|o| o.kind == Kind::Read).count(),
                 "actions": ops.iter().filter(|o| o.kind == Kind::Action).count(),
-            })
+                "summary": ts::one_line(&names.join(", "), 96),
+            });
+            if matches!(t.as_str(), "index" | "all" | "sdk") {
+                entry["help"] = serde_json::json!(ops.iter().map(|op| &op.name).min());
+            }
+            entry
         })
         .collect();
     let mut body = serde_json::Map::new();

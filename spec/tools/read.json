@@ -1,6 +1,6 @@
 {
   "name": "read",
-  "description": "Run one read-only TS/JS program over the server API and return the JSON it selects, or load help. Reuse help by revision.",
+  "description": "Run a read-only TS/JS program, or pass help:\"index\" for topics and help:<topic> for TypeScript signatures. Reuse help by revision.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -41,7 +41,7 @@
         "properties": {
           "help": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 131
           }
         },
         "additionalProperties": false
@@ -68,6 +68,22 @@
           }
         },
         "additionalProperties": false
+      },
+      {
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "declarations": {
+            "type": "string"
+          },
+          "write_declarations": {
+            "type": "string"
+          }
+        }
       },
       {
         "required": [

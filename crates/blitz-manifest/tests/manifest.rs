@@ -60,6 +60,33 @@ fn actions_are_describe_only() {
 }
 
 #[test]
+fn help_index_disambiguates_reserved_topics_and_strips_comment_breaks() {
+    let mut op = read_op("index.search", json!({"type": "object"}), json!({}));
+    op["summary"] = json!("Find keys. */\n第二行\u{2028}Last line.");
+    let mut raw = with_op(op);
+    raw["operations"].as_array_mut().unwrap().push(read_op(
+        "index.lookup",
+        json!({"type": "object"}),
+        json!({}),
+    ));
+    let manifest = blitz_manifest::parse(&serde_json::to_vec(&raw).unwrap()).unwrap();
+    let help = blitz_manifest::help(&manifest);
+    let index = help["index"].as_array().unwrap();
+    let entry = index
+        .iter()
+        .find(|entry| entry["topic"] == "index")
+        .unwrap();
+    assert_eq!(entry["help"], "index.lookup");
+    assert_eq!(entry["summary"], "lookup, search");
+    assert!(
+        help["topics"]["index"]["declarations"]
+            .as_str()
+            .unwrap()
+            .contains("/** Find keys. * / 第二行 Last line. */")
+    );
+}
+
+#[test]
 fn number_fields_need_a_matching_grammar() {
     let input = json!({"type": "object", "properties": {"n": {"type": "integer"}}});
     assert!(

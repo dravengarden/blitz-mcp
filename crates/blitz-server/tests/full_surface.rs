@@ -406,6 +406,7 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
         accept_code_alias: true,
         max_timeout_ms: 60_000,
     })
+    .with_help_hints(true)
     .build();
 
     // 1. Dual-era JSON-RPC server/discover (2026-07-28) & resources/read
@@ -440,10 +441,45 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
             "kv_receipt"
         ]
     );
+    let instructions = body["result"]["instructions"].as_str().unwrap();
+    let hints = instructions
+        .strip_prefix("Use kv_read and kv_execute.\n\n")
+        .unwrap();
+    assert!(hints.len() <= 512);
+    assert!(hints.contains("Use kv_read with help=index"));
+    assert!(hints.contains("items_list: kv_read(help=items.list)"));
     assert_eq!(
-        body["result"]["instructions"],
-        "Use kv_read and kv_execute."
+        service.surface().instructions.as_deref(),
+        Some("Use kv_read and kv_execute.")
     );
+    let initialize = handle_jsonrpc(
+        &service,
+        &grant,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"}
+        }),
+        None,
+        None,
+    );
+    assert_eq!(
+        initialize.body.unwrap()["result"]["instructions"],
+        instructions
+    );
+
+    let help = handle_jsonrpc(
+        &service,
+        &grant,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "kv_read", "arguments": {"help": "index"}}
+        }),
+        None,
+        None,
+    );
+    let index = &help.body.unwrap()["result"]["structuredContent"]["index"];
+    assert_eq!(index[0]["topic"], "items");
+    assert_eq!(index[0]["summary"], "list, purge (action), put (action)");
 
     let sdk_res = handle_jsonrpc(
         &service,

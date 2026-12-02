@@ -32,6 +32,21 @@ let surface = SurfaceConfig {
 };
 ```
 
+## Discovering TypeScript Signatures
+
+`read({ help: "index" })` returns the manifest revision and a compact topic
+directory. Call `read({ help: "<topic>" })` for that topic's TypeScript
+declarations with JSDoc, plus its action contracts. If an index entry has a
+`help` field, use it as the selector. For example, a topic named `index`
+uses a qualified selector such as `index.search`. Reuse the same help until
+the manifest revision changes. `read({ help: "sdk" })` returns the full SDK.
+
+Servers can opt in with `.with_help_hints(true)` on `BlitzService::builder`.
+This appends at most 512 UTF-8 bytes of generated guidance to MCP handshake
+instructions, including pointers from eligible direct shortcuts to their read
+help. Enable it when the client exposes the read tool to the model, and keep
+custom instructions focused on application-specific guidance.
+
 ## Direct Shortcut Tools (`DirectTool`)
 
 Some high-frequency operations (such as `memory_search` or `memory_get`) benefit from a direct single-call MCP tool alongside CodeAct composition. Declare them in `manifest.json` under `direct_tools` and set `expose_direct_tools: true`:

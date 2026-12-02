@@ -3,26 +3,31 @@
     {
       "actions": 0,
       "reads": 2,
+      "summary": "find, get",
       "topic": "customers"
     },
     {
       "actions": 0,
       "reads": 4,
+      "summary": "count, find, get, lines",
       "topic": "orders"
     },
     {
       "actions": 0,
       "reads": 1,
+      "summary": "find",
       "topic": "payments"
     },
     {
       "actions": 0,
       "reads": 1,
+      "summary": "find",
       "topic": "products"
     },
     {
       "actions": 1,
       "reads": 1,
+      "summary": "note (action), search",
       "topic": "tickets"
     }
   ],
