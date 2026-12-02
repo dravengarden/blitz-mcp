@@ -204,43 +204,97 @@ def build_telemetry_record(
     }
 
 
-def _register_owned_log(sink_path: Path) -> None:
-    """Record `sink_path.name` in the directory's owned telemetry registry so pruning verifies ownership."""
+def _correlation_key(raw_id: Any) -> str | None:
+    """Validate JSON-RPC request ID shape/size and return a fixed-size keyed digest."""
+    if isinstance(raw_id, bool):
+        return None
+    if isinstance(raw_id, str):
+        if len(raw_id.encode("utf-8")) > 256:
+            return None
+        payload = f"s:{raw_id}".encode("utf-8")
+    elif isinstance(raw_id, int):
+        if raw_id < -(1 << 63) or raw_id > (1 << 63) - 1:
+            return None
+        payload = f"i:{raw_id}".encode("ascii")
+    else:
+        return None
+    return hmac.new(_effective_secret(), payload, hashlib.sha256).hexdigest()[:24]
+
+
+def _append_and_verify_owned(sink_path: Path, line_bytes: bytes) -> bool:
+    """Create new sinks exclusively (0600) and record `(dev, ino)` ownership in registry.
+
+    If `sink_path` already exists, appends to it ONLY if it is already registered
+    with matching `(st_dev, st_ino)` (so an arbitrary pre-existing file can never
+    be retroactively marked owned for deletion).
+    """
+    sink_path.parent.mkdir(parents=True, exist_ok=True)
     reg_path = sink_path.parent / OWNED_REGISTRY_FILENAME
     lock_path = sink_path.parent / f"{OWNED_REGISTRY_FILENAME}.lock"
     with lock_path.open("a+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
-            owned: list[str] = []
+            entries: dict[str, dict[str, int]] = {}
             if reg_path.is_file() and not reg_path.is_symlink():
                 try:
                     data = json.loads(reg_path.read_text(encoding="utf-8"))
-                    if isinstance(data, dict) and isinstance(data.get("files"), list):
-                        owned = [f for f in data["files"] if isinstance(f, str)]
+                    if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+                        for name, meta in data["entries"].items():
+                            if (
+                                isinstance(name, str)
+                                and isinstance(meta, dict)
+                                and isinstance(meta.get("dev"), int)
+                                and isinstance(meta.get("ino"), int)
+                            ):
+                                entries[name] = {"dev": meta["dev"], "ino": meta["ino"]}
                 except Exception:
-                    owned = []
-            if sink_path.name not in owned:
-                owned.append(sink_path.name)
-                tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
-                tmp.write_text(
-                    json.dumps({"schema": "blitz_observe_registry_v1", "files": sorted(owned)}),
-                    encoding="utf-8",
+                    entries = {}
+
+            created_new = False
+            try:
+                fd = os.open(
+                    sink_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
                 )
-                os.replace(tmp, reg_path)
+                created_new = True
+            except FileExistsError:
+                fd = os.open(
+                    sink_path,
+                    os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+                )
+            try:
+                st = os.fstat(fd)
+                if not created_new:
+                    prev = entries.get(sink_path.name)
+                    if prev is None or prev["dev"] != st.st_dev or prev["ino"] != st.st_ino:
+                        # Existing file was NOT created by blitz_observe; still append
+                        # telemetry if writable, but DO NOT register it for deletion.
+                        os.write(fd, line_bytes)
+                        return True
+                os.write(fd, line_bytes)
+                if created_new:
+                    entries[sink_path.name] = {"dev": st.st_dev, "ino": st.st_ino}
+                    tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
+                    tmp.write_text(
+                        json.dumps({"schema": "blitz_observe_registry_v2", "entries": entries}),
+                        encoding="utf-8",
+                    )
+                    os.replace(tmp, reg_path)
+            finally:
+                os.close(fd)
+            return True
         finally:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def append_telemetry(sink_path: Path | None, record: dict[str, Any]) -> bool:
-    """Append one bounded record to JSONL sink and register ownership; never raises on I/O errors."""
+    """Append one bounded record to JSONL sink and track owned file identity; never raises on I/O errors."""
     if sink_path is None:
         return True
     try:
-        sink_path.parent.mkdir(parents=True, exist_ok=True)
-        with sink_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n")
-        _register_owned_log(sink_path)
-        return True
+        line = (json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n").encode("utf-8")
+        return _append_and_verify_owned(sink_path, line)
     except OSError:
         return False
 
@@ -316,8 +370,14 @@ def _stream_lines_bounded(
     on_line: Any,
     *,
     max_classify_bytes: int = MAX_CLASSIFY_LINE_BYTES,
+    classify_before_forward: bool = False,
 ) -> None:
-    """Forward raw bytes immediately in bounded chunks while buffering at most `max_classify_bytes` per line."""
+    """Forward raw bytes in bounded chunks while buffering at most `max_classify_bytes` per line.
+
+    When `classify_before_forward=True` (used for stdin requests), non-oversized lines are
+    classified before forwarding the terminating newline so fast upstream replies cannot race
+    ahead of request correlation; oversized lines stream chunks immediately without buffering.
+    """
     buf = bytearray()
     line_bytes = 0
     oversized = False
@@ -325,11 +385,17 @@ def _stream_lines_bounded(
         chunk = _read_available_chunk(src, STREAM_CHUNK_BYTES)
         if not chunk:
             if line_bytes > 0:
-                on_line(None if oversized else bytes(buf), line_bytes, oversized)
+                if classify_before_forward and not oversized and buf:
+                    on_line(bytes(buf), line_bytes, False)
+                    dst.write(buf)
+                    dst.flush()
+                else:
+                    on_line(None if oversized else bytes(buf), line_bytes, oversized)
             break
-        # Forward wire bytes FIRST before any classification work.
-        dst.write(chunk)
-        dst.flush()
+        if not classify_before_forward:
+            # Forward wire bytes FIRST on stdout responses so observation never stalls replies.
+            dst.write(chunk)
+            dst.flush()
         start = 0
         while start < len(chunk):
             nl = chunk.find(b"\n", start)
@@ -339,18 +405,43 @@ def _stream_lines_bounded(
                 if not oversized:
                     if len(buf) + len(piece) > max_classify_bytes:
                         oversized = True
+                        if classify_before_forward:
+                            if buf:
+                                dst.write(buf)
+                            dst.write(piece)
+                            dst.flush()
                         buf.clear()
                     else:
                         buf.extend(piece)
+                elif classify_before_forward:
+                    dst.write(piece)
+                    dst.flush()
                 break
             piece = chunk[start : nl + 1]
             line_bytes += len(piece)
             if not oversized:
                 if len(buf) + len(piece) > max_classify_bytes:
                     oversized = True
+                    if classify_before_forward:
+                        if buf:
+                            dst.write(buf)
+                        dst.write(piece)
+                        dst.flush()
                     buf.clear()
                 else:
                     buf.extend(piece)
+                    if classify_before_forward:
+                        on_line(bytes(buf), line_bytes, False)
+                        dst.write(buf)
+                        dst.flush()
+                        buf.clear()
+                        line_bytes = 0
+                        oversized = False
+                        start = nl + 1
+                        continue
+            elif classify_before_forward:
+                dst.write(piece)
+                dst.flush()
             on_line(None if oversized else bytes(buf), line_bytes, oversized)
             buf.clear()
             line_bytes = 0
@@ -376,7 +467,8 @@ def wrap_stdio(
         bufsize=0,
     )
     assert proc.stdin is not None and proc.stdout is not None
-    # Stores ONLY classified metadata: key -> (method, tool_bucket, help_bucket, req_bytes, t0)
+    # Stores ONLY classified metadata keyed by fixed-size digest:
+    # digest -> (method, tool_bucket, help_bucket, req_bytes, t0)
     inflight: collections.OrderedDict[str, tuple[str, str | None, str | None, int, float]] = (
         collections.OrderedDict()
     )
@@ -396,8 +488,10 @@ def wrap_stdio(
             return
         try:
             msg = json.loads(raw_line.decode("utf-8"))
-            if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
-                key = json.dumps(msg["id"], separators=(",", ":"))
+            if isinstance(msg, dict) and "id" in msg and "method" in msg:
+                key = _correlation_key(msg["id"])
+                if key is None:
+                    return
                 method, tool_bucket, help_bucket = _classify_request_metadata(
                     msg, approved_tools=approved_tools, approved_topics=approved_topics
                 )
@@ -413,8 +507,16 @@ def wrap_stdio(
             return
         try:
             msg = json.loads(raw_line.decode("utf-8"))
-            if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
-                key = json.dumps(msg["id"], separators=(",", ":"))
+            # Match ONLY JSON-RPC responses (never server-initiated requests with "method").
+            if (
+                isinstance(msg, dict)
+                and "id" in msg
+                and "method" not in msg
+                and ("result" in msg or "error" in msg)
+            ):
+                key = _correlation_key(msg["id"])
+                if key is None:
+                    return
                 with lock:
                     started = inflight.pop(key, None)
                 if started is not None:
@@ -441,7 +543,12 @@ def wrap_stdio(
 
     def pump_stdin() -> None:
         try:
-            _stream_lines_bounded(sys.stdin.buffer, proc.stdin, on_request_line)
+            _stream_lines_bounded(
+                sys.stdin.buffer,
+                proc.stdin,
+                on_request_line,
+                classify_before_forward=True,
+            )
         except BrokenPipeError:
             pass
         finally:

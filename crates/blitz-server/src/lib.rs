@@ -279,6 +279,9 @@ pub enum ConfigError {
     /// Composed staged-write sessions require a [`ReceiptStore`] for durable
     /// deduplication and recovery.
     StagedWritesRequireReceiptStore,
+    /// Composed staged-write sessions require a live [`ReceiptAuthorizer`] so
+    /// stored results can be safely disclosed on replay and receipt polling.
+    StagedWritesRequireReceiptAuthorizer,
 }
 
 impl fmt::Display for ConfigError {
@@ -333,6 +336,12 @@ impl fmt::Display for ConfigError {
                 write!(
                     f,
                     "composed staged-write sessions require a configured ReceiptStore and enabled receipt recovery route"
+                )
+            }
+            Self::StagedWritesRequireReceiptAuthorizer => {
+                write!(
+                    f,
+                    "composed staged-write sessions require a live ReceiptAuthorizer for stored-result disclosure"
                 )
             }
         }
@@ -406,10 +415,19 @@ impl RuntimeBackend {
                     program, language, format, manifest, session, grant, limits, cancel,
                 ),
                 Err(_) => {
-                    session.abort("runtime_unavailable");
-                    Outcome::Error {
-                        code: "runtime_unavailable".into(),
-                        path: None,
+                    if catch_unwind(AssertUnwindSafe(|| {
+                        session.abort("runtime_unavailable");
+                    }))
+                    .is_ok()
+                    {
+                        Outcome::Error {
+                            code: "runtime_unavailable".into(),
+                            path: None,
+                        }
+                    } else {
+                        Outcome::Unknown {
+                            code: "outcome_unknown".into(),
+                        }
                     }
                 }
             },
@@ -950,6 +968,9 @@ impl BlitzServiceBuilder {
         }
         if self.write_sessions.is_some() && self.receipt_store.is_none() {
             return Err(ConfigError::StagedWritesRequireReceiptStore);
+        }
+        if self.write_sessions.is_some() && self.receipt_authorizer.is_none() {
+            return Err(ConfigError::StagedWritesRequireReceiptAuthorizer);
         }
         if self.receipt_store.is_some() && self.receipt_resolver.is_some() {
             return Err(ConfigError::ShadowedReceiptStore);
@@ -1843,7 +1864,8 @@ impl BlitzService {
             let Ok(wire) = serde_json::to_vec(&envelope) else {
                 return false;
             };
-            wire.len().saturating_add(512) <= MAX_HELP_RESPONSE_BYTES
+            // Reserve 1540 bytes for worst-case JSON-escaped 256-byte string ID (256 * 6 + 2 = 1538).
+            wire.len().saturating_add(1540) <= MAX_HELP_RESPONSE_BYTES
         };
 
         #[cfg(feature = "preview")]
@@ -2997,21 +3019,12 @@ impl BlitzService {
                 _ => return error_payload("invalid_argument", Some("/domain")),
             },
         };
-        let resolved = resolver.resolve(grant, &op_id, domain);
-        if resolved.status != ReceiptStatus::Unknown
-            && let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, domain)
-        {
+        // Authorize BEFORE resolving stored receipt state so unauthorized or
+        // target-revoked callers cannot distinguish existing vs absent operation IDs.
+        if let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, domain) {
             return error_payload(r.code(), None);
         }
-        if resolved.status == ReceiptStatus::Unknown
-            && let Some(auth) = &self.receipt_authorizer
-        {
-            match catch_unwind(AssertUnwindSafe(|| auth(grant, &op_id, domain))) {
-                Ok(Ok(())) => {}
-                Ok(Err(r)) => return error_payload(r.code(), None),
-                Err(_) => return error_payload("permission_denied", None),
-            }
-        }
+        let resolved = resolver.resolve(grant, &op_id, domain);
         resolved.to_json()
     }
 
@@ -3582,9 +3595,9 @@ where
                 }
             };
 
-            let mut stashed_id: Option<String> = None;
+            // Validate bounded request ID before typed decoding.
+            let mut parsed_tool_call: Option<(String, Value, BTreeMap<String, Raw>)> = None;
             if let Raw::Obj(ref root_map) = raw
-                && matches!(root_map.get("method"), Some(Raw::Str(m)) if m == "tools/call")
                 && let Some(id_raw) = root_map.get("id")
             {
                 let id_json = match raw_to_json(id_raw) {
@@ -3606,41 +3619,113 @@ where
                         continue;
                     }
                 };
-                let raw_args = match root_map.get("params") {
-                    Some(Raw::Obj(params)) => match params.get("arguments") {
-                        None | Some(Raw::Null) => BTreeMap::new(),
-                        Some(Raw::Obj(args)) => args.clone(),
-                        Some(_) => {
-                            Self::write_raw_json(
-                                &self.writer,
-                                &json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id_json,
-                                    "error": {
-                                        "code": -32602,
-                                        "message": "Expected object arguments"
-                                    }
-                                }),
-                            )
-                            .await;
-                            continue;
-                        }
-                    },
-                    _ => BTreeMap::new(),
+                let valid_id = match &id_json {
+                    Value::String(s) => s.len() <= 256,
+                    Value::Number(n) => n.is_i64() || n.is_u64(),
+                    _ => false,
                 };
-                if let Ok(id_key) = serde_json::to_string(&id_json) {
-                    let admitted = match self.raw_calls.lock() {
-                        Ok(mut map) => {
-                            if map.len() >= MAX_PENDING_RAW_CALLS {
-                                false
-                            } else {
-                                map.insert(id_key.clone(), raw_args);
-                                true
+                if !valid_id {
+                    Self::write_raw_json(
+                        &self.writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {
+                                "code": -32600,
+                                "message": "Invalid request id"
                             }
-                        }
-                        Err(_) => false,
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+                if matches!(root_map.get("method"), Some(Raw::Str(m)) if m == "tools/call") {
+                    let raw_args = match root_map.get("params") {
+                        Some(Raw::Obj(params)) => match params.get("arguments") {
+                            None | Some(Raw::Null) => BTreeMap::new(),
+                            Some(Raw::Obj(args)) => args.clone(),
+                            Some(_) => {
+                                Self::write_raw_json(
+                                    &self.writer,
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id_json,
+                                        "error": {
+                                            "code": -32602,
+                                            "message": "Expected object arguments"
+                                        }
+                                    }),
+                                )
+                                .await;
+                                continue;
+                            }
+                        },
+                        _ => BTreeMap::new(),
                     };
-                    if !admitted {
+                    if let Ok(id_key) = serde_json::to_string(&id_json) {
+                        parsed_tool_call = Some((id_key, id_json, raw_args));
+                    }
+                }
+            }
+
+            // Decode typed rmcp message BEFORE inserting into raw_calls so malformed
+            // frames never mutate or clobber existing in-flight payloads.
+            let msg = match serde_json::from_slice::<RxJsonRpcMessage<RoleServer>>(trimmed) {
+                Ok(msg) => msg,
+                Err(_) => {
+                    Self::write_raw_json(
+                        &self.writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {
+                                "code": -32600,
+                                "message": "Invalid JSON-RPC request"
+                            }
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+            };
+
+            if let Some((id_key, id_json, raw_args)) = parsed_tool_call {
+                enum Admit {
+                    Ok,
+                    Duplicate,
+                    Full,
+                }
+                let admit = match self.raw_calls.lock() {
+                    Ok(mut map) => {
+                        if map.contains_key(&id_key) {
+                            Admit::Duplicate
+                        } else if map.len() >= MAX_PENDING_RAW_CALLS {
+                            Admit::Full
+                        } else {
+                            map.insert(id_key, raw_args);
+                            Admit::Ok
+                        }
+                    }
+                    Err(_) => Admit::Full,
+                };
+                match admit {
+                    Admit::Ok => {}
+                    Admit::Duplicate => {
+                        Self::write_raw_json(
+                            &self.writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id_json,
+                                "error": {
+                                    "code": -32600,
+                                    "message": "Duplicate in-flight request id"
+                                }
+                            }),
+                        )
+                        .await;
+                        continue;
+                    }
+                    Admit::Full => {
                         Self::write_raw_json(
                             &self.writer,
                             &json!({
@@ -3655,32 +3740,10 @@ where
                         .await;
                         continue;
                     }
-                    stashed_id = Some(id_key);
                 }
             }
 
-            match serde_json::from_slice::<RxJsonRpcMessage<RoleServer>>(trimmed) {
-                Ok(msg) => return Some(msg),
-                Err(_) => {
-                    if let Some(id_key) = stashed_id
-                        && let Ok(mut map) = self.raw_calls.lock()
-                    {
-                        map.remove(&id_key);
-                    }
-                    Self::write_raw_json(
-                        &self.writer,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": Value::Null,
-                            "error": {
-                                "code": -32600,
-                                "message": "Invalid JSON-RPC request"
-                            }
-                        }),
-                    )
-                    .await;
-                }
-            }
+            return Some(msg);
         }
     }
 
@@ -3917,15 +3980,26 @@ impl ServerHandler for BlitzServer {
             None
         };
         let args = request.arguments.clone().unwrap_or_default();
+        let cancel_flag = Arc::new(AtomicBool::new(context.ct.is_cancelled()));
+        let cancel_watch = cancel_flag.clone();
+        let ct = context.ct.clone();
+        let watcher = tokio::spawn(async move {
+            ct.cancelled().await;
+            cancel_watch.store(true, Ordering::Relaxed);
+        });
+        let cancel_for_task = cancel_flag.clone();
         let out = tokio::task::spawn_blocking(move || {
             let grant = service.grants.current();
             match raw_args {
-                Some(raw) => service.call_tool_raw_with_grant(&grant, &name, &raw, None),
-                None => service.call_tool_with_grant(&grant, &name, &args, None),
+                Some(raw) => {
+                    service.call_tool_raw_with_grant(&grant, &name, &raw, Some(&cancel_for_task))
+                }
+                None => service.call_tool_with_grant(&grant, &name, &args, Some(&cancel_for_task)),
             }
         })
-        .await
-        .map_err(|_| ErrorData::internal_error("runtime_unavailable", None))?;
+        .await;
+        watcher.abort();
+        let out = out.map_err(|_| ErrorData::internal_error("runtime_unavailable", None))?;
         match out {
             Ok(v) => Ok(result(v)),
             Err("unknown_tool") => Err(ErrorData::invalid_params("unknown tool", None)),

@@ -645,6 +645,50 @@ fn host_address() -> Result<Option<std::net::IpAddr>, ()> {
     Ok(None)
 }
 
+/// Iteratively check JSON nesting depth and serialized byte length against
+/// `max_bytes` using a capped counting writer so huge or deeply nested adapter
+/// values never allocate unbounded buffers or overflow the process stack.
+fn json_fits_bounded(value: &Value, max_bytes: usize, max_depth: usize) -> bool {
+    let mut stack = vec![(value, 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > max_depth {
+            return false;
+        }
+        match cur {
+            Value::Array(items) => {
+                for item in items {
+                    stack.push((item, depth + 1));
+                }
+            }
+            Value::Object(map) => {
+                for v in map.values() {
+                    stack.push((v, depth + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    struct CapWriter {
+        remaining: usize,
+    }
+    impl std::io::Write for CapWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.remaining {
+                return Err(std::io::Error::other("exceeded max_output"));
+            }
+            self.remaining -= buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = CapWriter {
+        remaining: max_bytes,
+    };
+    serde_json::to_writer(&mut writer, value).is_ok()
+}
+
 impl Runtime {
     /// Start the supervisor in a fresh delegated user scope and run the
     /// self-checks.
@@ -1090,6 +1134,25 @@ impl Runtime {
         limits: &RunLimits,
         cancel: Option<&AtomicBool>,
     ) -> Outcome {
+        let safe_abort = |reason: &str| -> bool {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.abort(reason);
+            }))
+            .is_ok()
+        };
+        let handler =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.handler())) {
+                Ok(h) => h,
+                Err(_) => {
+                    return if safe_abort("backend_error") {
+                        err("backend_error", None)
+                    } else {
+                        Outcome::Unknown {
+                            code: "outcome_unknown".into(),
+                        }
+                    };
+                }
+            };
         let (outcome, stats) = self.run_internal(
             program,
             language,
@@ -1098,17 +1161,11 @@ impl Runtime {
             ExecutionMode::StagedWrite {
                 max_mutations: limits.max_mutations,
             },
-            session.handler(),
+            handler,
             grant,
             limits,
             cancel,
         );
-        let safe_abort = |reason: &str| -> bool {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session.abort(reason);
-            }))
-            .is_ok()
-        };
         if stats.tainted {
             let raw_code = stats.first_refusal.as_deref().unwrap_or("program_error");
             let code = if PUBLIC_CODES.contains(&raw_code) {
@@ -1134,7 +1191,7 @@ impl Runtime {
                 session.commit(grant, value)
             })) {
                 Ok(Ok(committed)) => {
-                    if committed.to_string().len() > limits.max_output {
+                    if !json_fits_bounded(&committed, limits.max_output, 64) {
                         // Commit already succeeded; NEVER mark aborted or leave pending forever.
                         blitz_core::dispatch::drop_json_iteratively(committed);
                         return Outcome::CommittedResultOmitted {

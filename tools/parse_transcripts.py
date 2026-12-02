@@ -183,10 +183,10 @@ def parse_file(
 
 
 def prune_local_logs(directory: Path, *, max_age_days: float) -> int:
-    """Delete ONLY telemetry files explicitly registered as owned by `blitz_observe.py`.
+    """Delete ONLY telemetry files whose `(st_dev, st_ino)` matches the `blitz_observe` registry.
 
-    Never infers ownership from filenames alone, never touches arbitrary client
-    transcript files or symlinks, and never returns raw filenames.
+    Never infers ownership from filenames alone, never deletes replaced or
+    unrelated files, never follows symlinks, and never returns raw filenames.
     """
     import fcntl
     import os
@@ -205,27 +205,39 @@ def prune_local_logs(directory: Path, *, max_age_days: float) -> int:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
             data = json.loads(reg_path.read_text(encoding="utf-8"))
-            files = data.get("files", []) if isinstance(data, dict) else []
-            kept: list[str] = []
+            entries = data.get("entries", {}) if isinstance(data, dict) else {}
+            if not isinstance(entries, dict):
+                return 0
+            kept: dict[str, dict[str, int]] = {}
             resolved_dir = directory.resolve()
-            for name in files:
-                if not isinstance(name, str) or "/" in name or "\\" in name or name in ("", ".", ".."):
+            for name, meta in entries.items():
+                if (
+                    not isinstance(name, str)
+                    or "/" in name
+                    or "\\" in name
+                    or name in ("", ".", "..")
+                    or not isinstance(meta, dict)
+                    or not isinstance(meta.get("dev"), int)
+                    or not isinstance(meta.get("ino"), int)
+                ):
                     continue
                 candidate = directory / name
-                if candidate.is_symlink():
-                    continue
-                if not candidate.exists():
+                if candidate.is_symlink() or not candidate.exists():
                     continue
                 if candidate.parent.resolve() != resolved_dir:
                     continue
-                if candidate.is_file() and candidate.stat().st_mtime < cutoff:
+                st = os.lstat(candidate)
+                if st.st_dev != meta["dev"] or st.st_ino != meta["ino"]:
+                    # File was moved/replaced by an unrelated file; drop from registry without deleting!
+                    continue
+                if candidate.is_file() and st.st_mtime < cutoff:
                     candidate.unlink()
                     removed_count += 1
                 else:
-                    kept.append(name)
+                    kept[name] = {"dev": meta["dev"], "ino": meta["ino"]}
             tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
             tmp.write_text(
-                json.dumps({"schema": "blitz_observe_registry_v1", "files": sorted(set(kept))}),
+                json.dumps({"schema": "blitz_observe_registry_v2", "entries": kept}),
                 encoding="utf-8",
             )
             os.replace(tmp, reg_path)

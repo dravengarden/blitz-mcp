@@ -63,6 +63,14 @@ def assign_session(
     return arms[1] if bucket < candidate_share else arms[0]
 
 
+def _sync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def enroll_session(
     *,
     enrollment_path: Path,
@@ -73,21 +81,24 @@ def enroll_session(
 ) -> dict[str, Any]:
     """Atomically persist or retrieve an immutable session enrollment record before exposure.
 
-    Always hashes `session_id` through the shared local HMAC helper so enrollment,
-    telemetry, and transcript summaries share identical opaque IDs and raw IDs are
-    never persisted. Uses an exclusive file lock so concurrent first connections
-    cannot assign the same session to two arms.
+    Rejects empty session seeds, always hashes `session_id` through the shared
+    local HMAC helper, and fsyncs both the file and containing directory under
+    an exclusive lock before returning the assignment.
     """
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError("session_id must be a non-empty string")
     opaque_sid = derive_session_id(session_id)
     enrollment_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = enrollment_path.with_name(f"{enrollment_path.name}.lock")
     with lock_path.open("a+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
+            existing_lines: list[str] = []
             if enrollment_path.is_file():
                 for line in enrollment_path.read_text(encoding="utf-8").splitlines():
                     if not line.strip():
                         continue
+                    existing_lines.append(line)
                     rec = json.loads(line)
                     if rec.get("experiment_id") == experiment_id and rec.get("session_id") == opaque_sid:
                         return rec
@@ -105,10 +116,15 @@ def enroll_session(
                 "candidate_share": candidate_share,
                 "enrolled_at_ms": int(time.time() * 1000),
             }
-            with enrollment_path.open("a", encoding="utf-8") as fh:
+            tmp_path = enrollment_path.with_name(f"{enrollment_path.name}.tmp.{os.getpid()}")
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                for line in existing_lines:
+                    fh.write(line + "\n")
                 fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
+            os.replace(tmp_path, enrollment_path)
+            _sync_dir(enrollment_path.parent)
             return rec
         finally:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
@@ -151,20 +167,30 @@ def summarize_experiment(
     min_coverage_rate: float = 0.90,
 ) -> dict[str, Any]:
     """Join enrollment, telemetry, transcripts, and independent breach evidence at the session unit."""
-    # Build authoritative enrollment map and detect conflicting enrollments.
+    # Build authoritative enrollment map, requiring valid schema, and detect conflicts.
     enrolled_arm: dict[str, str] = {}
     enrollment_conflicts: set[str] = set()
+    invalid_enrollment_records = 0
     for rec in enrollment_records or []:
         if not isinstance(rec, dict):
+            invalid_enrollment_records += 1
             continue
-        if rec.get("experiment_id") == experiment_id and isinstance(rec.get("session_id"), str):
-            arm = rec.get("arm")
-            if arm in ("baseline", "candidate"):
-                sid = rec["session_id"]
-                if sid in enrolled_arm and enrolled_arm[sid] != arm:
-                    enrollment_conflicts.add(sid)
-                else:
-                    enrolled_arm[sid] = arm
+        if rec.get("experiment_id") != experiment_id:
+            continue
+        if (
+            rec.get("schema") != "blitz_ab_enrollment_v1"
+            or not isinstance(rec.get("session_id"), str)
+            or not rec["session_id"].strip()
+            or rec.get("arm") not in ("baseline", "candidate")
+        ):
+            invalid_enrollment_records += 1
+            continue
+        sid = rec["session_id"]
+        arm = rec["arm"]
+        if sid in enrolled_arm and enrolled_arm[sid] != arm:
+            enrollment_conflicts.add(sid)
+        else:
+            enrolled_arm[sid] = arm
 
     def resolve_arm(sid: str) -> str:
         if sid in enrolled_arm:
@@ -299,14 +325,16 @@ def summarize_experiment(
     clusters_by_arm: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
     enrolled_by_arm: dict[str, int] = {"baseline": 0, "candidate": 0}
     for sid in cohort_ids:
-        enrolled_by_arm[resolve_arm(sid)] += 1
+        assigned_arm = resolve_arm(sid)
+        enrolled_by_arm[assigned_arm] += 1
+        # Check arm drift for EVERY enrolled session with telemetry (not just joined sessions).
+        if sid in tel_by_session:
+            seen_arms = tel_by_session[sid]["arms_seen"]
+            if (len(seen_arms) > 1 or (seen_arms and assigned_arm not in seen_arms)) and sid not in arm_drift_sessions:
+                arm_drift_sessions.append(sid)
 
     for sid in joined_ids:
         assigned_arm = resolve_arm(sid)
-        seen_arms = tel_by_session[sid]["arms_seen"]
-        if len(seen_arms) > 1 or (seen_arms and assigned_arm not in seen_arms):
-            if sid not in arm_drift_sessions:
-                arm_drift_sessions.append(sid)
 
         t_tel = tel_by_session[sid]
         t_tr = tr_by_session[sid]
@@ -359,6 +387,7 @@ def summarize_experiment(
 
     if (
         not has_authoritative_enrollment
+        or invalid_enrollment_records > 0
         or len(clusters_by_arm["baseline"]) < min_sessions_per_arm
         or len(clusters_by_arm["candidate"]) < min_sessions_per_arm
         or arm_drift_sessions
@@ -469,37 +498,37 @@ def main(argv: list[str]) -> int:
             print(json.dumps({"experiment_id": args.experiment_id, "session_id": opaque_sid, "arm": arm}))
         return 0
 
-    # 1. Read and evaluate explicit breach evidence FIRST so malformed metrics
-    #    can NEVER suppress a confirmed safety halt, and an unreadable explicit
-    #    breach log fails closed as `inconclusive_safety_check`.
+    # 1. Read and evaluate explicit breach evidence line-by-line FIRST, BEFORE
+    #    reading enrollment, telemetry, or transcripts. Any valid confirmed breach
+    #    record halts IMMEDIATELY even if a later line is torn or malformed.
     breaches: list[dict[str, Any]] = []
+    breach_incomplete = False
     if args.breaches is not None:
         try:
             if not args.breaches.is_file():
-                raise FileNotFoundError(str(args.breaches))
-            breaches = _read_jsonl_strict(args.breaches)
-        except (OSError, json.JSONDecodeError, ValueError):
-            print(
-                json.dumps(
-                    {
-                        "schema": "blitz_insitu_ab_report_v1",
-                        "experiment_id": args.experiment_id,
-                        "status": INCONCLUSIVE_SAFETY,
-                        "safety": {"breach_log_unreadable": True},
-                    },
-                    indent=2,
-                )
-            )
-            return 0
+                breach_incomplete = True
+            else:
+                for line in args.breaches.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            breaches.append(obj)
+                        else:
+                            breach_incomplete = True
+                    except json.JSONDecodeError:
+                        breach_incomplete = True
+        except OSError:
+            breach_incomplete = True
 
-    enrollment, bad_enroll = _read_jsonl_lenient(args.enrollment)
     if any(isinstance(b, dict) and b.get("confirmed", True) for b in breaches):
         report = summarize_experiment(
             experiment_id=args.experiment_id,
             salt=args.salt,
             telemetry_events=[],
             transcript_summaries=[],
-            enrollment_records=enrollment,
+            enrollment_records=[],
             safety_breaches=breaches,
             candidate_share=args.candidate_share,
             min_sessions_per_arm=args.min_sessions_per_arm,
@@ -507,6 +536,22 @@ def main(argv: list[str]) -> int:
         )
         print(json.dumps(report, indent=2))
         return 0
+
+    if breach_incomplete:
+        print(
+            json.dumps(
+                {
+                    "schema": "blitz_insitu_ab_report_v1",
+                    "experiment_id": args.experiment_id,
+                    "status": INCONCLUSIVE_SAFETY,
+                    "safety": {"breach_log_unreadable": True},
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    enrollment, bad_enroll = _read_jsonl_lenient(args.enrollment)
 
     telemetry, bad_tel = _read_jsonl_lenient(args.telemetry)
     transcripts, bad_tr = _read_jsonl_lenient(args.transcripts)

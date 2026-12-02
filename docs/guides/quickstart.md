@@ -137,7 +137,8 @@ let service = BlitzService::builder_with_backend(
 )
 .with_action_executor(actions)
 .with_write_sessions(writes)
-.with_receipt_resolver(receipts)
+.with_receipt_store(receipts)
+.with_receipt_authorizer(receipt_authorizer)
 .with_surface(SurfaceConfig {
     sdk_resource_uri: Some("orders://sdk/v1".into()),
     expose_status: true,
@@ -147,21 +148,21 @@ let service = BlitzService::builder_with_backend(
 })
 .build();
 
-// Option A: Standard MCP stdio via rmcp
+// Option A: Standard MCP stdio via rmcp with strict raw-byte ingress
 let server = BlitzServer::from_service(service);
-server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+server.serve_strict_stdio().await?.waiting().await?;
     Ok(())
 }
 ```
 
 ### Option B: Custom HTTP / Custom Transport (No `rmcp` Dependency)
 
-Enable `default-features = false` on `blitz-server` and call `blitz_server::jsonrpc::handle_jsonrpc` directly from your HTTP handler (Axum, Hyper, raw TCP, etc.):
+Enable `default-features = false` on `blitz-server` and call `blitz_server::jsonrpc::handle_jsonrpc_bytes` directly from your HTTP handler (Axum, Hyper, raw TCP, etc.):
 
 ```rust
-use blitz_server::jsonrpc::handle_jsonrpc;
+use blitz_server::jsonrpc::handle_jsonrpc_bytes;
 
-let reply = handle_jsonrpc(&service, &grant, &request_json, cancel_flag.as_ref());
+let reply = handle_jsonrpc_bytes(&service, &grant, raw_request_bytes, protocol_header, cancel_flag.as_ref());
 // reply.status (200 / 202 / 400) and reply.body (Option<serde_json::Value>)
 ```
 

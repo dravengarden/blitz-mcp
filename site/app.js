@@ -76,7 +76,8 @@ async fn serve(
     )
     .with_action_executor(action_executor)
     .with_write_sessions(write_sessions)
-    .with_receipt_resolver(receipt_resolver)
+    .with_receipt_store(receipt_store)
+    .with_receipt_authorizer(receipt_authorizer)
     .with_surface(SurfaceConfig {
         sdk_resource_uri: Some("myapp://sdk/v1".into()),
         ..SurfaceConfig::default()
@@ -84,7 +85,7 @@ async fn serve(
     .build();
 
     let server = BlitzServer::from_service(service);
-    server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+    server.serve_strict_stdio().await?.waiting().await?;
     Ok(())
 }`,
   },

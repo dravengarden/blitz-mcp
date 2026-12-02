@@ -204,32 +204,54 @@ impl RuntimePool {
         limits: &RunLimits,
         cancel: Option<&AtomicBool>,
     ) -> Outcome {
-        let started = Instant::now();
-        let mut rt = match self.checkout(limits.timeout) {
-            Ok(rt) => rt,
-            Err(code) => {
-                session.abort(code);
-                return Outcome::Error {
-                    code: code.to_owned(),
-                    path: None,
-                };
+        struct SlotGuard<'a> {
+            pool: &'a RuntimePool,
+            rt: Option<Runtime>,
+        }
+        impl Drop for SlotGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(rt) = self.rt.take() {
+                    self.pool.checkin(rt);
+                }
             }
+        }
+        let safe_abort = |reason: &str| -> Outcome {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.abort(reason);
+            }))
+            .is_ok()
+            {
+                Outcome::Error {
+                    code: reason.to_owned(),
+                    path: None,
+                }
+            } else {
+                Outcome::Unknown {
+                    code: "outcome_unknown".into(),
+                }
+            }
+        };
+
+        let started = Instant::now();
+        let rt = match self.checkout(limits.timeout) {
+            Ok(rt) => rt,
+            Err(code) => return safe_abort(code),
+        };
+        let mut slot = SlotGuard {
+            pool: self,
+            rt: Some(rt),
         };
         let mut effective = limits.clone();
         let waited = started.elapsed();
         if waited >= effective.timeout {
-            session.abort("deadline_exceeded");
-            self.checkin(rt);
-            return Outcome::Error {
-                code: "deadline_exceeded".to_owned(),
-                path: None,
-            };
+            return safe_abort("deadline_exceeded");
         }
         effective.timeout -= waited;
-        let outcome = rt.run_write_program_with_cancel(
-            program, language, format, manifest, session, grant, &effective, cancel,
-        );
-        self.checkin(rt);
-        outcome
+        slot.rt
+            .as_mut()
+            .expect("slot holds runtime")
+            .run_write_program_with_cancel(
+                program, language, format, manifest, session, grant, &effective, cancel,
+            )
     }
 }

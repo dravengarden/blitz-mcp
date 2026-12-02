@@ -500,6 +500,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug)]
+struct FileStoreState {
+    records: BTreeMap<StoreKey, ReceiptRecord>,
+    dir_sync_pending: bool,
+}
+
 /// Crash-safe file-backed [`ReceiptStore`] using an exclusive lifetime lock
 /// file, owner-only permissions (`0600` files / `0700` directory), unique temp
 /// files, and atomic write + fsync + rename + parent-directory fsync so claimed
@@ -507,9 +513,31 @@ fn now_ms() -> u64 {
 #[derive(Debug)]
 pub struct FileReceiptStore {
     path: PathBuf,
+    parent_dir: PathBuf,
     _lock_file: std::fs::File,
     tmp_seq: AtomicU64,
-    records: Mutex<BTreeMap<StoreKey, ReceiptRecord>>,
+    state: Mutex<FileStoreState>,
+}
+
+fn validate_store_path_name(path: &Path) -> Result<(), WriteError> {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err(WriteError::non_retryable(
+            "backend_error",
+            "receipt store path must name a regular file",
+        ));
+    };
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.ends_with(".lock")
+        || name.contains(".tmp.")
+    {
+        return Err(WriteError::non_retryable(
+            "backend_error",
+            "receipt store path cannot use reserved sidecar suffixes (.lock, .tmp.*)",
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_private_parent_dir(path: &Path) -> Result<PathBuf, WriteError> {
@@ -519,8 +547,6 @@ fn ensure_private_parent_dir(path: &Path) -> Result<PathBuf, WriteError> {
     };
     let mut created_ancestors = Vec::new();
     if !parent.exists() {
-        // Walk up to find which ancestors do not yet exist so we can create
-        // them with mode 0700 and fsync every newly created directory.
         let mut missing = Vec::new();
         let mut cur = parent.as_path();
         while !cur.exists() {
@@ -549,37 +575,46 @@ fn ensure_private_parent_dir(path: &Path) -> Result<PathBuf, WriteError> {
                 }
             }
         }
-        // Sync each newly created directory and its parent so the directory
-        // hierarchy itself is durable before any claim is acknowledged.
-        if let Some(first) = created_ancestors.first()
-            && let Some(above) = first.parent()
-            && !above.as_os_str().is_empty()
-            && let Ok(d) = std::fs::File::open(above)
-        {
-            let _ = d.sync_all();
+        if let Some(first) = created_ancestors.first() {
+            let above = match first.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            sync_dir(above).map_err(|_| {
+                WriteError::non_retryable(
+                    "backend_error",
+                    "failed to sync parent directory of receipt store",
+                )
+            })?;
         }
         for dir in &created_ancestors {
-            if let Ok(d) = std::fs::File::open(dir) {
-                d.sync_all().map_err(|_| {
-                    WriteError::non_retryable("backend_error", "failed to sync receipt directory")
-                })?;
-            }
+            sync_dir(dir).map_err(|_| {
+                WriteError::non_retryable("backend_error", "failed to sync receipt directory")
+            })?;
         }
+    }
+    let lmeta = std::fs::symlink_metadata(&parent).map_err(|_| {
+        WriteError::non_retryable("backend_error", "failed to stat receipt directory")
+    })?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+        return Err(WriteError::non_retryable(
+            "backend_error",
+            "receipt store parent must be a real directory (not a symlink)",
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&parent).map_err(|_| {
-            WriteError::non_retryable("backend_error", "failed to stat receipt directory")
-        })?;
-        if (meta.mode() & 0o077) != 0 {
+        if (lmeta.mode() & 0o077) != 0 {
             return Err(WriteError::non_retryable(
                 "backend_error",
                 "receipt store directory must be private (mode 0700, no group/other access)",
             ));
         }
     }
-    Ok(parent)
+    std::fs::canonicalize(&parent).map_err(|_| {
+        WriteError::non_retryable("backend_error", "failed to canonicalize receipt directory")
+    })
 }
 
 fn open_owner_only_create_new(path: &Path) -> std::io::Result<std::fs::File> {
@@ -603,13 +638,26 @@ impl FileReceiptStore {
     /// non-blocking lifetime lock so two instances cannot open the same path
     /// concurrently, and loading any persisted records from disk.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, WriteError> {
-        let path = path.as_ref().to_path_buf();
-        let parent = ensure_private_parent_dir(&path)?;
+        let raw_path = path.as_ref();
+        validate_store_path_name(raw_path)?;
+        let parent_dir = ensure_private_parent_dir(raw_path)?;
+        let file_name = raw_path
+            .file_name()
+            .ok_or_else(|| WriteError::non_retryable("backend_error", "missing file name"))?;
+        let path = parent_dir.join(file_name);
         let lock_path = {
             let mut os = path.as_os_str().to_os_string();
             os.push(".lock");
             PathBuf::from(os)
         };
+        if let Ok(lm) = std::fs::symlink_metadata(&lock_path)
+            && (lm.file_type().is_symlink() || !lm.is_file())
+        {
+            return Err(WriteError::non_retryable(
+                "backend_error",
+                "receipt store lock path must be a regular file",
+            ));
+        }
         let mut lock_opts = std::fs::OpenOptions::new();
         lock_opts
             .read(true)
@@ -630,17 +678,22 @@ impl FileReceiptStore {
                 "receipt store is already locked by another instance",
             )
         })?;
-        let _ = sync_dir(&parent);
+        sync_dir(&parent_dir).map_err(|_| {
+            WriteError::non_retryable("backend_error", "failed to sync receipt directory")
+        })?;
 
         let mut map = BTreeMap::new();
-        if path.exists() {
+        if let Ok(lmeta) = std::fs::symlink_metadata(&path) {
+            if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+                return Err(WriteError::non_retryable(
+                    "backend_error",
+                    "receipt store path must be a regular file (not a symlink)",
+                ));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let meta = std::fs::metadata(&path).map_err(|_| {
-                    WriteError::non_retryable("backend_error", "failed to stat receipt store")
-                })?;
-                if (meta.mode() & 0o077) != 0 {
+                if (lmeta.mode() & 0o077) != 0 {
                     return Err(WriteError::non_retryable(
                         "backend_error",
                         "receipt store file must be owner-only (mode 0600)",
@@ -704,15 +757,32 @@ impl FileReceiptStore {
         }
         Ok(Self {
             path,
+            parent_dir,
             _lock_file: lock_file,
             tmp_seq: AtomicU64::new(0),
-            records: Mutex::new(map),
+            state: Mutex::new(FileStoreState {
+                records: map,
+                dir_sync_pending: false,
+            }),
         })
     }
 
-    fn persist(&self, map: &BTreeMap<StoreKey, ReceiptRecord>) -> Result<(), WriteError> {
-        let mut entries = Vec::with_capacity(map.len());
-        for ((scope_key, _, _), rec) in map {
+    fn ensure_synced(&self, state: &mut FileStoreState) -> Result<(), WriteError> {
+        if state.dir_sync_pending {
+            sync_dir(&self.parent_dir).map_err(|_| {
+                WriteError::non_retryable(
+                    "outcome_unknown",
+                    "receipt directory sync still pending; cannot acknowledge durability",
+                )
+            })?;
+            state.dir_sync_pending = false;
+        }
+        Ok(())
+    }
+
+    fn persist(&self, state: &mut FileStoreState) -> Result<(), WriteError> {
+        let mut entries = Vec::with_capacity(state.records.len());
+        for ((scope_key, _, _), rec) in &state.records {
             let mut obj = rec.to_json();
             if let Some(m) = obj.as_object_mut() {
                 m.insert("scope_key".into(), json!(scope_key));
@@ -722,7 +792,6 @@ impl FileReceiptStore {
         let bytes = serde_json::to_vec(&entries).map_err(|_| {
             WriteError::non_retryable("backend_error", "failed to serialize receipt store")
         })?;
-        let parent = ensure_private_parent_dir(&self.path)?;
         let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
         let tmp = {
             let mut os = self.path.as_os_str().to_os_string();
@@ -745,14 +814,14 @@ impl FileReceiptStore {
             let _ = std::fs::remove_file(&tmp);
             WriteError::non_retryable("backend_error", "failed to rename receipt file")
         })?;
-        // Sync containing directory after rename; any failure after rename is
-        // treated as uncertain (`outcome_unknown`) rather than a clean failure.
-        sync_dir(&parent).map_err(|_| {
-            WriteError::non_retryable(
+        if sync_dir(&self.parent_dir).is_err() {
+            state.dir_sync_pending = true;
+            return Err(WriteError::non_retryable(
                 "outcome_unknown",
                 "receipt directory sync failed after rename; treat outcome as uncertain",
-            )
-        })?;
+            ));
+        }
+        state.dir_sync_pending = false;
         Ok(())
     }
 }
@@ -770,11 +839,12 @@ impl ReceiptStore for FileReceiptStore {
         fingerprint: &str,
     ) -> Result<ClaimResult, WriteError> {
         let mut guard = self
-            .records
+            .state
             .lock()
             .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        self.ensure_synced(&mut guard)?;
         let key = MemoryReceiptStore::key(scope_key, domain, operation);
-        if let Some(existing) = guard.get(&key) {
+        if let Some(existing) = guard.records.get(&key) {
             if existing.fingerprint.as_deref() != Some(fingerprint) {
                 return Ok(ClaimResult::Conflict);
             }
@@ -792,10 +862,10 @@ impl ReceiptStore for FileReceiptStore {
             status: ReceiptStatus::Pending,
             recorded_at_ms: now_ms(),
         };
-        guard.insert(key.clone(), rec.clone());
-        if let Err(err) = self.persist(&guard) {
+        guard.records.insert(key.clone(), rec.clone());
+        if let Err(err) = self.persist(&mut guard) {
             if err.code != "outcome_unknown" {
-                guard.remove(&key);
+                guard.records.remove(&key);
             }
             return Err(err);
         }
@@ -810,11 +880,11 @@ impl ReceiptStore for FileReceiptStore {
         value: Value,
     ) -> Result<ReceiptRecord, WriteError> {
         let mut guard = self
-            .records
+            .state
             .lock()
             .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
         let key = MemoryReceiptStore::key(scope_key, domain, operation);
-        let prev = guard.get(&key).cloned().ok_or_else(|| {
+        let prev = guard.records.get(&key).cloned().ok_or_else(|| {
             WriteError::non_retryable("operation_conflict", "cannot commit unclaimed operation")
         })?;
         match &prev.status {
@@ -822,16 +892,19 @@ impl ReceiptStore for FileReceiptStore {
                 let mut next = prev.clone();
                 next.status = ReceiptStatus::Committed { value };
                 next.recorded_at_ms = now_ms();
-                guard.insert(key.clone(), next.clone());
-                if let Err(err) = self.persist(&guard) {
+                guard.records.insert(key.clone(), next.clone());
+                if let Err(err) = self.persist(&mut guard) {
                     if err.code != "outcome_unknown" {
-                        guard.insert(key, prev);
+                        guard.records.insert(key, prev);
                     }
                     return Err(err);
                 }
                 Ok(next)
             }
-            ReceiptStatus::Committed { .. } => Ok(prev),
+            ReceiptStatus::Committed { .. } => {
+                self.ensure_synced(&mut guard)?;
+                Ok(prev)
+            }
             ReceiptStatus::Aborted { .. } | ReceiptStatus::Unknown => Err(
                 WriteError::non_retryable("operation_conflict", "operation already aborted"),
             ),
@@ -846,11 +919,11 @@ impl ReceiptStore for FileReceiptStore {
         error: WriteError,
     ) -> Result<ReceiptRecord, WriteError> {
         let mut guard = self
-            .records
+            .state
             .lock()
             .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
         let key = MemoryReceiptStore::key(scope_key, domain, operation);
-        let prev = guard.get(&key).cloned().ok_or_else(|| {
+        let prev = guard.records.get(&key).cloned().ok_or_else(|| {
             WriteError::non_retryable("operation_conflict", "cannot abort unclaimed operation")
         })?;
         match &prev.status {
@@ -858,16 +931,19 @@ impl ReceiptStore for FileReceiptStore {
                 let mut next = prev.clone();
                 next.status = ReceiptStatus::Aborted { error };
                 next.recorded_at_ms = now_ms();
-                guard.insert(key.clone(), next.clone());
-                if let Err(err) = self.persist(&guard) {
+                guard.records.insert(key.clone(), next.clone());
+                if let Err(err) = self.persist(&mut guard) {
                     if err.code != "outcome_unknown" {
-                        guard.insert(key, prev);
+                        guard.records.insert(key, prev);
                     }
                     return Err(err);
                 }
                 Ok(next)
             }
-            ReceiptStatus::Aborted { .. } => Ok(prev),
+            ReceiptStatus::Aborted { .. } => {
+                self.ensure_synced(&mut guard)?;
+                Ok(prev)
+            }
             ReceiptStatus::Committed { .. } | ReceiptStatus::Unknown => Err(
                 WriteError::non_retryable("operation_conflict", "operation already committed"),
             ),
@@ -880,11 +956,13 @@ impl ReceiptStore for FileReceiptStore {
         domain: Option<&str>,
         operation: &OperationId,
     ) -> Result<Option<ReceiptRecord>, WriteError> {
-        let guard = self
-            .records
+        let mut guard = self
+            .state
             .lock()
             .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        self.ensure_synced(&mut guard)?;
         Ok(guard
+            .records
             .get(&MemoryReceiptStore::key(scope_key, domain, operation))
             .cloned())
     }

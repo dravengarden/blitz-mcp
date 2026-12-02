@@ -344,6 +344,7 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             # 4c. Conflicting enrollment records for one session block READY.
             conflicting = list(enrollments) + [
                 {
+                    "schema": "blitz_ab_enrollment_v1",
                     "experiment_id": "exp-1",
                     "session_id": enrollments[0]["session_id"],
                     "arm": "baseline" if enrollments[0]["arm"] == "candidate" else "candidate",
@@ -359,6 +360,21 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             )
             self.assertEqual(rep_conflict["status"], insitu_ab.DIAGNOSTIC)
             self.assertGreaterEqual(rep_conflict["safety"]["enrollment_conflict_count"], 1)
+
+            # 4d. Enrollment records missing valid schema cannot produce READY.
+            schemaless = [
+                {"experiment_id": "exp-1", "session_id": r["session_id"], "arm": r["arm"]}
+                for r in enrollments
+            ]
+            rep_schemaless = insitu_ab.summarize_experiment(
+                experiment_id="exp-1",
+                salt="s1",
+                telemetry_events=telemetry,
+                transcript_summaries=transcripts,
+                enrollment_records=schemaless,
+                min_sessions_per_arm=10,
+            )
+            self.assertEqual(rep_schemaless["status"], insitu_ab.DIAGNOSTIC)
 
             # 5. Confirmed safety breach halts EVEN with malformed metrics / missing transcripts!
             halted_unjoined = insitu_ab.summarize_experiment(

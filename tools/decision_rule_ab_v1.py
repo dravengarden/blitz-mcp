@@ -56,19 +56,22 @@ def spend_per_verified_success(total_spend: float, verified_successes: int) -> f
     return total_spend / verified_successes
 
 
+def _finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        f = float(val)
+    except (OverflowError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _valid_interval(interval: Any, *, positive_only: bool = False) -> tuple[float, float] | None:
     if not isinstance(interval, list) or len(interval) != 2:
         return None
-    lo, hi = interval
-    if (
-        isinstance(lo, bool)
-        or isinstance(hi, bool)
-        or not isinstance(lo, (int, float))
-        or not isinstance(hi, (int, float))
-    ):
-        return None
-    flo, fhi = float(lo), float(hi)
-    if not (math.isfinite(flo) and math.isfinite(fhi)) or flo > fhi:
+    flo = _finite_float(interval[0])
+    fhi = _finite_float(interval[1])
+    if flo is None or fhi is None or flo > fhi:
         return None
     if positive_only and flo <= 0.0:
         return None
@@ -124,7 +127,7 @@ def evaluate_cell(cell: dict[str, Any], cfg: dict[str, Any]) -> tuple[str, list[
     safety = cell.get("safety") or {}
     if safety.get("candidate_breach") or safety.get("baseline_breach"):
         return HALT_SAFETY, ["confirmed_safety_breach"]
-    if not safety.get("monitor_ok", False):
+    if safety.get("monitor_ok") is not True:
         return INCONCLUSIVE, ["missing_safety_monitor_evidence"]
 
     if cell.get("missing_usage", False):
@@ -155,21 +158,12 @@ def evaluate_cell(cell: dict[str, Any], cfg: dict[str, Any]) -> tuple[str, list[
 
     # Require BOTH finite all-trial spend totals for any cell eligible for promotion,
     # and validate that the spend-per-verified-success ratio lies inside the supplied CI.
-    b_spend = cell.get("baseline_total_spend")
-    c_spend = cell.get("candidate_total_spend")
-    if (
-        not isinstance(b_spend, (int, float))
-        or isinstance(b_spend, bool)
-        or not isinstance(c_spend, (int, float))
-        or isinstance(c_spend, bool)
-        or not math.isfinite(float(b_spend))
-        or not math.isfinite(float(c_spend))
-        or float(b_spend) <= 0.0
-        or float(c_spend) < 0.0
-    ):
+    b_spend = _finite_float(cell.get("baseline_total_spend"))
+    c_spend = _finite_float(cell.get("candidate_total_spend"))
+    if b_spend is None or c_spend is None or b_spend <= 0.0 or c_spend < 0.0:
         return INCONCLUSIVE, ["missing_or_invalid_all_trial_spend"]
-    b_cps = spend_per_verified_success(float(b_spend), baseline_succ)
-    c_cps = spend_per_verified_success(float(c_spend), candidate_succ)
+    b_cps = spend_per_verified_success(b_spend, baseline_succ)
+    c_cps = spend_per_verified_success(c_spend, candidate_succ)
     if b_cps is None or c_cps is None or b_cps <= 0:
         return INCONCLUSIVE, ["undefined_spend_ratio"]
     point_ratio = c_cps / b_cps
@@ -236,13 +230,8 @@ def evaluate(experiment: dict[str, Any], params: dict[str, Any] | None = None) -
         diag_reasons.append("order_not_randomized")
     if design.get("cache_controlled") is not True:
         diag_reasons.append("cache_not_controlled")
-    power = design.get("power_target")
-    if (
-        not isinstance(power, (int, float))
-        or isinstance(power, bool)
-        or not math.isfinite(float(power))
-        or not (cfg["min_power_target"] <= float(power) <= 1.0)
-    ):
+    power = _finite_float(design.get("power_target"))
+    if power is None or not (cfg["min_power_target"] <= power <= 1.0):
         diag_reasons.append("missing_or_low_power_target")
     looks = design.get("registered_looks")
     look_idx = experiment.get("look_index")

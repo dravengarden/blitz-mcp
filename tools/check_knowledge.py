@@ -217,7 +217,7 @@ def main() -> int:
     print(f"skills checked: {n_skills}")
     print(f"hygiene files scanned: {n_scanned}")
     for msg in failures:
-        print(f"FAIL {msg}")
+        print(f"FAIL {_redact_path(msg)}")
     print("ok" if not failures else f"{len(failures)} failure(s)")
     return 1 if failures else 0
 

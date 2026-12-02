@@ -922,6 +922,7 @@ pub fn help(m: &Manifest) -> Value {
 }
 
 const SYNTHETIC_STRING_PLACEHOLDERS: &[&str] = &["example", "sample", "placeholder"];
+const SYNTHETIC_INT_CANDIDATES: &[i64] = &[1, 0, -1, 10, 100];
 
 fn synth_value(
     schema: &Value,
@@ -934,34 +935,8 @@ fn synth_value(
     }
     let obj = schema.as_object()?;
 
-    // Check declared numeric grammar at this exact pointer first.
-    if let Some(g) = numeric.get(pointer) {
-        return match g {
-            Grammar::Int53 => {
-                let min = obj
-                    .get("minimum")
-                    .and_then(Value::as_i64)
-                    .or_else(|| {
-                        obj.get("exclusiveMinimum")
-                            .and_then(Value::as_i64)
-                            .map(|v| v + 1)
-                    })
-                    .unwrap_or(1);
-                let max = obj
-                    .get("maximum")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(min.max(1));
-                let val = min.clamp(-(1_i64 << 52), (1_i64 << 52) - 1).min(max);
-                Some(serde_json::json!(val))
-            }
-            Grammar::DecimalString => Some(serde_json::json!("1.00")),
-            Grammar::IdString => Some(serde_json::json!("id-1")),
-            Grammar::ProtocolNumber => None,
-        };
-    }
-
+    // Check const/enum FIRST so pinned adopter numeric/string identifiers are never copied.
     if let Some(c) = obj.get("const") {
-        // Never copy adopter string literals; only match fixed synthetic placeholders or bool/null.
         if c.is_boolean() || c.is_null() {
             return Some(c.clone());
         }
@@ -969,6 +944,12 @@ fn synth_value(
             && SYNTHETIC_STRING_PLACEHOLDERS.contains(&s)
         {
             return Some(Value::String(s.to_owned()));
+        }
+        if let Some(n) = c.as_i64()
+            && SYNTHETIC_INT_CANDIDATES.contains(&n)
+            && matches!(numeric.get(pointer), Some(Grammar::Int53))
+        {
+            return Some(serde_json::json!(n));
         }
         return None;
     }
@@ -983,7 +964,39 @@ fn synth_value(
                 return Some(Value::String(placeholder.to_owned()));
             }
         }
+        if matches!(numeric.get(pointer), Some(Grammar::Int53)) {
+            for &n in SYNTHETIC_INT_CANDIDATES {
+                if vals.iter().any(|v| v.as_i64() == Some(n)) {
+                    return Some(serde_json::json!(n));
+                }
+            }
+        }
         return None;
+    }
+
+    // Check declared numeric grammar at this exact pointer using fixed synthetic candidates only.
+    if let Some(g) = numeric.get(pointer) {
+        return match g {
+            Grammar::Int53 => {
+                let min = obj.get("minimum").and_then(Value::as_i64);
+                let ex_min = obj.get("exclusiveMinimum").and_then(Value::as_i64);
+                let max = obj.get("maximum").and_then(Value::as_i64);
+                let ex_max = obj.get("exclusiveMaximum").and_then(Value::as_i64);
+                SYNTHETIC_INT_CANDIDATES
+                    .iter()
+                    .copied()
+                    .find(|&cand| {
+                        min.is_none_or(|m| cand >= m)
+                            && ex_min.is_none_or(|m| cand > m)
+                            && max.is_none_or(|m| cand <= m)
+                            && ex_max.is_none_or(|m| cand < m)
+                    })
+                    .map(|v| serde_json::json!(v))
+            }
+            Grammar::DecimalString => Some(serde_json::json!("1.00")),
+            Grammar::IdString => Some(serde_json::json!("id-1")),
+            Grammar::ProtocolNumber => None,
+        };
     }
     for kw in ["oneOf", "anyOf"] {
         if let Some(Value::Array(branches)) = obj.get(kw) {

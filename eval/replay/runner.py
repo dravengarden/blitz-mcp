@@ -171,15 +171,21 @@ def load_cases(datasets_dir: Path, split: str, *, allow_holdout: bool = False) -
     return cases
 
 
-def _snapshot_tree(root: Path, *, ignore_dir: str = "runtime") -> dict[str, str]:
-    """Hash every regular file in `root` (excluding `ignore_dir`) to detect any side effect."""
-    state: dict[str, str] = {}
+def _snapshot_tree(root: Path) -> dict[str, tuple[str, int, str]]:
+    """Snapshot entry type, permission bits, and content hash/link target for EVERY entry under `root`."""
+    state: dict[str, tuple[str, int, str]] = {}
     for p in sorted(root.rglob("*")):
-        rel = p.relative_to(root)
-        if rel.parts and rel.parts[0] == ignore_dir:
-            continue
-        if p.is_file():
-            state[rel.as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+        rel = p.relative_to(root).as_posix()
+        st = os.lstat(p)
+        mode = st.st_mode & 0o7777
+        if p.is_symlink():
+            state[rel] = ("symlink", mode, os.readlink(p))
+        elif p.is_dir():
+            state[rel] = ("dir", mode, "")
+        elif p.is_file():
+            state[rel] = ("file", mode, hashlib.sha256(p.read_bytes()).hexdigest())
+        else:
+            state[rel] = ("other", mode, "")
     return state
 
 
@@ -205,7 +211,7 @@ def replay_case(
         steps = case["trajectories"][arm]
         if not steps:
             raise ValueError(f"case {case.get('id')} arm {arm}: empty trajectory steps")
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as runtime_tmp:
             root = Path(tmp)
             snap = root / "snapshot.json"
             fixture_bytes = json.dumps(case["fixture"], sort_keys=True).encode("utf-8")
@@ -214,7 +220,7 @@ def replay_case(
             if arm == "direct-only":
                 argv = [str(binary), "--direct-only", str(snap)]
             elif arm == "codeact":
-                argv = [str(binary), str(snap), str(root / "runtime")]
+                argv = [str(binary), str(snap), str(Path(runtime_tmp) / "runtime")]
             else:
                 raise ValueError(f"unsupported replay arm: {arm}")
 
