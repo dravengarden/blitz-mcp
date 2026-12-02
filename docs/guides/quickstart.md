@@ -113,13 +113,13 @@ use blitz_mcp::sandbox::pool::{PoolConfig, RuntimePool};
 use blitz_mcp::sandbox::runtime::{Mode, RunLimits, Tools};
 use blitz_mcp::server::{BlitzServer, BlitzService, RuntimeBackend, SurfaceConfig};
 
-# async fn main_example(
-#     handler: Arc<dyn blitz_mcp::sandbox::broker::Handler>,
-#     grants: Arc<dyn blitz_mcp::server::GrantProvider>,
-#     actions: Arc<dyn blitz_mcp::server::ActionExecutor>,
-#     writes: Arc<dyn blitz_mcp::server::WriteSessionFactory>,
-#     receipts: Arc<dyn blitz_mcp::server::ReceiptResolver>,
-# ) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(
+    handler: Arc<dyn blitz_mcp::sandbox::broker::Handler>,
+    grants: Arc<dyn blitz_mcp::server::GrantProvider>,
+    actions: Arc<dyn blitz_mcp::server::ActionExecutor>,
+    writes: Arc<dyn blitz_mcp::server::WriteSessionFactory>,
+    receipts: Arc<dyn blitz_mcp::server::ReceiptResolver>,
+) -> Result<(), Box<dyn std::error::Error>> {
 let manifest = Arc::new(manifest::parse(include_bytes!("../../examples/commerce/manifest.json"))?);
 let pool = Arc::new(RuntimePool::start(
     Tools::from_env()?,
@@ -150,8 +150,8 @@ let service = BlitzService::builder_with_backend(
 // Option A: Standard MCP stdio via rmcp
 let server = BlitzServer::from_service(service);
 server.serve(rmcp::transport::stdio()).await?.waiting().await?;
-# Ok(())
-# }
+    Ok(())
+}
 ```
 
 ### Option B: Custom HTTP / Custom Transport (No `rmcp` Dependency)

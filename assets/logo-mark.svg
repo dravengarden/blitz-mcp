@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Blitz MCP logo">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#090B10"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="46" y1="20" x2="86" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="45%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer hexagonal containment frame -->
+  <path d="M64 6L113.5 34.5V93.5L64 122L14.5 93.5V34.5L64 6Z" fill="url(#bg)" stroke="url(#rim)" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Inner isolation ring -->
+  <path d="M64 16L104.5 39.5V88.5L64 112L23.5 88.5V39.5L64 16Z" stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- Subtle code brackets flanking the bolt -->
+  <path d="M40 47L29 64L40 81" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/>
+  <path d="M88 47L99 64L88 81" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/>
+  <!-- Forged Blitz lightning bolt -->
+  <path d="M71 24L45 67H62L55 104L83 59H66L71 24Z" fill="url(#bolt)"/>
+</svg>

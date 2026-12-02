@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 96" fill="none" role="img" aria-label="Blitz MCP">
+  <defs>
+    <linearGradient id="bg-l" x1="12" y1="8" x2="84" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="rim-l" x1="12" y1="8" x2="84" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="55%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="bolt-l" x1="36" y1="18" x2="62" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="48%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(8,4) scale(0.6875)">
+    <path d="M64 6L113.5 34.5V93.5L64 122L14.5 93.5V34.5L64 6Z" fill="url(#bg-l)" stroke="url(#rim-l)" stroke-width="3.8" stroke-linejoin="round"/>
+    <path d="M40 47L29 64L40 81" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+    <path d="M88 47L99 64L88 81" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+    <path d="M71 24L45 67H62L55 104L83 59H66L71 24Z" fill="url(#bolt-l)"/>
+  </g>
+  <text x="112" y="54" fill="#0F172A" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="38" font-weight="800" letter-spacing="-0.03em">BLITZ</text>
+  <rect x="233" y="24" width="76" height="32" rx="7" fill="#FEF3C7" stroke="#D97706" stroke-opacity="0.65" stroke-width="1.5"/>
+  <text x="271" y="46" text-anchor="middle" fill="#B45309" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="700" letter-spacing="0.06em">MCP</text>
+  <text x="113" y="77" fill="#475569" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="14" font-weight="500" letter-spacing="0.01em">Ultra-token-efficient, sandboxed CodeAct toolkit for MCP</text>
+</svg>

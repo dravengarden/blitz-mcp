@@ -1,10 +1,239 @@
-# Blitz MCP
+<div align="center">
 
-**Ultra-token-efficient, production-hardened CodeAct toolkit for the [Model Context Protocol](https://modelcontextprotocol.io).**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+  <img alt="Blitz MCP" src="assets/logo-light.svg" width="440" />
+</picture>
 
-Instead of flooding an agent's context window with dozens of flat JSON tool schemas and bouncing large intermediate payloads across model turns, Blitz MCP lets an agent send one small TypeScript/JavaScript program that composes multiple authorized operations inside a locked-down sandbox and returns only the compact JSON it selected.
+<p>
+  <strong>Replace dozens of bloated MCP tool schemas with 4 tiny, sandboxed CodeAct tools.</strong>
+</p>
 
-Blitz MCP is **not** an MCP SDK fork. It layers on top of official MCP transports (`rmcp` 3.12+ or any custom HTTP/stdio JSON-RPC router) and ships one trusted Rust core with thin, vector-verified packages for **Rust, TypeScript, Python, and Go**.
+<p>
+  <a href="https://dravengarden.github.io/blitz-mcp/"><strong>Official Website</strong></a> ·
+  <a href="docs/guides/quickstart.md"><strong>Quickstart</strong></a> ·
+  <a href="#security-how-codeact-stays-safe"><strong>Security</strong></a> ·
+  <a href="docs/INDEX.md"><strong>Documentation</strong></a>
+</p>
+
+<p>
+  <a href="https://github.com/dravengarden/blitz-mcp/actions/workflows/spec.yml"><img src="https://github.com/dravengarden/blitz-mcp/actions/workflows/spec.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/dravengarden/blitz-mcp/releases/tag/v0.1.0"><img src="https://img.shields.io/github/v/release/dravengarden/blitz-mcp?color=f59e0b" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License" /></a>
+  <img src="https://img.shields.io/badge/MCP-2026--07--28%20%2B%202025--11--25-0ea5e9" alt="MCP Protocol" />
+</p>
+
+</div>
+
+---
+
+## The Problem
+
+Real-world [Model Context Protocol](https://modelcontextprotocol.io) servers quickly grow to 30–80 tools. That creates two severe bottlenecks for every AI agent session:
+
+1. **Context bloat before the first question is asked**: Loading 40–80 flat JSON tool schemas burns **10,000–30,000 tokens** on every turn, crowding out actual user context and degrading tool selection accuracy.
+2. **Chatty multi-turn round-trips**: Answering a simple operational question — *"find the last 5 failed orders, look up their customer tiers, and compute the refund total"* — forces 6+ sequential tool calls that dump huge intermediate JSON payloads into the model's context window.
+
+## What Blitz MCP Does
+
+**Blitz MCP** layers on top of official MCP transports (it is **not** an SDK fork) so your server exposes **4 compact tools (< 4 KiB total)** instead of dozens of flat schemas:
+
+| Tool | Purpose |
+|---|---|
+| `status` | Returns the caller's active scopes, server revision, and enabled capabilities. |
+| `read` | Fetches on-demand, revisioned API help (`{ help: "index" \| topic }`) **or** runs a small TypeScript/JavaScript program in a locked-down sandbox that composes multiple read calls and returns *only* the compact JSON the agent selected. |
+| `execute` | Runs either an idempotent single write action (`{ action, arguments, operation }`) or a composed **staged atomic write program** (`{ program, operation }`) with rollback-on-refusal. |
+| `receipt` | Resolves uncertain writes (`unknown` / `pending` / `committed` / `aborted`) by `operation` ID without duplicating side effects. |
+
+*(Need direct one-click shortcuts like `orders_get` alongside CodeAct? `SurfaceConfig` also lets you expose `DirectTool` shortcuts and custom tool prefixes without changing your backend.)*
+
+### Before vs. After
+
+<table>
+<tr>
+<th>Traditional Flat MCP Server</th>
+<th>With Blitz MCP</th>
+</tr>
+<tr>
+<td>
+
+- **40+ tool schemas** loaded up front (~18,000 tokens)
+- **6 sequential turns** to list, filter, join, and sum
+- Full raw records dumped into model context on every turn
+
+</td>
+<td>
+
+- **4 resident tools** (< 4 KiB / ~900 tokens) + on-demand help
+- **1 turn**: agent sends a 6-line TypeScript snippet
+- Returns **only the 200-byte JSON summary** the agent asked for
+
+</td>
+</tr>
+</table>
+
+```ts
+// Sent in a single `read` tool call — runs inside Blitz's locked-down sandbox:
+const failed = await api.orders.list({ status: "failed", limit: 5 });
+const customers = await Promise.all(
+  failed.items.map((o) => api.customers.get({ id: o.customer_id })),
+);
+return {
+  count: failed.items.length,
+  total_cents: failed.items.reduce((sum, o) => sum + o.amount_cents, 0),
+  vip_ids: customers.filter((c) => c.tier === "vip").map((c) => c.id),
+};
+```
+
+---
+
+## Quickstart
+
+### 1. Try the Built-In Demo (30 Seconds)
+
+Run the tenant-scoped SQLite commerce demo server locally:
+
+```bash
+nix develop -c cargo run --bin blitz-commerce-demo
+```
+
+Or validate a manifest and generate its TypeScript declarations & revisioned help:
+
+```bash
+cargo run --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce --check
+```
+
+### 2. Embed Blitz MCP in a Rust Server
+
+Add `blitz-mcp` to your `Cargo.toml` (or use `default-features = false` if you bring your own HTTP/Axum transport instead of `rmcp`):
+
+```rust
+use std::sync::Arc;
+use blitz_mcp::manifest;
+use blitz_mcp::sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
+use blitz_mcp::server::{BlitzServer, BlitzService, SurfaceConfig};
+
+async fn serve(
+    read_handler: Arc<dyn blitz_mcp::sandbox::broker::Handler>,
+    grant_provider: Arc<dyn blitz_mcp::server::GrantProvider>,
+    action_executor: Arc<dyn blitz_mcp::server::ActionExecutor>,
+    write_sessions: Arc<dyn blitz_mcp::server::WriteSessionFactory>,
+    receipt_resolver: Arc<dyn blitz_mcp::server::ReceiptResolver>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = Arc::new(manifest::parse(include_bytes!("../manifest.json"))?);
+    let runtime = Arc::new(Runtime::start(
+        Tools::from_env()?,
+        "/run/user/1000/my-blitz".into(),
+        Mode::Production,
+    )?);
+
+    let service = BlitzService::builder(
+        manifest,
+        runtime,
+        read_handler,
+        RunLimits::default(),
+        grant_provider,
+    )
+    .with_action_executor(action_executor)
+    .with_write_sessions(write_sessions)
+    .with_receipt_resolver(receipt_resolver)
+    .with_surface(SurfaceConfig {
+        sdk_resource_uri: Some("myapp://sdk/v1".into()),
+        ..SurfaceConfig::default()
+    })
+    .build();
+
+    let server = BlitzServer::from_service(service);
+    server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+    Ok(())
+}
+```
+
+### 3. Call a Blitz MCP Server from TypeScript, Python, or Go
+
+<details open>
+<summary><b>TypeScript / Node.js</b> (<code>npm install blitz-mcp</code>)</summary>
+
+```ts
+import { BlitzClient } from "blitz-mcp";
+
+const client = new BlitzClient({
+  endpoint: "https://api.example.com/mcp/blitz",
+  headers: { Authorization: `Bearer ${process.env.TOKEN}` },
+});
+
+const status = await client.status();
+const summary = await client.read(`
+  const orders = await api.orders.list({ limit: 5 });
+  return orders.items.map((o) => ({ id: o.id, total: o.total }));
+`);
+```
+</details>
+
+<details>
+<summary><b>Python</b> (<code>pip install blitz-mcp</code>)</summary>
+
+```python
+from blitz_mcp import BlitzClient
+
+client = BlitzClient(
+    endpoint="https://api.example.com/mcp/blitz",
+    headers={"Authorization": "Bearer ..."},
+)
+status = client.status()
+summary = client.read("return await api.orders.list({ limit: 5 });")
+```
+</details>
+
+<details>
+<summary><b>Go</b> (<code>go get github.com/dravengarden/blitz-mcp/sdk/go</code>)</summary>
+
+```go
+client := blitzclient.New(
+    "https://api.example.com/mcp/blitz",
+    blitzclient.WithHeader("Authorization", "Bearer "+token),
+)
+status, err := client.Status(ctx)
+summary, err := client.Read(ctx, "return await api.orders.list({ limit: 5 });", "ts")
+```
+</details>
+
+---
+
+## Security: How CodeAct Stays Safe
+
+The first question every engineer asks about CodeAct is the right one: **"Isn't executing LLM-generated code on my server dangerous?"**
+
+Blitz MCP treats every agent program as **fully untrusted code** and enforces **four independent layers of defense-in-depth** — never relying on JavaScript sandboxing alone and never silently falling back to an unsandboxed mode.
+
+### Threat Model at a Glance
+
+| What Malicious or Buggy Agent Code Tries | Layer That Stops It |
+|---|---|
+| Read `/etc/passwd`, `~/.ssh`, or `process.env` | **V8 Isolate + `bubblewrap`**: `workerd` exposes no `fs`/`process` APIs; `bwrap` mounts only the exact read-only binary closure (`--unshare-all`, `--cap-drop ALL`). |
+| Exfiltrate data via `fetch()` or raw sockets | **Network Namespace + `seccomp-BPF`**: no network interface exists inside the namespace; non-`AF_UNIX` socket syscalls are blocked by seccomp. |
+| Steal the broker auth token or forge a completion frame | **3-Isolate `workerd` Split**: untrusted code runs in `program`; HMAC secrets live only in `gateway`; terminal framing lives in `runner` with a per-run nonce. |
+| Infinite loop, fork bomb, or memory exhaustion | **`blitz-supervisor` + Delegated cgroup v2**: enforces `memory.max`, `memory.swap.max = 0`, `pids.max`, and a monotonic wall-clock watchdog that reaps the entire cgroup (`cgroup.kill`). |
+| Bypass authorization or smuggle ambiguous JSON (`-0`, duplicate keys, > `2^53`) | **HMAC Unix Broker + `blitz-core::ingress`**: validates raw bytes before JSON parsing, intersects every call with the caller's `Grant` snapshot, and enforces call/byte budgets. |
+| Catch a refused write in `try { ... } catch {}` and commit partial changes | **Taint-on-Caught-Refusal**: any refused broker call taints the `WriteSession` server-side so the entire staged transaction rolls back — even if guest JS swallows the exception. |
+
+### The Four Defense Layers
+
+1. **Zero Host Capabilities in the Guest (`workerd` 3-Isolate Split)**
+   Untrusted code runs inside its own V8 isolate (`program`) separated from trusted plumbing (`runner` and `gateway`). It receives only the generated `api` proxy — no filesystem, no environment variables, no raw sockets, and no broker credentials.
+2. **Kernel-Enforced Containment (`bubblewrap` + Verified `seccomp-BPF`)**
+   Both `esbuild` (TS stripping) and `workerd` execute inside `bubblewrap` with `--unshare-all`, `--cap-drop ALL`, `--die-with-parent`, `--new-session`, denied egress, and read-only mounts restricted to the exact ELF/library closure. A `seccomp-BPF` denylist blocks dangerous syscalls (`ptrace`, `mount`, `bpf`, `io_uring`, non-Unix sockets, etc.). In `Mode::Production`, startup runs mandatory live self-checks (including verifying `SeccompFilters` in `/proc/self/status`) and **fails closed** if any check fails.
+3. **Independent Lifecycle Supervision (`blitz-supervisor` + cgroup v2)**
+   The host never trusts the guest to honor its own timeout. A standalone static `blitz-supervisor` binary owns a per-run delegated cgroup v2 subtree, enforces memory/PID/time ceilings, supports cooperative early cancellation on MCP `notifications/cancelled`, and unconditionally runs `cgroup.kill` before reporting a single authoritative verdict.
+4. **Strict Ingress, Scoped Grants & Atomic Writes (`blitz-core`)**
+   Every broker call is HMAC-SHA256 authenticated, parsed by a strict raw-byte validator (rejecting duplicate keys, lone UTF-16 surrogates, invalid UTF-8, depth > 64, `-0`, undeclared numbers, and integers outside `±(2^53 - 1)`), authorized against the run's immutable `Grant` snapshot, and metered against call/byte budgets. Write operations require explicit `OperationId` + canonical `operation_fingerprint` idempotency keys and durable `receipt` resolution.
+
+See the **[Sandbox & Architecture Guide](docs/guides/architecture.md)** and **[Writes & Receipts Guide](docs/guides/writes-and-receipts.md)** for full technical details.
+
+---
+
+## How It Works Under the Hood
 
 ```mermaid
 flowchart LR
@@ -26,151 +255,32 @@ flowchart LR
     Broker <--> Host
 ```
 
-## Why Blitz MCP?
-
-| Capability | What Blitz MCP Provides |
-|---|---|
-| **Lean CodeAct Surface** | Compact resident surface (`status`, `read`, `execute`, `receipt`) under 4 KiB with revisioned, on-demand help (`read({ help: "index" \| topic })`) and an optional `sdk_document` MCP resource. |
-| **Idempotent & Staged Atomic Writes** | Both single-action idempotent `execute({ action, arguments, operation })` and composed atomic multi-step programs (`WriteSession`) with taint-on-caught-refusal rollback, canonical `operation_fingerprint`, and durable `receipt` resolution. |
-| **Flexible Drop-In Migration** | `SurfaceConfig` supports custom `tool_prefix`, `DirectTool` shortcut tools alongside CodeAct, `StatusExtender`, and `accept_code_alias`, so existing servers migrate cleanly without breaking clients. |
-| **Defense-in-Depth Sandbox** | 3-isolate `workerd` (`runner` / `program` / `gateway`) + `esbuild` TS compilation inside pinned `bubblewrap` namespaces (egress denied) + seccomp-BPF denylist + `blitz-supervisor` over delegated cgroup v2 with an independent monotonic deadline watchdog and cooperative early cancellation. |
-| **Dual-Era MCP** | Serves both stateless MCP `2026-07-28` (`server/discover`, `_meta` protocol headers) and stateful legacy eras (`2025-11-25` down to `2024-11-05`) simultaneously. |
-| **Cross-Language Parity** | One trusted Rust execution core (`blitz-core`, `blitz-manifest`, `blitz-sandbox`, `blitz-server`) plus zero-dependency TypeScript (`npm`), Python (`PyPI`), and Go packages verified against shared `spec/vectors/`. |
-
 ---
 
-## Packages
+## Packages & Distribution
+
+One trusted Rust execution core with zero-dependency TypeScript, Python, and Go SDKs — all verified against the exact same cross-language [`spec/vectors/`](spec/vectors/) test suite.
 
 | Ecosystem | Package | Install | Role |
 |---|---|---|---|
-| **Rust** (`crates.io`) | `blitz-mcp` (`blitz-core`, `blitz-manifest`, `blitz-sandbox`, `blitz-server`) | `cargo add blitz-mcp` | Full embedded server, sandbox runtime, manifest codegen, and trusted core |
-| **TypeScript** (`npm`) | `blitz-mcp` | `npm install blitz-mcp` | Strict ingress/JCS/digest, HMAC frame codec, write/receipt helpers, dual-era HTTP MCP client |
-| **Python** (`PyPI`) | `blitz-mcp` | `pip install blitz-mcp` | Strict ingress/JCS/digest, HMAC frame codec, write/receipt helpers, dual-era HTTP MCP client |
-| **Go** (`pkg.go.dev`) | `github.com/dravengarden/blitz-mcp/sdk/go` | `go get github.com/dravengarden/blitz-mcp/sdk/go` | Strict ingress/JCS/digest, HMAC frame codec, write/receipt helpers, dual-era HTTP MCP client |
-| **Nix** (Runtime bundle) | `.#blitz-runtime` / `.#blitz-supervisor-static` | `nix build github:dravengarden/blitz-mcp#blitz-runtime` | Pinned `workerd` + `esbuild` + `bwrap` + static musl `blitz-supervisor` |
-
----
-
-## Quickstart (Rust Server)
-
-```rust
-use std::sync::Arc;
-use blitz_mcp::manifest;
-use blitz_mcp::sandbox::broker::Grant;
-use blitz_mcp::sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
-use blitz_mcp::server::{BlitzServer, BlitzService, SurfaceConfig};
-
-# async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let manifest = Arc::new(manifest::parse(include_bytes!("../manifest.json"))?);
-let runtime = Arc::new(Runtime::start(
-    Tools::from_env()?,
-    "/run/user/1000/my-blitz".into(),
-    Mode::Production,
-)?);
-
-let service = BlitzService::builder(
-    manifest,
-    runtime,
-    Arc::new(my_read_handler),
-    RunLimits::default(),
-    Arc::new(my_grant_provider),
-)
-.with_action_executor(Arc::new(my_action_executor))
-.with_write_sessions(Arc::new(my_write_session_factory))
-.with_receipt_resolver(Arc::new(my_receipt_resolver))
-.with_surface(SurfaceConfig {
-    sdk_resource_uri: Some("myapp://sdk/v1".into()),
-    ..SurfaceConfig::default()
-})
-.build();
-
-// Serve over rmcp stdio (or embed via blitz_server::jsonrpc::handle_jsonrpc in any HTTP server):
-let server = BlitzServer::from_service(service);
-server.serve(rmcp::transport::stdio()).await?.waiting().await?;
-# Ok(())
-# }
-```
-
-### Multi-Language Client & Core Examples
-
-<details>
-<summary><b>TypeScript (<code>npm install blitz-mcp</code>)</b></summary>
-
-```ts
-import { BlitzClient, ingest, digest, operationFingerprint } from "blitz-mcp";
-
-const client = new BlitzClient({
-  endpoint: "https://api.example.com/mcp/blitz",
-  headers: { Authorization: `Bearer ${process.env.TOKEN}` },
-});
-
-const status = await client.status();
-const result = await client.read(`
-  const orders = await api.orders.list({ limit: 5 });
-  return orders.items.map((o) => ({ id: o.id, total: o.total }));
-`);
-```
-</details>
-
-<details>
-<summary><b>Python (<code>pip install blitz-mcp</code>)</b></summary>
-
-```python
-from blitz_mcp import BlitzClient
-
-client = BlitzClient(
-    endpoint="https://api.example.com/mcp/blitz",
-    headers={"Authorization": "Bearer ..."},
-)
-status = client.status()
-result = client.read("const items = await api.orders.list({ limit: 5 }); return items;")
-```
-</details>
-
-<details>
-<summary><b>Go (<code>go get github.com/dravengarden/blitz-mcp/sdk/go</code>)</b></summary>
-
-```go
-client := blitzclient.New("https://api.example.com/mcp/blitz",
-    blitzclient.WithHeader("Authorization", "Bearer "+token),
-)
-status, err := client.Status(ctx)
-res, err := client.Read(ctx, "return await api.orders.list({ limit: 5 });", "ts")
-```
-</details>
+| **Rust** (`crates.io`) | `blitz-mcp` (`blitz-core`, `blitz-manifest`, `blitz-sandbox`, `blitz-server`) | `cargo add blitz-mcp` | Embedded server, sandbox runtime, manifest codegen, and trusted core |
+| **TypeScript** (`npm`) | `blitz-mcp` | `npm install blitz-mcp` | Strict ingress/JCS/digest, HMAC frames, writes/receipts, dual-era HTTP MCP client |
+| **Python** (`PyPI`) | `blitz-mcp` | `pip install blitz-mcp` | Strict ingress/JCS/digest, HMAC frames, writes/receipts, dual-era HTTP MCP client |
+| **Go** (`pkg.go.dev`) | `github.com/dravengarden/blitz-mcp/sdk/go` | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.1.0` | Strict ingress/JCS/digest, HMAC frames, writes/receipts, dual-era HTTP MCP client |
+| **Nix / Binaries** | `.#blitz-runtime` / [GitHub Releases](https://github.com/dravengarden/blitz-mcp/releases) | `nix build github:dravengarden/blitz-mcp#blitz-runtime` | Pinned `workerd` + `esbuild` + `bwrap` + static musl `blitz-supervisor` & `blitz-gen` |
 
 ---
 
 ## Documentation
 
-Start with [`docs/INDEX.md`](docs/INDEX.md) or jump directly to a guide:
+Browse the full **[Documentation Index](docs/INDEX.md)** or visit the **[Official Website](https://dravengarden.github.io/blitz-mcp/)**:
 
-- **[Quickstart Guide](docs/guides/quickstart.md)** — Manifest authoring, `blitz-gen` codegen, wiring `BlitzService` (stdio & HTTP), and running the commerce demo.
-- **[Sandbox & Architecture Guide](docs/guides/architecture.md)** — 3-isolate `workerd` topology, `blitz-supervisor` delegated cgroup v2, seccomp-BPF denylist, pinned `bwrap` closures, HMAC Unix broker, and `RuntimePool`.
-- **[Writes & Receipts Guide](docs/guides/writes-and-receipts.md)** — Idempotent single-action `execute`, composed staged atomic writes (`WriteSession`), taint-on-caught-refusal rollback, `OperationId`, and `receipt` reconciliation.
-- **[Surface Customization & Migration Guide](docs/guides/surface-and-migration.md)** — `SurfaceConfig`, `DirectTool` shortcuts, `sdk_document` resources, dual-era MCP (`2026-07-28` + `2025-11-25`), and migrating flat-tool servers.
-- **[Packaging & Release Guide](docs/guides/packaging-and-releases.md)** — Publishing to crates.io, npmjs, PyPI, Go modules, Nix flake bundles, and GitHub Releases.
-- **[Profile Specification](docs/profile/v1.md)** · **[Spec & Test Vectors](spec/README.md)** · **[ADRs](docs/adr/README.md)** · **[Evals](docs/evals.md)** · **[Roadmap](docs/roadmap.md)**
-
----
-
-## Repository Map
-
-| Path | Contents |
-|---|---|
-| [`crates/blitz-mcp/`](crates/blitz-mcp/) | Top-level Rust facade crate re-exporting `core`, `manifest`, `sandbox`, and `server` |
-| [`crates/blitz-core/`](crates/blitz-core/) | Trusted core: strict raw JSON ingress, JCS/SHA-256 digests, HMAC frame protocol, budgets, `writes` & `ReceiptStore` |
-| [`crates/blitz-manifest/`](crates/blitz-manifest/) | Manifest validation, `api.d.ts` / `write_declarations` / `sdk_document` / `help.json` codegen, and `blitz-gen` CLI |
-| [`crates/blitz-sandbox/`](crates/blitz-sandbox/) | `blitz-supervisor` binary, 3-isolate `workerd`+`esbuild`+`bwrap`+seccomp+cgroup runtime, `RuntimePool`, `WriteSession`, broker |
-| [`crates/blitz-server/`](crates/blitz-server/) | `BlitzService`, `BlitzServer` (`rmcp` 3.12), transport-agnostic `jsonrpc::handle_jsonrpc`, `SurfaceConfig`, `DirectTool` |
-| [`crates/blitz-commerce-demo/`](crates/blitz-commerce-demo/) | Runnable tenant-scoped SQLite demo server over the synthetic commerce fixture |
-| [`packages/ts/`](packages/ts/) | TypeScript/Node.js npm package (`blitz-mcp`), verified against shared `spec/vectors/` |
-| [`packages/python/`](packages/python/) | Python PyPI package (`blitz-mcp` / `blitz_mcp`), verified against shared `spec/vectors/` |
-| [`sdk/go/`](sdk/go/) | Go module (`github.com/dravengarden/blitz-mcp/sdk/go`), verified against shared `spec/vectors/` |
-| [`spec/`](spec/) | Machine-readable tool schemas, error catalog, protocol eras, and cross-language test vectors |
-| [`examples/commerce/`](examples/commerce/) | Reference manifest with generated `api.d.ts` and `help.json` |
-| [`eval/p0/`](eval/p0/) | Zero-token evaluation harness, fixtures, graders, statistics, and power simulation |
-| [`tools/`](tools/) | Spec checker (`check_spec.py`), Python reference validator (`blitz_ref.py`), decision rule |
+- **[Quickstart Guide](docs/guides/quickstart.md)** — Manifest authoring, `blitz-gen`, wiring `BlitzService` (stdio & HTTP), and running the demo.
+- **[Sandbox & Architecture Guide](docs/guides/architecture.md)** — Isolation layers, `blitz-supervisor`, seccomp-BPF, `bwrap` closures, and `RuntimePool`.
+- **[Writes & Receipts Guide](docs/guides/writes-and-receipts.md)** — Single-action idempotent `execute`, staged atomic `WriteSession`, taint rollback, and `receipt` reconciliation.
+- **[Surface & Migration Guide](docs/guides/surface-and-migration.md)** — `SurfaceConfig`, `DirectTool` shortcuts, `sdk_document` resources, dual-era MCP (`2026-07-28` + `2025-11-25`).
+- **[Packaging & Release Guide](docs/guides/packaging-and-releases.md)** — Multi-ecosystem publishing for crates.io, npmjs, PyPI, Go modules, and Nix.
+- **[Profile Spec v1](docs/profile/v1.md)** · **[Spec & Vectors](spec/README.md)** · **[ADRs](docs/adr/README.md)** · **[Evals](docs/evals.md)** · **[Roadmap](docs/roadmap.md)**
 
 ---
 
@@ -185,17 +295,14 @@ python3 -m unittest discover -s eval/p0
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-BLITZ_SANDBOX_TESTS=1 nix develop -c cargo test --workspace --locked -- --test-threads=1
+XDG_RUNTIME_DIR="/run/user/$(id -u)" BLITZ_SANDBOX_TESTS=1 \
+  nix develop -c cargo test --workspace --locked -- --test-threads=1
 
 # Multi-language SDK suites (each verifies shared spec/vectors/)
 node --test packages/ts/test/*.test.mjs
 PYTHONPATH=packages/python/src python3 -m unittest discover -s packages/python/tests
-(cd sdk/go && go test ./...)
+(cd sdk/go && go test -race ./...)
 ```
-
-## Name
-
-Unrelated projects also use "blitz" with MCP (for example the `blitz-mcp` executable in `@codewithkenzo/blitz` and the `blitz-macos` app). This project publishes as **`blitz-mcp`** on GitHub, crates.io, npmjs, and PyPI, and `github.com/dravengarden/blitz-mcp/sdk/go` for Go.
 
 ## License
 

@@ -52,8 +52,8 @@ impl ActionExecutor for MyActions {
         // 2. Claim (scope, domain, operation, fingerprint) in your durable store
         // 3. Apply mutation + write durable receipt atomically
         // 4. Return ExecuteOutcome::Committed { ... } or AlreadyCommitted { ... }
-        # let _ = (grant, action, arguments, operation, domain);
-        # todo!()
+        let _ = (grant, action, arguments, operation, domain);
+        todo!("claim idempotency key, apply mutation, commit durable receipt")
     }
 }
 ```
