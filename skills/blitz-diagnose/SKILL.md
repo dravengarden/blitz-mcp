@@ -23,10 +23,14 @@ straight to CodeAct or tool rewrites without measuring first.
    ```
    If the repository uses `blitz-gen`, confirm declarations and revisioned help
    are current (`cargo run --bin blitz-gen -- <manifest.json> --out <dir> --check`).
-3. **Run zero-token synthetic dev replay** to inspect call counts, wire bytes,
-   and independent `EffectMonitor` verdicts without spending LLM tokens:
+3. **Run zero-token synthetic dev replay** (or wrap a live MCP server locally
+   with `tools/blitz_observe.py` + `tools/parse_transcripts.py`) to inspect call
+   counts, wire bytes, and independent `EffectMonitor` verdicts without leaking
+   secrets:
    ```bash
    python3 eval/replay/runner.py --split dev
+   python3 tools/blitz_observe.py wrap --output /tmp/blitz-tel.jsonl -- <mcp-cmd>
+   python3 tools/parse_transcripts.py parse --client codex <transcript.jsonl>
    ```
    *(Never pass `--allow-holdout` during diagnosis or iterative tuning.)*
 4. **Classify bottlenecks against the knowledge base** (`knowledge/INDEX.md`):

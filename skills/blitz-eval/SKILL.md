@@ -46,3 +46,12 @@ Hard guardrails enforced by `decision_rule_ab_v1`:
   randomized cache-controlled repeats per family, safety monitor pass, success
   non-inferiority, and `>= 10%` improvement in all-trial spend per verified
   success across every planned cell.
+
+### Layer 4: In-Situ Session-Enrolled A/B & Synthetic Scaffolding
+For live A/B experiments, assign arms deterministically per session (never per
+connection) and summarize joined session clusters with resume deduplication:
+```bash
+python3 tools/insitu_ab.py assign --experiment-id exp-1 --salt <salt> --session-id <sess>
+python3 tools/insitu_ab.py report --experiment-id exp-1 --salt <salt> --telemetry <tel.jsonl> --transcripts <tr.jsonl>
+python3 tools/scaffold_case.py --id <case-id> --family <family> --split dev
+```

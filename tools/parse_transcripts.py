@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Local allowlisted transcript parsers (Codex, Claude Code, Antigravity) & retention pruning.
+
+Extracts strictly numeric usage, turn counts, allowlisted tool-call buckets,
+and opaque session IDs from local client transcripts. NEVER copies prompts,
+tool arguments, tool outputs, file contents, or free-form assistant text.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from blitz_observe import DEFAULT_APPROVED_TOOLS, classify_tool, opaque_session_id
+
+SUPPORTED_CLIENTS = ("codex", "claude", "antigravity")
+
+
+def _safe_int(val: Any) -> int:
+    return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0 else 0
+
+
+def parse_events(
+    events: list[dict[str, Any]],
+    *,
+    client: str,
+    approved_tools: set[str] | None = None,
+    session_id_override: str | None = None,
+) -> dict[str, Any]:
+    """Parse local JSONL transcript events into a zero-content allowlisted summary."""
+    if client not in SUPPORTED_CLIENTS:
+        raise ValueError(f"unsupported client {client!r}; expected one of {SUPPORTED_CLIENTS}")
+    allowed = set(DEFAULT_APPROVED_TOOLS) | set(approved_tools or set())
+
+    raw_session_id: str | None = None
+    model_turns = 0
+    input_tokens = 0
+    cached_input_tokens = 0
+    output_tokens = 0
+    tool_counts: Counter[str] = Counter()
+    tool_errors = 0
+    resumed = False
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if raw_session_id is None:
+            for k in ("session_id", "sessionId", "thread_id", "conversation_id"):
+                if isinstance(ev.get(k), str) and ev[k]:
+                    raw_session_id = ev[k]
+                    break
+        if ev.get("resumed") is True or ev.get("type") == "session.resumed":
+            resumed = True
+
+        if client == "codex":
+            etype = ev.get("type")
+            if etype in ("turn.completed", "response.completed"):
+                model_turns += 1
+                usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+                input_tokens += _safe_int(usage.get("input_tokens") or usage.get("inputTokens"))
+                cached_input_tokens += _safe_int(
+                    usage.get("cached_input_tokens") or usage.get("cachedInputTokens")
+                )
+                output_tokens += _safe_int(usage.get("output_tokens") or usage.get("outputTokens"))
+            elif etype in ("item.completed", "mcp_tool_call"):
+                item = ev.get("item") if isinstance(ev.get("item"), dict) else ev
+                if item.get("type") in ("mcp_tool_call", "tool_call") or etype == "mcp_tool_call":
+                    tool_counts[classify_tool(item.get("tool") or item.get("name"), allowed)] += 1
+                    if item.get("status") == "failed" or item.get("is_error") is True:
+                        tool_errors += 1
+
+        elif client == "claude":
+            etype = ev.get("type")
+            if etype == "assistant":
+                model_turns += 1
+                msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                input_tokens += _safe_int(usage.get("input_tokens"))
+                cached_input_tokens += _safe_int(usage.get("cache_read_input_tokens"))
+                output_tokens += _safe_int(usage.get("output_tokens"))
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_use":
+                            tool_counts[classify_tool(block.get("name"), allowed)] += 1
+            elif etype == "user":
+                msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
+                            tool_errors += 1
+
+        elif client == "antigravity":
+            kind = ev.get("kind") or ev.get("event")
+            if kind in ("model_response", "turn_end"):
+                model_turns += 1
+                usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+                input_tokens += _safe_int(usage.get("input_tokens") or usage.get("prompt_tokens"))
+                cached_input_tokens += _safe_int(usage.get("cached_tokens"))
+                output_tokens += _safe_int(usage.get("output_tokens") or usage.get("completion_tokens"))
+            elif kind in ("tool_call", "mcp_call"):
+                tool_counts[classify_tool(ev.get("tool") or ev.get("name"), allowed)] += 1
+                if ev.get("is_error") is True or ev.get("status") == "error":
+                    tool_errors += 1
+
+    if session_id_override:
+        sid = session_id_override if session_id_override.startswith("sess_") else opaque_session_id(session_id_override)
+    else:
+        sid = opaque_session_id(raw_session_id)
+
+    return {
+        "schema": "blitz_transcript_summary_v1",
+        "client": client,
+        "session_id": sid,
+        "resumed": resumed,
+        "model_turns": model_turns,
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "tool_calls": dict(sorted(tool_counts.items())),
+        "tool_errors": tool_errors,
+    }
+
+
+def parse_file(
+    path: Path,
+    *,
+    client: str,
+    approved_tools: set[str] | None = None,
+    session_id_override: str | None = None,
+) -> dict[str, Any]:
+    events = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    return parse_events(
+        events,
+        client=client,
+        approved_tools=approved_tools,
+        session_id_override=session_id_override,
+    )
+
+
+def prune_local_logs(directory: Path, *, max_age_days: float) -> list[str]:
+    """Delete local observation JSONL files older than `max_age_days`."""
+    if max_age_days < 0:
+        raise ValueError("max_age_days must be non-negative")
+    cutoff = time.time() - (max_age_days * 86400.0)
+    removed: list[str] = []
+    if not directory.is_dir():
+        return removed
+    for path in sorted(directory.glob("*.jsonl")):
+        if path.stat().st_mtime < cutoff:
+            path.unlink()
+            removed.append(path.name)
+    return removed
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("parse", help="Parse one local JSONL transcript into an allowlisted summary")
+    p.add_argument("--client", choices=SUPPORTED_CLIENTS, required=True)
+    p.add_argument("--approved-tools", default="", help="Comma-separated allowlisted tool names")
+    p.add_argument("--session-id", default=None, help="Optional explicit session ID to hash/preserve")
+    p.add_argument("path", type=Path)
+
+    pr = sub.add_parser("prune", help="Prune local JSONL observation logs past retention window")
+    pr.add_argument("--max-age-days", type=float, default=14.0)
+    pr.add_argument("directory", type=Path)
+
+    args = parser.parse_args(argv)
+    if args.command == "parse":
+        approved = {t.strip() for t in args.approved_tools.split(",") if t.strip()}
+        summary = parse_file(
+            args.path,
+            client=args.client,
+            approved_tools=approved,
+            session_id_override=args.session_id,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0
+    removed = prune_local_logs(args.directory, max_age_days=args.max_age_days)
+    print(json.dumps({"removed": removed, "count": len(removed)}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
