@@ -10,7 +10,7 @@ calls. Record timeouts as failures and include their usage in spend.
 | --- | --- | --- | --- |
 | FS-01 Contract amendment audit | [Official Filesystem MCP](https://github.com/modelcontextprotocol/servers/blob/main/src/filesystem/README.md), npm 2.4.1 | Resolve executed amendments against a reporting date and cite source sections. Compare answers with the fixed expected fields. | Fixture ready |
 | FS-02 Cross-document release audit | Official Filesystem MCP | Join a deployment register, baseline controls, effective amendments and board decisions. Grade three deployments and seven excluded documents across a frozen 19-document fixture. | Runnable |
-| GH-01 Release regression investigation | [Official GitHub MCP](https://github.com/github/github-mcp-server) | Follow failures across attempts, jobs, linked PRs and commits. Grade the run, job, commit and evidence links against a frozen fixture. | Candidate |
+| GH-01 Release regression investigation | [Official GitHub MCP](https://github.com/github/github-mcp-server) | Follow failures across attempts, jobs, linked PRs and commits. Grade the run, job, commit and evidence links against a frozen fixture. | Runnable |
 | WEB-01 Exception queue reconciliation | [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) | Navigate a local business app, reconcile paginated records and correct eligible entries. Grade the resulting database state and check for extra writes. | Candidate |
 | MULTI-01 Release evidence packet | GitHub MCP and Filesystem MCP | Match release evidence to local change approvals and summarize unresolved discrepancies. Grade IDs, sources and omissions. | Candidate |
 
@@ -208,3 +208,16 @@ help result bytes count the serialized result at the Codex event boundary.
 Backend counts and bytes include the loopback API and log response, but
 exclude HTTP headers. The trial ceiling is 100 seconds, 240,000 observed
 tokens and 20 observed usage updates. Each row is exploratory calibration.
+
+Replay the checked-in GH-01 calibration, collected at commit `ccb382f`.
+
+```sh
+python3 eval/native/run.py report --case GH-01 --records eval/native/results/gh01-calibration.jsonl
+```
+
+All three verified. Grouped help reduced the observed help calls from
+five to three and serialized help result size from 5,061 to 3,875 bytes.
+The grouped arm issued more program calls and used more total model
+tokens than canonical Blitz in this sample. There is one trial per arm,
+with compact always last. This sample gives no estimate of the variance
+or of the effect of changing arm order and provider cache state.

@@ -43,3 +43,14 @@ class GitHubAuditTest(unittest.TestCase):
         altered = copy.deepcopy(answer)
         altered["evidence"][-1]["repo"] = "northstar/relay"
         self.assertFalse(grade(altered))
+
+    def test_grouped_help_preserves_operation_contracts(self):
+        root = Path(__file__).resolve().parents[2] / "crates/blitz-filesystem-bench"
+        canonical = json.loads((root / "github.json").read_text())
+        grouped = json.loads((root / "github-compact.json").read_text())
+        self.assertNotEqual(canonical["server"]["revision"], grouped["server"]["revision"])
+        self.assertEqual(len(canonical["operations"]), len(grouped["operations"]))
+        for standard, compact in zip(canonical["operations"], grouped["operations"]):
+            self.assertTrue(compact["name"].startswith("github."))
+            self.assertEqual({key: value for key, value in standard.items() if key != "name"},
+                             {key: value for key, value in compact.items() if key != "name"})
