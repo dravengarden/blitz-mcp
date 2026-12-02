@@ -128,7 +128,7 @@ reconciled short-context usage and no cache writes. Reports preserve missing
 usage and include failures in started-trial denominators.
 
 FS-01 is calibration. The earlier standalone native run used a different
-tool allowlist and is outside this paired dataset. GH-01 and MULTI-01 require
+tool allowlist and is outside this paired dataset. GH-01 uses a frozen fixture. MULTI-01 requires
 a frozen synthetic GitHub-compatible backend before they qualify. WEB-01
 requires a pinned local application and a state-reset grader.
 
@@ -170,3 +170,41 @@ Replay the checked-in FS-02 pair with
 `python3 eval/native/run.py report --case FS-02 --records eval/native/results/fs02-calibration.jsonl`.
 Both arms passed. The seed-43 run used Blitz first, as did FS-01. These
 two individual pairs do not balance ordering or provider cache effects.
+
+## Run GH-01
+
+GH-01 follows a failed production release across a deployment workflow,
+historical job attempt, job diagnostics, two pull requests and two full
+commit SHAs. The official GitHub MCP Server 2.3.0 is fetched by archive
+digest and verified against its exact version and source commit. The
+stock server reads a frozen loopback GitHub API with a synthetic token.
+The launcher verifies that the namespace has no route outside loopback.
+
+```sh
+python3 eval/native/cases/gh01/prepare.py
+nix develop -c cargo build --locked -p blitz-filesystem-bench -p blitz-sandbox \
+  --bin blitz-filesystem-bench --bin blitz-supervisor
+nix develop -c python3 eval/native/run.py verify --case GH-01
+nix develop -c python3 eval/native/run.py run --case GH-01 --seed 0 --records gh01.jsonl
+python3 eval/native/run.py report --case GH-01 --records gh01.jsonl
+```
+
+The supplied Node.js environment is recorded by the shared runner but GH-01
+does not install the Filesystem MCP package. GH-01 is pinned for Linux
+x86-64. The official server tools are `actions_list`, `get_job_logs`,
+`pull_request_read`, and `get_commit`. The Blitz broker invokes the same
+four official tools over local stdio. Its guest has no direct route to the
+API or filesystem. Both arms therefore see equivalent GitHub tool payloads,
+validated by a zero-model check covering pagination, the earlier attempt,
+the log redirect, both repositories, and a rejected out-of-scope read.
+This measures the cost of adding the Blitz interface and broker around an
+existing upstream server.
+
+The compact experiment preserves the same operations, value descriptions,
+and bounds, with all declarations in one `github` topic. The canonical arm
+uses `actions`, `pulls`, and `repos`. The workload prompt stays the same.
+Compact follows the canonical pair and is reported separately. Observed
+help result bytes count the serialized result at the Codex event boundary.
+Backend counts and bytes include the loopback API and log response, but
+exclude HTTP headers. The trial ceiling is 100 seconds, 240,000 observed
+tokens and 20 observed usage updates. Each row is exploratory calibration.

@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+mod github;
+
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,32 +92,69 @@ impl Handler for Fixture {
     }
 }
 
+struct Dispatch(Arc<dyn Handler>);
+
+impl Handler for Dispatch {
+    fn authorize(
+        &self,
+        grant: &Grant,
+        op: &str,
+        args: &Canon,
+        now: Instant,
+    ) -> Result<Scope, Refusal> {
+        self.0.authorize(grant, op, args, now)
+    }
+
+    fn call(&self, op: &str, args: &Canon, ctx: &CallContext) -> Result<Output, HandlerError> {
+        self.0.call(op, args, ctx)
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let snapshot = PathBuf::from(args.next().ok_or("fixture snapshot is required")?);
-    let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
-    if args.next().is_some() {
-        return Err("unexpected argument".into());
-    }
-    let raw = std::fs::read(snapshot)?;
-    if raw.len() > 16_384 {
-        return Err("fixture snapshot exceeds 16 KiB".into());
-    }
-    let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
-    if files.len() > 32
-        || files.keys().any(|path| {
-            path.strip_prefix(PREFIX).is_none_or(|relative| {
-                relative
-                    .split('/')
-                    .any(|part| matches!(part, "" | "." | ".."))
+    let first = args.next().ok_or("fixture snapshot is required")?;
+    let (root, manifest, handler): (_, &[u8], Arc<dyn Handler>) = if first == "--github" {
+        let variant = args.next().ok_or("GitHub variant is required")?;
+        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
+        let mut upstream = Command::new(args.next().ok_or("GitHub server is required")?);
+        upstream.args(args);
+        let manifest = match variant.to_str() {
+            Some("blitz") => include_bytes!("../github.json").as_slice(),
+            Some("compact") => include_bytes!("../github-compact.json").as_slice(),
+            _ => return Err("invalid GitHub variant".into()),
+        };
+        (root, manifest, Arc::new(github::GitHub::connect(upstream)?))
+    } else {
+        let snapshot = PathBuf::from(first);
+        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        let raw = std::fs::read(snapshot)?;
+        if raw.len() > 16_384 {
+            return Err("fixture snapshot exceeds 16 KiB".into());
+        }
+        let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
+        if files.len() > 32
+            || files.keys().any(|path| {
+                path.strip_prefix(PREFIX).is_none_or(|relative| {
+                    relative
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
+                })
             })
-        })
-    {
-        return Err("invalid fixture snapshot paths".into());
-    }
-    let manifest = blitz_manifest::parse(include_bytes!("../manifest.json"))
-        .map_err(|error| format!("invalid manifest: {error:?}"))?;
+        {
+            return Err("invalid fixture snapshot paths".into());
+        }
+        (
+            root,
+            include_bytes!("../manifest.json").as_slice(),
+            Arc::new(Fixture { files }),
+        )
+    };
+    let manifest =
+        blitz_manifest::parse(manifest).map_err(|error| format!("invalid manifest: {error:?}"))?;
     let mut tools = Tools::from_env().ok_or("Blitz runtime tools are required")?;
     let supervisor = std::env::current_exe()?.with_file_name("blitz-supervisor");
     if supervisor.is_file() {
@@ -125,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = BlitzServer::new(
         manifest,
         runtime,
-        Arc::new(Fixture { files }),
+        Arc::new(Dispatch(handler)),
         RunLimits::default(),
         Arc::new(Grant {
             session: "benchmark-stdio".into(),

@@ -22,6 +22,8 @@ from typing import Callable
 
 import grade_fs01
 import grade_fs02
+import grade_gh01
+import github_case
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -52,6 +54,12 @@ class Case:
     max_tokens: int = LIMIT_TOKENS
     max_updates: int = LIMIT_REQUESTS
 
+    @property
+    def tools(self):
+        if self.name == "GH-01":
+            return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
+        return TOOLS
+
 
 CASES = {
     "FS-01": Case("FS-01", HERE / "files", FIXTURE, HERE / "README.md",
@@ -60,10 +68,18 @@ CASES = {
                   "60f1a0ff4d15f6b2830c826ec5508da746f6146962e97400c2a9bf8287100e32",
                   HERE / "cases/fs02/prompt.md", grade_fs02.grade, HERE / "grade_fs02.py",
                   max_tokens=180_000, max_updates=16),
+    "GH-01": Case("GH-01", github_case.HERE,
+                  "abe6d31b48cbb4378b3a65e355c6b247f7df3d37b0d1d45868ca2675a9a9fac4",
+                  github_case.HERE / "prompt.md", grade_gh01.grade, HERE / "grade_gh01.py",
+                  max_tokens=240_000, max_updates=20),
 }
 
 
 def snapshot(root, case):
+    if case.name == "GH-01":
+        if hashlib.sha256((case.directory / "fixture.json").read_bytes()).hexdigest() != case.digest:
+            raise ValueError("fixture digest mismatch")
+        return None
     directory = root / "data"
     directory.mkdir()
     digest = hashlib.sha256()
@@ -82,7 +98,9 @@ def snapshot(root, case):
     return files
 
 
-def command(arm, root, binary):
+def command(arm, root, binary, case):
+    if case.name == "GH-01":
+        return github_case.command(arm, root, binary)
     if arm == BLITZ:
         return [str(binary), str(root / "snapshot.json"), str(root / "runtime")]
     node = Path(shutil.which("node")).resolve()
@@ -144,8 +162,8 @@ def rpc(argv, cwd=None):
             proc.communicate()
 
 
-def verify(arm, root, binary, files):
-    with rpc(command(arm, root, binary), root) as client:
+def verify(arm, root, binary, files, case):
+    with rpc(command(arm, root, binary, case), root) as client:
         init = client.request("initialize", {
             "protocolVersion": PROTOCOL, "capabilities": {},
             "clientInfo": {"name": "blitz-benchmark-preflight", "version": "1"},
@@ -154,8 +172,10 @@ def verify(arm, root, binary, files):
             raise ValueError("unexpected protocol")
         client.send("notifications/initialized")
         names = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
-        if not TOOLS[arm] <= names or "write_file" in names:
+        if not case.tools[arm] <= names or "write_file" in names:
             raise ValueError("unexpected tool surface")
+        if case.name == "GH-01":
+            return github_case.verify(client, arm)
         paths = list(files)
         if arm == NATIVE:
             listing = client.request("tools/call", {"name": "directory_tree", "arguments": {"path": "/fixture"}})
@@ -230,7 +250,7 @@ def cost(updates):
 
 
 def trial(case, arm, root, binary, pair, position, seed, environment):
-    argv = command(arm, root, binary)
+    argv = command(arm, root, binary, case)
     work = root / "work"
     work.mkdir()
     config = {
@@ -239,7 +259,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         "features.memories": False, "web_search": "disabled",
         "plugins._default.enabled": False, "project_doc_max_bytes": 0,
         "mcp_servers.benchmark.command": argv[0], "mcp_servers.benchmark.args": argv[1:],
-        "mcp_servers.benchmark.enabled_tools": sorted(TOOLS[arm]),
+        "mcp_servers.benchmark.enabled_tools": sorted(case.tools[arm]),
         "mcp_servers.benchmark.required": True, "mcp_servers.benchmark.tool_timeout_sec": 12,
     }
     cmd = ["env", "-u", "OPENAI_API_KEY", "-u", "CODEX_API_KEY", "-u", "OPENAI_BASE_URL",
@@ -264,6 +284,8 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     answer = None
     calls = Counter()
     call_kinds = Counter()
+    help_topics = Counter()
+    help_result_bytes = 0
     try:
         signal.alarm(LIMIT_SECONDS)
         with rpc(cmd, work) as client:
@@ -280,7 +302,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                 raise ValueError("unexpected resolved model")
             status = client.request("mcpServerStatus/list", {"threadId": thread, "limit": 25})
             visible = {item["name"]: set(item["tools"]) for item in status["data"]}
-            if visible != {"benchmark": TOOLS[arm]} or status.get("nextCursor"):
+            if visible != {"benchmark": case.tools[arm]} or status.get("nextCursor"):
                 raise ValueError("unexpected Codex MCP inventory")
             signal.alarm(LIMIT_SECONDS)
             begin = time.monotonic()
@@ -296,12 +318,18 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                     item = params["item"]
                     kind = item["type"]
                     if kind == "mcpToolCall":
-                        if item["server"] == "benchmark" and item["tool"] in TOOLS[arm]:
+                        if item["server"] == "benchmark" and item["tool"] in case.tools[arm]:
                             calls[item["tool"]] += 1
-                            if arm == BLITZ:
+                            if arm != NATIVE:
                                 arguments = item.get("arguments")
                                 if isinstance(arguments, dict) and "help" in arguments:
                                     call_kinds["help"] += 1
+                                    topic = arguments["help"]
+                                    known = ("index", "actions", "repos", "pulls", "github", "fixture")
+                                    help_topics[topic if topic in known else "other"] += 1
+                                    if item.get("result") is not None:
+                                        help_result_bytes += len(json.dumps(item["result"], ensure_ascii=False,
+                                                                             separators=(",", ":")).encode())
                                 elif isinstance(arguments, dict) and ("program" in arguments or "module" in arguments):
                                     call_kinds["program"] += 1
                                 else:
@@ -340,11 +368,15 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         row["seconds"] = round((end or time.monotonic()) - begin, 3)
     row["mcp_calls"] = dict(calls)
     row["blitz_read_kinds"] = dict(call_kinds)
+    row["help_topics"] = dict(help_topics)
+    row["observed_help_result_bytes"] = help_result_bytes
     if row["off_arm"] or (row["outcome"] == "verified" and not calls):
         row["outcome"] = "bypass"
     row["usage_complete"] = usage_complete and account_usage(row["usage_updates"]) is not None
     if row["usage_complete"]:
         row["api_equivalent_usd"] = cost(row["usage_updates"])
+    if case.name == "GH-01":
+        row["backend"] = github_case.backend(root)
     return row
 
 
@@ -355,22 +387,20 @@ def report(records, case=CASES["FS-01"]):
                 row["effort"], row["codex"], row["protocol"]) != (
                 1, "calibration", case.name, case.digest, MODEL, EFFORT, CODEX, PROTOCOL):
             raise ValueError("incompatible trial record")
-        if row["arm"] not in TOOLS:
+        if row["arm"] not in case.tools:
             raise ValueError("unknown arm")
         arms = pairs.setdefault(row["pair"], {})
         if row["arm"] in arms:
             raise ValueError("duplicate trial arm")
         if any(other["seed"] != row["seed"] or other["position"] == row["position"]
+               or other.get("environment") != row.get("environment")
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
-    result = {
-        "complete_pairs": sum(set(arms) == set(TOOLS) and all(r["started"] for r in arms.values())
-                              for arms in pairs.values()),
-        "incomplete_pairs": sum(set(arms) != set(TOOLS) or any(not r["started"] for r in arms.values())
-                                for arms in pairs.values()),
-    }
-    for arm in TOOLS:
+    complete = sum(all(arm in arms and arms[arm]["started"] for arm in (NATIVE, BLITZ))
+                   for arms in pairs.values())
+    result = {"complete_pairs": complete, "incomplete_pairs": len(pairs) - complete}
+    for arm in case.tools:
         recorded = [arms[arm] for arms in pairs.values() if arm in arms]
         rows = [row for row in recorded if row["started"]]
         successes = sum(row["outcome"] == "verified" for row in rows)
@@ -378,9 +408,11 @@ def report(records, case=CASES["FS-01"]):
         totals = {key: sum(row["usage_updates"][-1]["total"][key] for row in known) for key in KEYS}
         tokens = totals["totalTokens"] if rows and len(known) == len(rows) else None
         costs = [cost(row["usage_updates"]) for row in known]
+        help_topics = Counter()
         read_kinds = Counter()
         for row in rows:
             read_kinds.update(row.get("blitz_read_kinds", {}))
+            help_topics.update(row.get("help_topics", {}))
         usd = sum(map(Decimal, costs)) if tokens is not None and all(v is not None for v in costs) else None
         result[arm] = {
             "started": len(rows), "verified": successes, "outcomes": dict(Counter(r["outcome"] for r in recorded)),
@@ -389,11 +421,16 @@ def report(records, case=CASES["FS-01"]):
             "agent_turns": sum(row["agent_turns"] for row in rows),
             "usage_updates_observed": sum(len(row["usage_updates"]) for row in rows),
             "blitz_read_kinds_observed": dict(read_kinds),
+            "help_topics_observed": dict(help_topics),
+            "observed_help_result_bytes": sum(row.get("observed_help_result_bytes", 0) for row in rows),
             "mcp_calls": sum(sum(row["mcp_calls"].values()) for row in rows),
             "median_seconds": statistics.median(row["seconds"] for row in rows) if rows else None,
             "api_equivalent_usd": None if usd is None else str(usd),
             "api_equivalent_usd_per_success": None if usd is None or not successes else str(usd / successes),
         }
+        if case.name == "GH-01":
+            result[arm]["backend_requests"] = sum(row["backend"]["requests"] for row in rows)
+            result[arm]["backend_response_bytes"] = sum(row["backend"]["response_bytes"] for row in rows)
     return result
 
 
@@ -415,13 +452,20 @@ def main():
         return
     signal.signal(signal.SIGALRM, deadline)
     binary = args.binary.resolve()
-    for arm in TOOLS:
+    if case.name == "GH-01":
+        upstream = github_case.binary()
+    baseline = None
+    for arm in case.tools:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = snapshot(root, case)
             signal.alarm(30)
             try:
-                verify(arm, root, binary, files)
+                values = verify(arm, root, binary, files, case)
+                if arm == NATIVE:
+                    baseline = values
+                elif values != baseline:
+                    raise ValueError(f"{arm} backend responses differ from native")
             finally:
                 signal.alarm(0)
             print(f"{arm} preflight passed", flush=True)
@@ -439,8 +483,20 @@ def main():
         "upstream_lock_sha256": hashlib.sha256((HERE / "upstream/package-lock.json").read_bytes()).hexdigest(),
         "grader_sha256": hashlib.sha256(case.grader_path.read_bytes()).hexdigest(),
     }
-    order = list(TOOLS)
+    if case.name == "GH-01":
+        environment.update({
+            "github_binary_sha256": hashlib.sha256(upstream.read_bytes()).hexdigest(),
+            "github_lock_sha256": hashlib.sha256((case.directory / "upstream.json").read_bytes()).hexdigest(),
+            "github_mock_sha256": hashlib.sha256((case.directory / "mock.py").read_bytes()).hexdigest(),
+            "github_manifests": {
+                name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
+                for name in ("github.json", "github-compact.json")
+            },
+        })
+    order = [NATIVE, BLITZ]
     random.Random(args.seed).shuffle(order)
+    if case.name == "GH-01":
+        order.append("compact")
     with args.records.open("x") as output:
         for position, arm in enumerate(order):
             with tempfile.TemporaryDirectory() as directory:
