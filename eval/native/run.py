@@ -23,6 +23,8 @@ from typing import Callable
 import grade_fs01
 import grade_fs02
 import grade_gh01
+import grade_web01
+import web_case
 import github_case
 
 HERE = Path(__file__).resolve().parent
@@ -58,6 +60,8 @@ class Case:
     def tools(self):
         if self.name == "GH-01":
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
+        if self.name == "WEB-01":
+            return {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
         return TOOLS
 
 
@@ -72,11 +76,15 @@ CASES = {
                   "abe6d31b48cbb4378b3a65e355c6b247f7df3d37b0d1d45868ca2675a9a9fac4",
                   github_case.HERE / "prompt.md", grade_gh01.grade, HERE / "grade_gh01.py",
                   max_tokens=240_000, max_updates=20),
+    "WEB-01": Case("WEB-01", web_case.HERE,
+                   "736367a8829993ef706472ff96db50434830c23cbfbe78623a5c88f52c87e235",
+                   web_case.HERE / "prompt.md", grade_web01.grade, HERE / "grade_web01.py",
+                   max_tokens=260_000, max_updates=22),
 }
 
 
 def snapshot(root, case):
-    if case.name == "GH-01":
+    if case.name in {"GH-01", "WEB-01"}:
         if hashlib.sha256((case.directory / "fixture.json").read_bytes()).hexdigest() != case.digest:
             raise ValueError("fixture digest mismatch")
         return None
@@ -101,6 +109,8 @@ def snapshot(root, case):
 def command(arm, root, binary, case):
     if case.name == "GH-01":
         return github_case.command(arm, root, binary)
+    if case.name == "WEB-01":
+        return web_case.command(arm, root, binary)
     if arm == BLITZ:
         return [str(binary), str(root / "snapshot.json"), str(root / "runtime")]
     node = Path(shutil.which("node")).resolve()
@@ -176,6 +186,8 @@ def verify(arm, root, binary, files, case):
             raise ValueError("unexpected tool surface")
         if case.name == "GH-01":
             return github_case.verify(client, arm)
+        if case.name == "WEB-01":
+            return web_case.verify(client, arm, root)
         paths = list(files)
         if arm == NATIVE:
             listing = client.request("tools/call", {"name": "directory_tree", "arguments": {"path": "/fixture"}})
@@ -320,7 +332,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                     if kind == "mcpToolCall":
                         if item["server"] == "benchmark" and item["tool"] in case.tools[arm]:
                             calls[item["tool"]] += 1
-                            if arm != NATIVE:
+                            if arm != NATIVE and item["tool"] == "read":
                                 arguments = item.get("arguments")
                                 if isinstance(arguments, dict) and "help" in arguments:
                                     call_kinds["help"] += 1
@@ -377,6 +389,18 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         row["api_equivalent_usd"] = cost(row["usage_updates"])
     if case.name == "GH-01":
         row["backend"] = github_case.backend(root)
+    if case.name == "WEB-01" and row["started"]:
+        observed = web_case.observations(root)
+        blocked = root / "blocked"
+        row["blocked_tool_attempts"] = len(blocked.read_text().splitlines()) if blocked.exists() else 0
+        if observed is None:
+            row["outcome"] = "invalid"
+        else:
+            row["effects"] = grade_web01.effects(observed)
+            if row["blocked_tool_attempts"]:
+                row["outcome"] = "bypass"
+            elif row["outcome"] == "verified" and not row["effects"]["verified_state"]:
+                row["outcome"] = "incorrect"
     return row
 
 
@@ -397,7 +421,8 @@ def report(records, case=CASES["FS-01"]):
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
-    complete = sum(all(arm in arms and arms[arm]["started"] for arm in (NATIVE, BLITZ))
+    complete = sum(all(arm in arms and arms[arm]["started"] and arms[arm]["outcome"] != "invalid"
+                       for arm in (NATIVE, BLITZ))
                    for arms in pairs.values())
     result = {"complete_pairs": complete, "incomplete_pairs": len(pairs) - complete}
     for arm in case.tools:
@@ -431,6 +456,12 @@ def report(records, case=CASES["FS-01"]):
         if case.name == "GH-01":
             result[arm]["backend_requests"] = sum(row["backend"]["requests"] for row in rows)
             result[arm]["backend_response_bytes"] = sum(row["backend"]["response_bytes"] for row in rows)
+        if case.name == "WEB-01":
+            result[arm]["effects"] = {
+                key: sum(row.get("effects", {}).get(key, 0) for row in rows)
+                for key in ("attempts", "saved", "unexpected_attempts", "duplicate_attempts", "verified_revisits")
+            }
+            result[arm]["blocked_tool_attempts"] = sum(row.get("blocked_tool_attempts", 0) for row in rows)
     return result
 
 
@@ -463,6 +494,8 @@ def main():
     binary = args.binary.resolve()
     if case.name == "GH-01":
         upstream = github_case.binary()
+    if case.name == "WEB-01":
+        browser_versions = web_case.versions()
     baseline = None
     for arm in case.tools:
         with tempfile.TemporaryDirectory() as directory:
@@ -501,6 +534,12 @@ def main():
                 name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
                 for name in ("github.json", "github-compact.json")
             },
+        })
+    if case.name == "WEB-01":
+        environment.update(browser_versions)
+        environment.update({
+            "playwright_lock_sha256": hashlib.sha256((case.directory / "package-lock.json").read_bytes()).hexdigest(),
+            "prompt_sha256": hashlib.sha256(case.prompt.read_bytes()).hexdigest(),
         })
     with args.records.open("x") as output:
         for position, arm in enumerate(order):

@@ -11,7 +11,7 @@ calls. Record timeouts as failures and include their usage in spend.
 | FS-01 Contract amendment audit | [Official Filesystem MCP](https://github.com/modelcontextprotocol/servers/blob/main/src/filesystem/README.md), npm 2.4.1 | Resolve executed amendments against a reporting date and cite source sections. Compare answers with the fixed expected fields. | Fixture ready |
 | FS-02 Cross-document release audit | Official Filesystem MCP | Join a deployment register, baseline controls, effective amendments and board decisions. Grade three deployments and seven excluded documents across a frozen 19-document fixture. | Runnable |
 | GH-01 Release regression investigation | [Official GitHub MCP](https://github.com/github/github-mcp-server) | Follow failures across attempts, jobs, linked PRs and commits. Grade the run, job, commit and evidence links against a frozen fixture. | Runnable |
-| WEB-01 Exception queue reconciliation | [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) | Navigate a local business app, reconcile paginated records and correct eligible entries. Grade the resulting database state and check for extra writes. | Candidate |
+| WEB-01 Exception queue reconciliation | [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) | Navigate a local business app, reconcile paginated records and correct eligible entries. Grade the final state, actual writes and explicit verification visits. | Runnable |
 | MULTI-01 Release evidence packet | GitHub MCP and Filesystem MCP | Match release evidence to local change approvals and summarize unresolved discrepancies. Grade IDs, sources and omissions. | Candidate |
 
 Use [Toolathlon](https://github.com/hkust-nlp/Toolathlon) for stateful tasks and
@@ -129,8 +129,7 @@ usage and include failures in started-trial denominators.
 
 FS-01 is calibration. The earlier standalone native run used a different
 tool allowlist and is outside this paired dataset. GH-01 uses a frozen fixture. MULTI-01 requires
-a frozen synthetic GitHub-compatible backend before they qualify. WEB-01
-requires a pinned local application and a state-reset grader.
+a frozen synthetic GitHub-compatible backend before they qualify. WEB-01 uses a pinned local application and a state-reset grader.
 
 ### Replay the checked-in calibration
 
@@ -257,3 +256,44 @@ The three GH-01 runs consistently recorded five help calls for canonical
 Blitz and three for compact. Compact used more total tokens in two runs and
 fewer in one. The three orders are exploratory and provider cache state was
 observed, with no cache isolation between trials.
+
+## Run WEB-01
+
+The exception queue has 12 records across three pages. The model selects
+pending EU billing records by age and approval, submits the actual browser
+forms and revisits each changed record. The application and data are
+synthetic. The grader checks the answer, all final fields, exact POST
+attempts and persisted writes, and observed visits. It requires a detail
+visit before saving and a second resolved-state visit beyond the form's
+automatic redirect.
+
+```sh
+npm ci --prefix eval/native/cases/web01 --ignore-scripts
+export WEB01_CHROMIUM="$(nix build --no-link --print-out-paths .#benchmark-chromium)/bin/chromium"
+nix develop -c cargo build --locked -p blitz-filesystem-bench -p blitz-sandbox   --bin blitz-filesystem-bench --bin blitz-supervisor
+nix develop -c python3 eval/native/run.py verify --case WEB-01
+nix develop -c python3 eval/native/run.py run --case WEB-01 --order native,blitz --records web01.jsonl
+python3 eval/native/run.py report --case WEB-01 --records web01.jsonl
+```
+
+Use Linux x86-64, Nix-packaged Node.js 24, and the pinned flake browser. The
+runner checks Chromium 158.0.8127.88 and uses the npm lockfile for official
+Playwright MCP 0.0.86. Both arms run Chromium headless in a fresh
+loopback-only namespace with a separate PID namespace and writable trial
+directory. The namespace provides Chromium process isolation. Chromium's
+own sandbox is disabled in both arms. Each arm starts its own app and browser.
+The narrow stdio proxy allows navigation to fixed queue or record URLs,
+snapshots and clicks, and inlines Playwright's snapshot-file responses for
+both clients. It does not expose evaluation or file tools. Browser action
+and navigation timeout are 3 s; Codex's MCP tool timeout is 12 s. The Blitz
+program limit is 10 s and 32 KiB output. The overall calibration stop is
+100 s, 260,000 observed tokens or 22 observed usage updates.
+
+Blitz reads go through the read broker. Persisted effects use
+`execute({action:"queue.resolve",arguments:{id},operation})`. The action
+binds the operation fingerprint to the record ID, serializes navigation
+and clicking, and checks the resulting snapshot. Missing operation IDs
+are rejected. If a dispatch cannot be verified by a bounded reread, the
+action reports uncertain and the trial grader still inspects the application
+audit. A successful replay with the same operation produces no additional
+POST. Receipts are scoped to that disposable trial.

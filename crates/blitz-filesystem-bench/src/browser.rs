@@ -1,0 +1,183 @@
+use std::sync::Mutex;
+use std::time::Instant;
+
+use blitz_core::ingress::{Canon, to_json};
+use blitz_core::writes::{OperationId, WriteError};
+use blitz_sandbox::broker::{CallContext, Grant, Handler, HandlerError, Output, Refusal, Scope};
+use blitz_server::{ActionExecutor, ExecuteOutcome};
+use serde_json::{Value, json};
+
+use crate::{SCOPE, failure, upstream::Client};
+
+const ORIGIN: &str = "http://127.0.0.1:45181";
+const DOMAIN: &str = "queue";
+
+pub struct Browser(pub Mutex<Client>);
+
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("EX-")
+        .is_some_and(|rest| rest.len() == 3 && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn valid_path(path: &str) -> bool {
+    matches!(path, "/queue?page=1" | "/queue?page=2" | "/queue?page=3")
+        || path.strip_prefix("/exception/").is_some_and(valid_id)
+}
+
+fn browser_call(client: &mut Client, tool: &str, args: Value) -> Result<String, &'static str> {
+    let output = client.request("tools/call", json!({"name": tool, "arguments": args}))?;
+    if output["isError"] == true {
+        return Err("backend_error");
+    }
+    output["content"]
+        .as_array()
+        .ok_or("backend_error")?
+        .iter()
+        .map(|block| block["text"].as_str().ok_or("backend_error"))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|text| text.join("\n"))
+}
+
+fn navigate(client: &mut Client, path: &str) -> Result<String, &'static str> {
+    browser_call(
+        client,
+        "browser_navigate",
+        json!({"url": format!("{ORIGIN}{path}")}),
+    )
+}
+
+impl Handler for Browser {
+    fn authorize(
+        &self,
+        grant: &Grant,
+        operation: &str,
+        _: &Canon,
+        _: Instant,
+    ) -> Result<Scope, Refusal> {
+        if !matches!(operation, "queue.open" | "queue.snapshot")
+            || !grant.scopes.iter().any(|scope| scope == SCOPE)
+        {
+            return Err(Refusal::PermissionDenied);
+        }
+        Ok(Scope {
+            scopes: vec![SCOPE.into()],
+        })
+    }
+
+    fn call(
+        &self,
+        operation: &str,
+        args: &Canon,
+        context: &CallContext,
+    ) -> Result<Output, HandlerError> {
+        if !context.scope.scopes.iter().any(|scope| scope == SCOPE) {
+            return Err(failure("permission_denied"));
+        }
+        let mut client = self.0.lock().map_err(|_| failure("backend_error"))?;
+        if Instant::now() >= context.deadline {
+            return Err(failure("deadline_exceeded"));
+        }
+        let args = to_json(args);
+        let text = match operation {
+            "queue.open" => {
+                let path = args["path"]
+                    .as_str()
+                    .filter(|path| valid_path(path))
+                    .ok_or_else(|| failure("permission_denied"))?;
+                navigate(&mut client, path)
+            }
+            "queue.snapshot" => browser_call(&mut client, "browser_snapshot", json!({})),
+            _ => return Err(failure("permission_denied")),
+        }
+        .map_err(failure)?;
+        let bytes_read = text.len() as u64;
+        Ok(Output {
+            value: Value::String(text),
+            rows: 1,
+            bytes_read,
+        })
+    }
+}
+
+fn reject(code: &str, hint: &str) -> ExecuteOutcome {
+    ExecuteOutcome::Rejected {
+        error: WriteError::non_retryable(code, hint),
+        receipt: None,
+    }
+}
+
+fn done(id: &str) -> ExecuteOutcome {
+    ExecuteOutcome::Done {
+        value: json!({"id": id, "status": "resolved"}),
+        receipt: None,
+    }
+}
+
+impl ActionExecutor for Browser {
+    fn execute(
+        &self,
+        action: &str,
+        args: &Canon,
+        operation: Option<&OperationId>,
+        grant: &Grant,
+        deadline: Instant,
+    ) -> ExecuteOutcome {
+        if action != "queue.resolve" || !grant.scopes.iter().any(|scope| scope == SCOPE) {
+            return reject("permission_denied", "Outside benchmark scope");
+        }
+        let Some(operation) = operation else {
+            return reject("invalid_argument", "Provide a stable operation identifier");
+        };
+        let args = to_json(args);
+        let Some(id) = args["id"].as_str().filter(|id| valid_id(id)) else {
+            return reject("invalid_argument", "Provide a record ID");
+        };
+        let Ok(mut client) = self.0.lock() else {
+            return reject("backend_error", "Browser unavailable");
+        };
+        let path = format!("/exception/{id}");
+        if Instant::now() >= deadline {
+            return reject("deadline_exceeded", "Browser deadline reached");
+        }
+        let Ok(snapshot) = navigate(&mut client, &path) else {
+            return reject("backend_error", "Could not open record");
+        };
+        if snapshot.contains("Status: resolved") {
+            return done(id);
+        }
+        if !snapshot.contains("Status: pending") || Instant::now() >= deadline {
+            return reject("invalid_argument", "Could not identify a pending record");
+        }
+        let button = format!("button \"Resolve {id}\"");
+        let target = snapshot
+            .lines()
+            .find(|line| line.contains(&button))
+            .and_then(|line| line.split_once("[ref="))
+            .and_then(|(_, tail)| tail.split_once(']'))
+            .map(|(target, _)| target);
+        let Some(target) = target else {
+            return reject("backend_error", "Could not verify the record button");
+        };
+        let clicked = browser_call(
+            &mut client,
+            "browser_click",
+            json!({"target":target, "element":format!("Resolve {id}")}),
+        );
+        if clicked.is_ok_and(|text| text.contains("Status: resolved")) {
+            return done(id);
+        }
+        if Instant::now() < deadline
+            && navigate(&mut client, &path).is_ok_and(|text| text.contains("Status: resolved"))
+        {
+            return done(id);
+        }
+        ExecuteOutcome::Unknown {
+            operation: Some(operation.as_str().into()),
+            domain: Some(DOMAIN.into()),
+            error: WriteError::non_retryable(
+                "outcome_unknown",
+                "Re-open the record before considering any retry",
+            ),
+        }
+    }
+}

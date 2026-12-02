@@ -39,6 +39,7 @@
           sup = blitzSupervisor pkgs;
         in {
           workerd = w;
+          benchmark-chromium = pkgs.chromium;
           blitz-supervisor = sup;
           blitz-runtime = pkgs.symlinkJoin {
             name = "blitz-runtime";

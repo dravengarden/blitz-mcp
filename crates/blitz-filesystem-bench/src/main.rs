@@ -1,19 +1,21 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+mod browser;
 mod github;
+mod upstream;
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use blitz_core::ingress::{Canon, to_json};
 use blitz_sandbox::broker::{
     CallContext, Grant, Handler, HandlerError, Output, Refusal, Scope, Settlement,
 };
 use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
-use blitz_server::BlitzServer;
+use blitz_server::{BlitzServer, BlitzService, MemoryReceiptStore, RuntimeBackend, SurfaceConfig};
 use rmcp::ServiceExt;
 use serde_json::json;
 
@@ -114,6 +116,7 @@ impl Handler for Dispatch {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().ok_or("fixture snapshot is required")?;
+    let mut action = None;
     let (root, manifest, handler): (_, &[u8], Arc<dyn Handler>) = if first == "--github" {
         let variant = args.next().ok_or("GitHub variant is required")?;
         let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
@@ -125,6 +128,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err("invalid GitHub variant".into()),
         };
         (root, manifest, Arc::new(github::GitHub::connect(upstream)?))
+    } else if first == "--browser" {
+        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
+        let mut server = Command::new(args.next().ok_or("Playwright server is required")?);
+        server.args(args);
+        let browser = Arc::new(browser::Browser(Mutex::new(upstream::Client::connect(
+            server,
+        )?)));
+        action = Some(browser.clone());
+        (root, include_bytes!("../browser.json").as_slice(), browser)
     } else {
         let snapshot = PathBuf::from(first);
         let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
@@ -162,17 +174,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let runtime =
         tokio::task::spawn_blocking(move || Runtime::start(tools, &root, Mode::Dev)).await??;
-    let server = BlitzServer::new(
+    let limits = if action.is_some() {
+        RunLimits {
+            timeout: Duration::from_secs(10),
+            max_output: 32 << 10,
+            ..RunLimits::default()
+        }
+    } else {
+        RunLimits::default()
+    };
+    let mut builder = BlitzService::builder(
         manifest,
-        runtime,
+        RuntimeBackend::single(runtime),
         Arc::new(Dispatch(handler)),
-        RunLimits::default(),
+        limits,
         Arc::new(Grant {
             session: "benchmark-stdio".into(),
             revision: "1".into(),
             scopes: vec![SCOPE.into()],
         }),
     );
+    if let Some(executor) = action {
+        builder = builder
+            .with_action_executor(executor)
+            .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+            .with_surface(SurfaceConfig {
+                max_timeout_ms: 10_000,
+                ..SurfaceConfig::default()
+            });
+    }
+    let server = BlitzServer::from_service(builder.build());
     server
         .serve(rmcp::transport::stdio())
         .await?
