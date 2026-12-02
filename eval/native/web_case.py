@@ -101,7 +101,21 @@ def verify(client, arm, root, *, timing_only=False):
             result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
         if not result.get("isError"):
             raise ValueError(f"{arm} allowed out-of-scope navigation")
-    if arm == "batch":
+    if arm == "structured-guided":
+        fixture = json.loads((HERE / "fixture.json").read_text())
+        for page in range(1, 4):
+            result = tool("read", {
+                "program": 'return await api.queue.page({path: "/queue?page=' + str(page) + '"});',
+            })
+            expected = [{key: value for key, value in row.items() if key != "age"} |
+                        {"ageDays": str(row["age"])} for row in fixture[(page - 1) * 4:page * 4]]
+            if result.get("isError") or result["structuredContent"]["value"] != expected:
+                raise ValueError("typed queue page differs from visible fixture")
+    elif arm == "batch-guided":
+        result = tool("read", {"program": BATCH_PROGRAM})
+        if result.get("isError") or len(result["structuredContent"]["value"]) != 12:
+            raise ValueError("batch scan did not return all 12 records")
+    elif arm == "batch":
         scans = tool("read", {"program": BATCH_PROGRAM})["structuredContent"]["value"]
         if len(scans) != 12:
             raise ValueError("batch scan did not return all 12 records")
@@ -153,6 +167,14 @@ Use read with a program for queue reads and execute for the write. Use
 operation-qualified help only if you need one missing signature."""
 
 
+BATCH_FILTER_HINT = """For the initial scan, use one read program to visit
+all three queue pages serially. Use typed page rows if the API exposes them;
+otherwise extract the table cells from each snapshot. Inside the program,
+apply the task's eligibility rules and return only matching IDs and their
+eligibility fields, plus the three page numbers. Keep writes and explicit
+detail revisits separate."""
+
+
 def variant(arm, prompt, repo):
     manifest = None if arm == "native" else repo / "crates/blitz-filesystem-bench" / (
         "browser-direct.json" if arm in {"direct", "direct-hint"} else "browser.json"
@@ -161,15 +183,19 @@ def variant(arm, prompt, repo):
     hint = (HERE / hints[arm]).read_text().strip() if arm in hints else BATCH_HINT if arm == "batch" else ""
     if arm == "batch":
         prompt += "\n\n" + hint
-    elif arm == "exact-help":
+    elif arm in {"exact-help", "batch-guided", "structured-guided"}:
         prompt += "\n\n" + EXACT_HELP_HINT
+        if arm != "exact-help":
+            prompt += "\n\n" + BATCH_FILTER_HINT
+    generated = arm in {"exact-help", "batch-guided", "structured-guided"}
     return prompt, {
         "id": arm,
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest else None,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "instructions_sha256": hashlib.sha256(hint.encode()).hexdigest() if arm in hints else None,
-        "hint_bytes": None if arm == "exact-help" else len(hint.encode()),
-        **({"server_generated_help_hints": True} if arm == "exact-help" else {}),
+        "hint_bytes": None if generated else len(hint.encode()),
+        **({"server_generated_help_hints": True} if generated else {}),
+        **({"manifest_extension": "browser-page.json"} if arm == "structured-guided" else {}),
     }
 
 

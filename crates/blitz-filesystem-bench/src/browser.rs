@@ -20,8 +20,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn valid_path(path: &str) -> bool {
-    matches!(path, "/queue?page=1" | "/queue?page=2" | "/queue?page=3")
-        || path.strip_prefix("/exception/").is_some_and(valid_id)
+    page_path(path) || path.strip_prefix("/exception/").is_some_and(valid_id)
 }
 
 fn browser_call(
@@ -57,6 +56,48 @@ fn navigate(client: &mut Client, path: &str, action: bool) -> Result<String, &'s
     )
 }
 
+fn page_path(path: &str) -> bool {
+    matches!(path, "/queue?page=1" | "/queue?page=2" | "/queue?page=3")
+}
+
+fn page_rows(snapshot: &str) -> Result<Vec<Value>, &'static str> {
+    let cells = snapshot
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("- cell \"")?
+                .split_once("\" [ref=")
+                .map(|(value, _)| value)
+        })
+        .collect::<Vec<_>>();
+    if cells.len() != 24 {
+        return Err("backend_error");
+    }
+    cells
+        .chunks_exact(6)
+        .map(|row| {
+            let [id, region, category, age, approved, status] = row else {
+                return Err("backend_error");
+            };
+            let approved = match *approved {
+                "yes" => true,
+                "no" => false,
+                _ => return Err("backend_error"),
+            };
+            if !valid_id(id)
+                || age.parse::<u32>().is_err()
+                || !matches!(*status, "pending" | "resolved")
+            {
+                return Err("backend_error");
+            }
+            Ok(json!({
+                "id": id, "region": region, "category": category, "ageDays": age,
+                "approved": approved, "status": status,
+            }))
+        })
+        .collect()
+}
+
 impl Handler for Browser {
     fn authorize(
         &self,
@@ -67,7 +108,7 @@ impl Handler for Browser {
     ) -> Result<Scope, Refusal> {
         if !matches!(
             operation,
-            "queue.open" | "queue.open_direct" | "queue.snapshot"
+            "queue.open" | "queue.open_direct" | "queue.snapshot" | "queue.page"
         ) || !grant.scopes.iter().any(|scope| scope == SCOPE)
         {
             return Err(Refusal::PermissionDenied);
@@ -92,10 +133,16 @@ impl Handler for Browser {
         }
         let args = to_json(args);
         let text = match operation {
-            "queue.open" | "queue.open_direct" => {
+            "queue.page" | "queue.open" | "queue.open_direct" => {
                 let path = args["path"]
                     .as_str()
-                    .filter(|path| valid_path(path))
+                    .filter(|path| {
+                        if operation == "queue.page" {
+                            page_path(path)
+                        } else {
+                            valid_path(path)
+                        }
+                    })
                     .ok_or_else(|| failure("permission_denied"))?;
                 navigate(&mut client, path, false)
             }
@@ -104,10 +151,14 @@ impl Handler for Browser {
         }
         .map_err(failure)?;
         let bytes_read = text.len() as u64;
-        let value = if operation == "queue.open_direct" {
-            json!({"snapshot": text})
-        } else {
-            Value::String(text)
+        let (value, rows) = match operation {
+            "queue.page" => {
+                let records = page_rows(&text).map_err(failure)?;
+                let count = records.len() as u64;
+                (Value::Array(records), count)
+            }
+            "queue.open_direct" => (json!({"snapshot": text}), 1),
+            _ => (Value::String(text), 1),
         };
         let encoded_len = serde_json::to_vec(&value)
             .map_err(|_| failure("backend_error"))?
@@ -117,7 +168,7 @@ impl Handler for Browser {
         }
         Ok(Output {
             value,
-            rows: 1,
+            rows,
             bytes_read,
         })
     }

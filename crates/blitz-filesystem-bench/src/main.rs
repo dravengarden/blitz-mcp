@@ -118,6 +118,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = args.next().ok_or("fixture snapshot is required")?;
     let mut action = None;
     #[cfg(feature = "preview")]
+    let mut structured_page = false;
+    #[cfg(feature = "preview")]
     let mut exact_help = false;
     let mut browser_surface = SurfaceConfig {
         max_timeout_ms: 10_000,
@@ -158,8 +160,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 include_bytes!("../browser.json").as_slice()
             }
             #[cfg(feature = "preview")]
-            Some("exact-help") => {
+            Some("exact-help" | "batch-guided" | "structured-guided") => {
                 exact_help = true;
+                structured_page = variant == "structured-guided";
                 include_bytes!("../browser.json").as_slice()
             }
             Some("blitz" | "batch") => include_bytes!("../browser.json").as_slice(),
@@ -200,6 +203,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_bytes!("../manifest.json").as_slice(),
             Arc::new(Fixture { files }),
         )
+    };
+    #[cfg(feature = "preview")]
+    let structured_manifest;
+    #[cfg(feature = "preview")]
+    let manifest = if structured_page {
+        let mut document: serde_json::Value = serde_json::from_slice(manifest)?;
+        let operations = document["operations"]
+            .as_array_mut()
+            .ok_or("missing operations")?;
+        operations.push(serde_json::from_slice(include_bytes!(
+            "../browser-page.json"
+        ))?);
+        structured_manifest = serde_json::to_vec(&document)?;
+        structured_manifest.as_slice()
+    } else {
+        manifest
     };
     let manifest =
         blitz_manifest::parse(manifest).map_err(|error| format!("invalid manifest: {error:?}"))?;

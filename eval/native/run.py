@@ -59,6 +59,7 @@ class Case:
     ablation: bool = False
     write_discovery: bool = False
     help_discovery: bool = False
+    batch_filter: bool = False
 
     @property
     def tools(self):
@@ -66,6 +67,8 @@ class Case:
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
         if self.name == "WEB-01":
             base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            if self.batch_filter:
+                return {arm: base[BLITZ] for arm in ("exact-help", "batch-guided", "structured-guided")}
             if self.help_discovery:
                 return {**base, "exact-help": base[BLITZ]}
             if self.write_discovery:
@@ -201,7 +204,7 @@ def verify(arm, root, binary, files, case):
         if case.name == "GH-01":
             return github_case.verify(client, arm)
         if case.name == "WEB-01":
-            if arm == "exact-help":
+            if arm in {"exact-help", "batch-guided", "structured-guided"}:
                 response = client.request("tools/call", {
                     "name": "read", "arguments": {"help": "queue.open"},
                 })
@@ -333,6 +336,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     call_kinds = Counter()
     help_topics = Counter()
     help_result_bytes = 0
+    program_result_bytes = 0
     try:
         signal.alarm(LIMIT_SECONDS)
         with rpc(cmd, work) as client:
@@ -396,13 +400,17 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                                     call_kinds["help"] += 1
                                     topic = arguments["help"]
                                     known = ("index", "actions", "repos", "pulls", "github", "fixture", "queue",
-                                             "queue.open", "queue.resolve", "queue.snapshot")
+                                             "queue.open", "queue.resolve", "queue.snapshot", "queue.page")
                                     help_topics[topic if topic in known else "other"] += 1
                                     if item.get("result") is not None:
                                         help_result_bytes += len(json.dumps(item["result"], ensure_ascii=False,
                                                                              separators=(",", ":")).encode())
                                 elif isinstance(arguments, dict) and ("program" in arguments or "module" in arguments):
                                     call_kinds["program"] += 1
+                                    if case.batch_filter and item.get("result") is not None:
+                                        program_result_bytes += len(json.dumps(
+                                            item["result"], ensure_ascii=False, separators=(",", ":")
+                                        ).encode())
                                 else:
                                     call_kinds["unclassified"] += 1
                         else:
@@ -444,6 +452,8 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     row["blitz_read_kinds"] = dict(call_kinds)
     row["help_topics"] = dict(help_topics)
     row["observed_help_result_bytes"] = help_result_bytes
+    if case.batch_filter:
+        row["observed_program_result_bytes"] = program_result_bytes
     if row["off_arm"] or (row["outcome"] == "verified" and not calls):
         row["outcome"] = "bypass"
     row["usage_complete"] = usage_complete and account_usage(row["usage_updates"]) is not None
@@ -520,6 +530,9 @@ def report(records, case=CASES["FS-01"]):
         if case.name == "GH-01":
             result[arm]["backend_requests"] = sum(row["backend"]["requests"] for row in rows)
             result[arm]["backend_response_bytes"] = sum(row["backend"]["response_bytes"] for row in rows)
+        if case.batch_filter:
+            result[arm]["observed_program_result_bytes"] = sum(
+                row.get("observed_program_result_bytes", 0) for row in rows)
         if case.name == "WEB-01":
             result[arm]["effects"] = {
                 key: sum(row.get("effects", {}).get(key, 0) for row in rows)
@@ -553,15 +566,16 @@ def main():
     modes.add_argument("--ablation", action="store_true", help="Include WEB-01 interface variants")
     modes.add_argument("--write-discovery", action="store_true", help="Run WEB-01 write discovery variants")
     modes.add_argument("--help-discovery", action="store_true", help="Compare grouped and exact WEB-01 help")
+    modes.add_argument("--batch-filter", action="store_true", help="Compare guided WEB-01 batch filtering and typed rows")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--max-trials", type=int, default=5)
     parser.add_argument("--max-total-tokens", type=int, default=1_300_000)
     parser.add_argument("--order", help="Comma-separated permutation of the case's arms")
     args = parser.parse_args()
-    if (args.ablation or args.write_discovery or args.help_discovery) and args.case != "WEB-01":
+    if (args.ablation or args.write_discovery or args.help_discovery or args.batch_filter) and args.case != "WEB-01":
         parser.error("interface variants are specific to WEB-01")
     case = replace(CASES[args.case], ablation=args.ablation, write_discovery=args.write_discovery,
-                   help_discovery=args.help_discovery)
+                   help_discovery=args.help_discovery, batch_filter=args.batch_filter)
     order = None
     if args.order is not None:
         order = args.order.split(",")
@@ -622,7 +636,8 @@ def main():
             "prompt_sha256": hashlib.sha256(case.prompt.read_bytes()).hexdigest(),
             "browser_manifests": {
                 name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
-                for name in ("browser.json", "browser-direct.json")
+                for name in ("browser.json", "browser-direct.json") +
+                (("browser-page.json",) if case.batch_filter else ())
             },
         })
     planned = args.repeats * len(case.tools)
