@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod budget;
+pub mod dispatch;
 pub mod frame;
 pub mod ingress;
 pub mod writes;

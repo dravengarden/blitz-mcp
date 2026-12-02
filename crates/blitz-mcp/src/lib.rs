@@ -15,18 +15,24 @@
 
 pub use blitz_core as core;
 pub use blitz_manifest as manifest;
+#[cfg(feature = "sandbox")]
 pub use blitz_sandbox as sandbox;
 pub use blitz_server as server;
 
+pub use blitz_core::dispatch::{
+    CallContext, Capacity, Format, Grant, Handler, HandlerError, Outcome, Output, Refusal,
+    RunLimits, Scope, Settlement, WriteSession,
+};
 pub use blitz_core::writes::{
     ClaimResult, ExecuteOutcome, MemoryReceiptStore, OperationId, ReceiptRecord, ReceiptStatus,
     ReceiptStore, WriteError, operation_fingerprint, validate_domain,
 };
 pub use blitz_manifest::Manifest;
-pub use blitz_sandbox::broker::Grant;
 #[cfg(feature = "rmcp")]
 pub use blitz_server::BlitzServer;
+#[cfg(feature = "sandbox")]
+pub use blitz_server::RuntimeBackend;
 pub use blitz_server::{
-    ActionExecutor, BlitzService, GrantProvider, ReceiptResolver, RuntimeBackend, SurfaceConfig,
-    WriteSessionFactory,
+    ActionExecutor, BlitzService, ConfigError, GrantProvider, ReceiptResolver, SurfaceConfig,
+    SurfacePreset, WriteSessionFactory,
 };

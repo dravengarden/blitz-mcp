@@ -37,6 +37,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blitz_core::budget::RunBudget;
+pub use blitz_core::dispatch::{
+    CallContext, Capacity, Grant, HANDLER_CODES, Handler, HandlerError, MAX_CONNECTIONS, Output,
+    Refusal, Scope, Settlement,
+};
 use blitz_core::frame::{Secrets, constant_time_eq, mac};
 use blitz_core::ingress::{Canon, Grammar, Raw, parse, to_json};
 use blitz_manifest::instance::{self, Meter, Stop};
@@ -50,8 +54,6 @@ const READ_DEADLINE: Duration = Duration::from_secs(5);
 /// Error replies may be written briefly after a deadline (they release no
 /// data); value replies never are.
 const ERROR_GRACE: Duration = Duration::from_millis(250);
-/// Concurrent broker connections plus unsettled dispatches, runtime-wide.
-pub const MAX_CONNECTIONS: usize = 8;
 const MAX_CALL_IDS: usize = 4096;
 const MAX_RESULT_DEPTH: usize = 64;
 /// Work allowance for validating one request's arguments, shared by grammar
@@ -82,192 +84,6 @@ const INFLIGHT_POLL: Duration = Duration::from_millis(20);
 /// Largest result payload; leaves room for the reply envelope within the
 /// gateway's reply limit.
 const MAX_PAYLOAD: u64 = (MAX_REQUEST - 1024) as u64;
-/// Error codes a handler may surface to programs; anything else is mapped
-/// to `backend_error` so backend diagnostics never reach a program.
-const HANDLER_CODES: &[&str] = &[
-    "not_found",
-    "invalid_argument",
-    "permission_denied",
-    "grant_stale",
-    "cursor_invalid",
-    "deadline_exceeded",
-    "capacity",
-    "result_too_large",
-    "backend_error",
-    "operation_conflict",
-    "in_flight",
-    "confirmation_required",
-];
-
-/// Runtime-wide admission state shared by every broker of one runtime:
-/// permits for live connections and unsettled backend work, plus the
-/// guaranteed expiries of `PendingUntil` work. Expired holds are released at
-/// every connection admission and at every broker's finish, so they never
-/// outlive the broker that recorded them.
-#[derive(Debug, Default)]
-pub struct Capacity {
-    permits: AtomicUsize,
-    pending: Mutex<Vec<Instant>>,
-}
-
-impl Capacity {
-    /// Permits currently held (connections plus unsettled work).
-    pub fn in_use(&self) -> usize {
-        self.permits.load(Ordering::SeqCst)
-    }
-
-    /// Release the permits of pending work that has reached its expiry.
-    fn sweep(&self) {
-        if let Ok(mut p) = self.pending.lock() {
-            let now = Instant::now();
-            let before = p.len();
-            p.retain(|until| *until > now);
-            self.permits.fetch_sub(before - p.len(), Ordering::SeqCst);
-        }
-    }
-
-    fn try_acquire(&self) -> bool {
-        self.sweep();
-        if self.permits.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            self.permits.fetch_sub(1, Ordering::SeqCst);
-            return false;
-        }
-        true
-    }
-
-    /// Hold a permit until `until` (released by a later sweep).
-    fn hold_until(&self, until: Instant) {
-        match self.pending.lock() {
-            Ok(mut p) => {
-                self.permits.fetch_add(1, Ordering::SeqCst);
-                p.push(until);
-            }
-            // Without the expiry list the hold can never be released safely.
-            Err(_) => self.hold_forever(),
-        }
-    }
-
-    /// Hold a permit for the life of the runtime.
-    fn hold_forever(&self) {
-        self.permits.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// Effective scope of one fresh grant decision, handed to the handler with
-/// the call (for example `tenant:A`). The handler must bind its backend work
-/// to this scope, not to state captured at discovery time.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Scope {
-    pub scopes: Vec<String>,
-}
-
-/// Why the current grant does not admit a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    /// The grant does not cover this operation or resource.
-    PermissionDenied,
-    /// The grant changed (for example was revoked) since discovery.
-    GrantStale,
-    /// The requested entity does not exist in the caller's scope.
-    NotFound,
-}
-
-impl Refusal {
-    /// The spec error code (`spec/errors.json`) surfaced to the program.
-    pub fn code(self) -> &'static str {
-        match self {
-            Refusal::PermissionDenied => "permission_denied",
-            Refusal::GrantStale => "grant_stale",
-            Refusal::NotFound => "not_found",
-        }
-    }
-}
-
-/// The authenticated session grant a run executes under, fixed when the run
-/// starts. Every grant decision for a call of the run is made for this grant
-/// ([`Handler::authorize`] receives it) and its scope is intersected with
-/// `scopes`, so two sessions sharing a handler never share decisions.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Grant {
-    /// Authenticated session identity the run belongs to.
-    pub session: String,
-    /// Grant revision the session held when the run started.
-    pub revision: String,
-    /// Scopes the grant covers; an empty grant admits nothing.
-    pub scopes: Vec<String>,
-}
-
-/// Per-call limits handed to the integrator: exactly what was reserved, the
-/// scope the grant decision for this call admitted, and the identity of the
-/// grant that decision was made under (session and revision), so backend
-/// work can be bound to (or re-checked against) exactly that grant.
-pub struct CallContext {
-    /// Covers queueing and all backend work for this call.
-    pub deadline: Instant,
-    pub max_rows: u64,
-    pub max_bytes: u64,
-    pub scope: Scope,
-    /// [`Grant::session`] of the run whose grant admitted this call.
-    pub session: String,
-    /// [`Grant::revision`] the admitting decision was made under.
-    pub grant_revision: String,
-}
-
-pub struct Output {
-    pub value: Value,
-    /// Rows the handler read to produce `value`.
-    pub rows: u64,
-    /// Backend bytes the handler read to produce `value`, including data it
-    /// discarded (for example a paginator's lookahead row). The call is
-    /// charged the larger of this and the encoded size of `value`.
-    pub bytes_read: u64,
-}
-
-/// What is known about backend work after a failure.
-pub enum Settlement {
-    /// The work has completed or never started; `rows` were read and
-    /// `bytes` of backend data were consumed (usage beyond the reservation
-    /// is charged as overrun).
-    Done { rows: u64, bytes: u64 },
-    /// Work may still run but is guaranteed to have stopped by `until`; its
-    /// usage is unknown, so the whole reservation is charged and the work
-    /// stays outstanding until then.
-    PendingUntil(Instant),
-    /// No evidence: the whole reservation stays charged and the work stays
-    /// outstanding for the life of the runtime.
-    Unknown,
-}
-
-pub struct HandlerError {
-    pub code: String,
-    pub settlement: Settlement,
-}
-
-/// Integrator-provided read handler.
-pub trait Handler: Send + Sync {
-    /// Fresh grant decision for one call of a run under `grant`, made after
-    /// input validation while the call holds the run's in-flight slot and
-    /// before any budget is reserved. Must reflect that session's current
-    /// grant (revocations included), not the grant at discovery, and should
-    /// return by `deadline` (the call's deadline; a late decision is
-    /// refused). The returned scope is intersected with `grant.scopes`; an
-    /// empty intersection denies. A panic is treated as `PermissionDenied`
-    /// (fail-closed).
-    fn authorize(
-        &self,
-        grant: &Grant,
-        operation: &str,
-        arguments: &Canon,
-        deadline: Instant,
-    ) -> Result<Scope, Refusal>;
-
-    fn call(
-        &self,
-        operation: &str,
-        arguments: &Canon,
-        ctx: &CallContext,
-    ) -> Result<Output, HandlerError>;
-}
 
 /// Whether a broker run admits read operations only, or also staged write
 /// actions inside an atomic write transaction.
@@ -544,7 +360,7 @@ struct Permit(Arc<AtomicUsize>, Arc<Capacity>);
 impl Drop for Permit {
     fn drop(&mut self) {
         // Runtime-wide first, so a finished broker's capacity is settled.
-        self.1.permits.fetch_sub(1, Ordering::SeqCst);
+        self.1.release();
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }

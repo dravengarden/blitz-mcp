@@ -6,12 +6,15 @@
 //! `notifications/initialized`, `ping`, `tools/list`, `tools/call`,
 //! `resources/list`, and `resources/read`.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
-use blitz_sandbox::broker::Grant;
+use blitz_core::dispatch::Grant;
+use blitz_core::ingress::{Raw, parse as parse_raw_json};
 use serde_json::{Map, Value, json};
 
 use crate::BlitzService;
+use crate::validate::raw_to_json;
 
 pub const MCP_LATEST: &str = "2026-07-28";
 pub const MCP_LEGACY: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -71,11 +74,110 @@ fn negotiate_version(requested: Option<&str>) -> &'static str {
     MCP_LEGACY[0]
 }
 
+fn rpc_parse_error(code: &str) -> JsonRpcReply {
+    JsonRpcReply {
+        http_status: 400,
+        body: Some(json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": {
+                "code": -32700,
+                "message": "Invalid JSON-RPC payload",
+                "data": { "code": code },
+            }
+        })),
+    }
+}
+
+fn tool_call_reply(id_val: &Value, payload: Value) -> JsonRpcReply {
+    let is_error = payload.get("error").is_some()
+        || matches!(
+            payload.get("outcome").and_then(Value::as_str),
+            Some("rejected" | "unknown")
+        );
+    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    let mut result = json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    });
+    // MCP 2025-11-25 requires structuredContent to be a JSON object when present.
+    if payload.is_object() {
+        result["structuredContent"] = payload;
+    }
+    rpc_ok(id_val, result)
+}
+
+/// Dispatch one raw wire JSON-RPC 2.0 MCP message against `service` under
+/// `grant`.
+///
+/// Validates bounded raw bytes through `blitz_core::ingress::parse` *before*
+/// JSON decoding so duplicate keys, lone UTF-16 surrogates, raw numeric
+/// literals (`-0`, `1.0`, out-of-range integers), excessive depth, and byte
+/// size limits are preserved verbatim into tool dispatch.
+pub fn handle_jsonrpc_bytes(
+    service: &BlitzService,
+    grant: &Grant,
+    raw_bytes: &[u8],
+    protocol_header: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> JsonRpcReply {
+    let raw = match parse_raw_json(raw_bytes) {
+        Ok(v) => v,
+        Err(e) => return rpc_parse_error(e.code),
+    };
+    let Raw::Obj(ref root_map) = raw else {
+        return rpc_error(None, -32600, "Expected JSON-RPC request object", 400);
+    };
+
+    // Preserve raw `params.arguments` for `tools/call` before decoding protocol
+    // envelope fields so numeric literals and strict ingress checks survive.
+    let raw_tool_args: Option<Option<BTreeMap<String, Raw>>> = if matches!(root_map.get("method"), Some(Raw::Str(m)) if m == "tools/call")
+    {
+        match root_map.get("params") {
+            Some(Raw::Obj(params)) => match params.get("arguments") {
+                None | Some(Raw::Null) => Some(Some(BTreeMap::new())),
+                Some(Raw::Obj(args)) => Some(Some(args.clone())),
+                Some(_) => Some(None),
+            },
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let decoded = match raw_to_json(&raw) {
+        Ok(v) => v,
+        Err(code) => return rpc_parse_error(code),
+    };
+    handle_jsonrpc_inner(
+        service,
+        grant,
+        &decoded,
+        raw_tool_args,
+        protocol_header,
+        cancel,
+    )
+}
+
 /// Dispatch one decoded JSON-RPC 2.0 MCP message against `service` under `grant`.
+///
+/// Prefer [`handle_jsonrpc_bytes`] on network/stdio boundaries so strict
+/// raw-byte ingress checks run before `serde_json` decodes the message.
 pub fn handle_jsonrpc(
     service: &BlitzService,
     grant: &Grant,
     message: &Value,
+    protocol_header: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> JsonRpcReply {
+    handle_jsonrpc_inner(service, grant, message, None, protocol_header, cancel)
+}
+
+fn handle_jsonrpc_inner(
+    service: &BlitzService,
+    grant: &Grant,
+    message: &Value,
+    raw_tool_args: Option<Option<BTreeMap<String, Raw>>>,
     protocol_header: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> JsonRpcReply {
@@ -225,30 +327,23 @@ pub fn handle_jsonrpc(
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_error(Some(id_val), -32602, "Expected tool name", 400);
             };
-            let args: Map<String, Value> = match params.get("arguments") {
-                None | Some(Value::Null) => Map::new(),
-                Some(Value::Object(m)) => m.clone(),
-                Some(_) => {
+            let call_res = if let Some(raw_opt) = raw_tool_args {
+                let Some(raw_args) = raw_opt else {
                     return rpc_error(Some(id_val), -32602, "Expected object arguments", 400);
-                }
+                };
+                service.call_tool_raw_with_grant(grant, name, &raw_args, cancel)
+            } else {
+                let args: Map<String, Value> = match params.get("arguments") {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(m)) => m.clone(),
+                    Some(_) => {
+                        return rpc_error(Some(id_val), -32602, "Expected object arguments", 400);
+                    }
+                };
+                service.call_tool_with_grant(grant, name, &args, cancel)
             };
-            match service.call_tool_with_grant(grant, name, &args, cancel) {
-                Ok(payload) => {
-                    let is_error = payload.get("error").is_some()
-                        || matches!(
-                            payload.get("outcome").and_then(Value::as_str),
-                            Some("rejected" | "unknown")
-                        );
-                    let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-                    rpc_ok(
-                        id_val,
-                        json!({
-                            "content": [{"type": "text", "text": text}],
-                            "structuredContent": payload,
-                            "isError": is_error,
-                        }),
-                    )
-                }
+            match call_res {
+                Ok(payload) => tool_call_reply(id_val, payload),
                 Err("unknown_tool") => rpc_error(Some(id_val), -32602, "Unknown tool", 400),
                 Err(other) => rpc_error(Some(id_val), -32602, other, 400),
             }

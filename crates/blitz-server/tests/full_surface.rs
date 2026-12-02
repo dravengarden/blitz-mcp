@@ -193,6 +193,39 @@ impl Handler for ReadHandler {
 struct KvActionExecutor(Arc<KvDb>);
 
 impl ActionExecutor for KvActionExecutor {
+    fn authorize(
+        &self,
+        _action: &str,
+        _arguments: &Canon,
+        grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<Scope, Refusal> {
+        if grant.scopes.iter().any(|s| s == "tenant:A") {
+            Ok(Scope {
+                scopes: vec!["tenant:A".into()],
+            })
+        } else {
+            Err(Refusal::PermissionDenied)
+        }
+    }
+
+    fn confirm(
+        &self,
+        action: &str,
+        _arguments: &Canon,
+        grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<(), WriteError> {
+        if action == "items.purge" && grant.scopes.iter().any(|s| s == "tenant:A") {
+            Ok(())
+        } else {
+            Err(WriteError::non_retryable(
+                "confirmation_required",
+                "target confirmation missing",
+            ))
+        }
+    }
+
     fn execute(
         &self,
         action: &str,

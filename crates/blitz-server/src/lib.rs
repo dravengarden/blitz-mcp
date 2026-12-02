@@ -18,22 +18,35 @@
 #![forbid(unsafe_code)]
 
 pub mod jsonrpc;
+pub mod validate;
 
+use std::collections::BTreeMap;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+#[cfg(feature = "sandbox")]
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use blitz_core::ingress::{Canon, to_json};
+use blitz_core::budget::RunBudget;
+pub use blitz_core::dispatch::{
+    CallContext, Capacity, Format, Grant, Handler, HandlerError, Outcome, Output, Refusal,
+    RunLimits, Scope, Settlement, WriteSession, sanitize_handler_code,
+};
+use blitz_core::ingress::{Canon, Raw, parse as parse_raw_json, to_json};
 pub use blitz_core::writes::{
     ClaimResult, ExecuteOutcome, MemoryReceiptStore, OperationId, ReceiptRecord, ReceiptStatus,
     ReceiptStore, WriteError, operation_fingerprint, validate_domain,
 };
 use blitz_manifest::{Kind, Manifest, Operation};
-pub use blitz_sandbox::broker::Grant;
-use blitz_sandbox::broker::{CallContext, Handler, Scope, validate_operation_input};
+#[cfg(feature = "sandbox")]
 use blitz_sandbox::pool::RuntimePool;
-use blitz_sandbox::runtime::{Format, Outcome, RunLimits, Runtime, WriteSession};
+#[cfg(feature = "sandbox")]
+use blitz_sandbox::runtime::Runtime;
 use serde_json::{Map, Value, json};
+
+use crate::validate::{raw_to_json, validate_operation_output, validate_parsed_input};
 
 #[cfg(feature = "rmcp")]
 use rmcp::ServerHandler;
@@ -125,6 +138,39 @@ impl GrantProvider for Grant {
 /// Executes one validated single-action write (`execute({ action, arguments, operation })`
 /// or a manifest-declared direct action tool).
 pub trait ActionExecutor: Send + Sync {
+    /// Fresh target authorization under `grant`, called before receipt claim,
+    /// replay, confirmation, or execution. The returned scope is intersected
+    /// with `grant.scopes`; an empty intersection refuses with
+    /// `permission_denied`.
+    fn authorize(
+        &self,
+        _action: &str,
+        _arguments: &Canon,
+        grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<Scope, Refusal> {
+        if grant.scopes.is_empty() {
+            Err(Refusal::PermissionDenied)
+        } else {
+            Ok(Scope {
+                scopes: grant.scopes.clone(),
+            })
+        }
+    }
+
+    /// Confirmation gate for actions declaring `requires_confirmation: true`.
+    /// Fail-closed by default so confirmation-gated actions cannot mutate
+    /// without explicit target confirmation.
+    fn confirm(
+        &self,
+        _action: &str,
+        _arguments: &Canon,
+        _grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<(), WriteError> {
+        Err(write_error_from_code("confirmation_required"))
+    }
+
     fn execute(
         &self,
         action: &str,
@@ -134,6 +180,12 @@ pub trait ActionExecutor: Send + Sync {
         deadline: Instant,
     ) -> ExecuteOutcome;
 }
+
+/// Optional authorization hook checked before disclosing any receipt via
+/// `receipt`. Fail-closed: if `grant.scopes` is empty or this hook returns
+/// `Err`, no stored receipt value is disclosed.
+pub type ReceiptAuthorizer =
+    Arc<dyn Fn(&Grant, &OperationId, Option<&str>) -> Result<(), Refusal> + Send + Sync>;
 
 /// Opens a transactional [`WriteSession`] for one composed staged-write program
 /// (`execute({ program, operation })`).
@@ -165,6 +217,9 @@ impl ReceiptResolver for StoreReceiptResolver {
         operation: &OperationId,
         domain: Option<&str>,
     ) -> ReceiptRecord {
+        if grant.scopes.is_empty() {
+            return ReceiptRecord::unknown(operation, domain);
+        }
         match self.0.get(&grant.session, domain, operation) {
             Ok(Some(rec)) => rec,
             Ok(None) | Err(_) => ReceiptRecord::unknown(operation, domain),
@@ -172,18 +227,85 @@ impl ReceiptResolver for StoreReceiptResolver {
     }
 }
 
-/// Hook allowing hosts (e.g. Cowboy or Matrix) to attach domain-specific fields
-/// to `status` responses while preserving the canonical Blitz status fields.
+/// Hook allowing hosts to attach domain-specific fields to `status` responses
+/// while preserving the canonical Blitz status fields.
 pub type StatusExtender = Arc<dyn Fn(&Grant) -> Map<String, Value> + Send + Sync>;
+
+/// Opinionated surface presets for [`BlitzServiceBuilder::with_preset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfacePreset {
+    /// Direct manifest tools only, zero sandbox requirement.
+    DirectOnly,
+    /// Direct hot shortcuts alongside sandboxed CodeAct `read` / `execute`.
+    Hybrid,
+    /// Lean CodeAct surface (`read` + optional `execute`/`receipt`/`status`),
+    /// no direct shortcut tools.
+    CodeAct,
+}
+
+/// Configuration validation errors returned by [`BlitzServiceBuilder::try_build`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// A manifest `direct_tool` name collides with a reserved resident tool name.
+    ReservedToolName { tool: String, reserved: String },
+    /// A direct action's input schema already declares a business field named
+    /// `operation`, which would collide with the idempotency key.
+    DirectActionOperationCollision { operation: String, tool: String },
+    /// CodeAct `read` was requested without a sandbox [`RuntimeBackend`].
+    CodeActRequiresRuntime,
+    /// Composed staged-write sessions require a sandbox [`RuntimeBackend`].
+    StagedWritesRequireRuntime,
+    /// `SurfacePreset::DirectOnly` has an action lacking a `direct_tool`
+    /// without explicit opt-in to generic `execute`.
+    DirectOnlyUnmarkedAction { operation: String },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedToolName { tool, reserved } => {
+                write!(
+                    f,
+                    "direct tool '{tool}' collides with reserved resident tool '{reserved}'"
+                )
+            }
+            Self::DirectActionOperationCollision { operation, tool } => {
+                write!(
+                    f,
+                    "direct action '{tool}' ({operation}) declares an input property named 'operation'"
+                )
+            }
+            Self::CodeActRequiresRuntime => {
+                write!(f, "CodeAct read tool requires a sandbox RuntimeBackend")
+            }
+            Self::StagedWritesRequireRuntime => {
+                write!(
+                    f,
+                    "composed staged-write sessions require a sandbox RuntimeBackend"
+                )
+            }
+            Self::DirectOnlyUnmarkedAction { operation } => {
+                write!(
+                    f,
+                    "DirectOnly preset has action '{operation}' without a direct_tool declaration"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
 
 /// Sandbox runtime backend: either a single mutex-guarded [`Runtime`] or a
 /// concurrent multi-slot [`RuntimePool`].
+#[cfg(feature = "sandbox")]
 #[derive(Clone)]
 pub enum RuntimeBackend {
     Single(Arc<Mutex<Runtime>>),
     Pool(Arc<RuntimePool>),
 }
 
+#[cfg(feature = "sandbox")]
 impl RuntimeBackend {
     pub fn single(runtime: Runtime) -> Self {
         Self::Single(Arc::new(Mutex::new(runtime)))
@@ -378,6 +500,7 @@ fn parse_read_args<'a>(
     }
 }
 
+#[cfg(feature = "sandbox")]
 fn outcome_payload(outcome: Outcome) -> Value {
     match outcome {
         Outcome::Value {
@@ -451,10 +574,29 @@ fn exact_operation_help(manifest: &Manifest, topic: &str, selector: &str) -> Opt
     Some(error)
 }
 
+/// Resolved capability table for one grant, driving `tools/list`, `status`,
+/// handshake hints, and tool dispatch from a single source of truth.
+#[derive(Debug, Clone)]
+struct ServiceCapabilities {
+    direct_tool_indices: Vec<usize>,
+    status: bool,
+    codeact_read: bool,
+    execute_action: bool,
+    execute_program: bool,
+    receipt: bool,
+}
+
+impl ServiceCapabilities {
+    fn execute(&self) -> bool {
+        self.execute_action || self.execute_program
+    }
+}
+
 /// Builder for [`BlitzService`].
 pub struct BlitzServiceBuilder {
     manifest: Manifest,
-    runtime: RuntimeBackend,
+    #[cfg(feature = "sandbox")]
+    runtime: Option<RuntimeBackend>,
     handler: Arc<dyn Handler>,
     limits: RunLimits,
     grants: Arc<dyn GrantProvider>,
@@ -462,8 +604,14 @@ pub struct BlitzServiceBuilder {
     write_sessions: Option<Arc<dyn WriteSessionFactory>>,
     receipt_store: Option<Arc<dyn ReceiptStore>>,
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
+    receipt_authorizer: Option<ReceiptAuthorizer>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
+    preset: Option<SurfacePreset>,
+    expose_codeact_read: Option<bool>,
+    expose_execute: Option<bool>,
+    expose_receipt: Option<bool>,
+    expose_status: Option<bool>,
     help_hints: bool,
     #[cfg(feature = "preview")]
     exact_help: bool,
@@ -490,6 +638,11 @@ impl BlitzServiceBuilder {
         self
     }
 
+    pub fn with_receipt_authorizer(mut self, authorizer: ReceiptAuthorizer) -> Self {
+        self.receipt_authorizer = Some(authorizer);
+        self
+    }
+
     pub fn with_status_extender(mut self, extender: StatusExtender) -> Self {
         self.status_extender = Some(extender);
         self
@@ -497,6 +650,36 @@ impl BlitzServiceBuilder {
 
     pub fn with_surface(mut self, surface: SurfaceConfig) -> Self {
         self.surface = surface;
+        self
+    }
+
+    /// Select an opinionated surface preset (`DirectOnly`, `Hybrid`, `CodeAct`).
+    pub fn with_preset(mut self, preset: SurfacePreset) -> Self {
+        self.preset = Some(preset);
+        self
+    }
+
+    /// Explicitly enable or disable the CodeAct `read` tool.
+    pub fn with_codeact_read(mut self, enabled: bool) -> Self {
+        self.expose_codeact_read = Some(enabled);
+        self
+    }
+
+    /// Explicitly enable or disable the generic `execute` tool.
+    pub fn with_execute(mut self, enabled: bool) -> Self {
+        self.expose_execute = Some(enabled);
+        self
+    }
+
+    /// Explicitly enable or disable the `receipt` tool.
+    pub fn with_receipt(mut self, enabled: bool) -> Self {
+        self.expose_receipt = Some(enabled);
+        self
+    }
+
+    /// Explicitly enable or disable the `status` tool.
+    pub fn with_status(mut self, enabled: bool) -> Self {
+        self.expose_status = Some(enabled);
         self
     }
 
@@ -514,7 +697,115 @@ impl BlitzServiceBuilder {
         self
     }
 
-    pub fn build(self) -> BlitzService {
+    fn has_runtime(&self) -> bool {
+        #[cfg(feature = "sandbox")]
+        {
+            self.runtime.is_some()
+        }
+        #[cfg(not(feature = "sandbox"))]
+        {
+            false
+        }
+    }
+
+    /// Validate all surface, capability, and reserved-name invariants and build
+    /// a [`BlitzService`].
+    pub fn try_build(mut self) -> Result<BlitzService, ConfigError> {
+        let has_runtime = self.has_runtime();
+
+        // Apply preset defaults without overriding explicit builder toggles.
+        if let Some(preset) = self.preset {
+            match preset {
+                SurfacePreset::DirectOnly => {
+                    self.surface.expose_direct_tools = true;
+                    if self.expose_codeact_read.is_none() {
+                        self.expose_codeact_read = Some(false);
+                    }
+                    if self.expose_execute.is_none() {
+                        self.expose_execute = Some(false);
+                    }
+                    if self.expose_status.is_none() {
+                        self.expose_status = Some(self.status_extender.is_some());
+                    }
+                }
+                SurfacePreset::Hybrid => {
+                    self.surface.expose_direct_tools = true;
+                    if self.expose_codeact_read.is_none() {
+                        self.expose_codeact_read = Some(true);
+                    }
+                    if self.expose_execute.is_none() {
+                        self.expose_execute = Some(true);
+                    }
+                }
+                SurfacePreset::CodeAct => {
+                    self.surface.expose_direct_tools = false;
+                    if self.expose_codeact_read.is_none() {
+                        self.expose_codeact_read = Some(true);
+                    }
+                    if self.expose_execute.is_none() {
+                        self.expose_execute = Some(true);
+                    }
+                    if self.expose_status.is_none() {
+                        self.expose_status = Some(self.status_extender.is_some());
+                    }
+                }
+            }
+        }
+
+        let expose_codeact_read = self.expose_codeact_read.unwrap_or(has_runtime);
+        let expose_execute = self.expose_execute.unwrap_or(has_runtime);
+        let expose_receipt = self.expose_receipt.unwrap_or(true);
+        let expose_status = self.expose_status.unwrap_or(self.surface.expose_status);
+
+        if expose_codeact_read && !has_runtime {
+            return Err(ConfigError::CodeActRequiresRuntime);
+        }
+        if self.write_sessions.is_some() && !has_runtime {
+            return Err(ConfigError::StagedWritesRequireRuntime);
+        }
+
+        // Reserve all canonical resident tool names (both unprefixed and prefixed).
+        let reserved_bases = ["status", "read", "execute", "receipt"];
+        let mut reserved_names: Vec<String> = Vec::with_capacity(8);
+        for base in reserved_bases {
+            reserved_names.push(base.to_owned());
+            let prefixed = self.surface.tool_name(base);
+            if prefixed != base {
+                reserved_names.push(prefixed);
+            }
+        }
+
+        for op in &self.manifest.operations {
+            if let Some(dt) = &op.direct_tool {
+                if let Some(reserved) = reserved_names.iter().find(|r| r.as_str() == dt.name) {
+                    return Err(ConfigError::ReservedToolName {
+                        tool: dt.name.clone(),
+                        reserved: reserved.clone(),
+                    });
+                }
+                if op.kind == Kind::Action
+                    && op
+                        .input
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|props| props.contains_key("operation"))
+                {
+                    return Err(ConfigError::DirectActionOperationCollision {
+                        operation: op.name.clone(),
+                        tool: dt.name.clone(),
+                    });
+                }
+            } else if self.preset == Some(SurfacePreset::DirectOnly)
+                && op.kind == Kind::Action
+                && self.action_executor.is_some()
+                && !expose_execute
+            {
+                return Err(ConfigError::DirectOnlyUnmarkedAction {
+                    operation: op.name.clone(),
+                });
+            }
+        }
+
         let help = blitz_manifest::help(&self.manifest);
         #[cfg(feature = "preview")]
         let help = if self.exact_help {
@@ -531,16 +822,19 @@ impl BlitzServiceBuilder {
             help
         };
         let sdk = blitz_manifest::sdk_document(&self.manifest);
-        let effective_instructions = self.help_hints.then(|| self.help_instructions());
+        let effective_instructions =
+            (self.help_hints && expose_codeact_read).then(|| self.help_instructions());
         let receipt_resolver = self.receipt_resolver.or_else(|| {
             self.receipt_store
                 .clone()
                 .map(|s| Arc::new(StoreReceiptResolver(s)) as Arc<dyn ReceiptResolver>)
         });
-        BlitzService {
+
+        Ok(BlitzService {
             manifest: self.manifest,
             help,
             sdk,
+            #[cfg(feature = "sandbox")]
             runtime: self.runtime,
             handler: self.handler,
             limits: self.limits,
@@ -549,12 +843,23 @@ impl BlitzServiceBuilder {
             write_sessions: self.write_sessions,
             receipt_store: self.receipt_store,
             receipt_resolver,
+            receipt_authorizer: self.receipt_authorizer,
             status_extender: self.status_extender,
             surface: self.surface,
+            expose_codeact_read,
+            expose_execute,
+            expose_receipt,
+            expose_status,
             effective_instructions,
+            direct_capacity: Arc::new(Capacity::default()),
             #[cfg(feature = "preview")]
             exact_help: self.exact_help,
-        }
+        })
+    }
+
+    pub fn build(self) -> BlitzService {
+        self.try_build()
+            .unwrap_or_else(|e| panic!("invalid BlitzService configuration: {e}"))
     }
 
     fn help_instructions(&self) -> String {
@@ -601,15 +906,16 @@ impl BlitzServiceBuilder {
     }
 }
 
-/// Complete transport-neutral Blitz MCP service supporting reads, single-action
-/// writes, composed staged-write transactions, operation receipts, direct
-/// shortcut tools, and SDK resources.
+/// Complete transport-neutral Blitz MCP service supporting direct tools,
+/// CodeAct reads, single-action writes, composed staged-write transactions,
+/// operation receipts, and SDK resources.
 #[derive(Clone)]
 pub struct BlitzService {
     manifest: Manifest,
     help: Value,
     sdk: String,
-    runtime: RuntimeBackend,
+    #[cfg(feature = "sandbox")]
+    runtime: Option<RuntimeBackend>,
     handler: Arc<dyn Handler>,
     limits: RunLimits,
     grants: Arc<dyn GrantProvider>,
@@ -617,14 +923,22 @@ pub struct BlitzService {
     write_sessions: Option<Arc<dyn WriteSessionFactory>>,
     receipt_store: Option<Arc<dyn ReceiptStore>>,
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
+    receipt_authorizer: Option<ReceiptAuthorizer>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
+    expose_codeact_read: bool,
+    expose_execute: bool,
+    expose_receipt: bool,
+    expose_status: bool,
     effective_instructions: Option<String>,
+    direct_capacity: Arc<Capacity>,
     #[cfg(feature = "preview")]
     exact_help: bool,
 }
 
 impl BlitzService {
+    /// Create a builder backed by a sandbox [`RuntimeBackend`] (CodeAct + optional direct tools).
+    #[cfg(feature = "sandbox")]
     pub fn builder(
         manifest: Manifest,
         runtime: RuntimeBackend,
@@ -634,7 +948,7 @@ impl BlitzService {
     ) -> BlitzServiceBuilder {
         BlitzServiceBuilder {
             manifest,
-            runtime,
+            runtime: Some(runtime),
             handler,
             limits,
             grants,
@@ -642,11 +956,95 @@ impl BlitzService {
             write_sessions: None,
             receipt_store: None,
             receipt_resolver: None,
+            receipt_authorizer: None,
             status_extender: None,
             surface: SurfaceConfig::default(),
+            preset: None,
+            expose_codeact_read: None,
+            expose_execute: None,
+            expose_receipt: None,
+            expose_status: None,
             help_hints: false,
             #[cfg(feature = "preview")]
             exact_help: false,
+        }
+    }
+
+    /// Create a zero-sandbox `DirectOnly` builder requiring no sandbox runtime
+    /// or binaries. All direct tools enforce the same ingress, grant, budget,
+    /// output validation, and write-safety invariants as sandboxed runs.
+    pub fn direct_builder(
+        manifest: Manifest,
+        handler: Arc<dyn Handler>,
+        limits: RunLimits,
+        grants: Arc<dyn GrantProvider>,
+    ) -> BlitzServiceBuilder {
+        BlitzServiceBuilder {
+            manifest,
+            #[cfg(feature = "sandbox")]
+            runtime: None,
+            handler,
+            limits,
+            grants,
+            action_executor: None,
+            write_sessions: None,
+            receipt_store: None,
+            receipt_resolver: None,
+            receipt_authorizer: None,
+            status_extender: None,
+            surface: SurfaceConfig {
+                expose_direct_tools: true,
+                expose_status: false,
+                ..SurfaceConfig::default()
+            },
+            preset: Some(SurfacePreset::DirectOnly),
+            expose_codeact_read: Some(false),
+            expose_execute: Some(false),
+            expose_receipt: None,
+            expose_status: None,
+            help_hints: false,
+            #[cfg(feature = "preview")]
+            exact_help: false,
+        }
+    }
+
+    fn has_runtime(&self) -> bool {
+        #[cfg(feature = "sandbox")]
+        {
+            self.runtime.is_some()
+        }
+        #[cfg(not(feature = "sandbox"))]
+        {
+            false
+        }
+    }
+
+    /// Single capability table used consistently for listing, status, and dispatch.
+    fn capabilities_for_grant(&self, grant: &Grant) -> ServiceCapabilities {
+        let has_scope = !grant.scopes.is_empty();
+        let has_runtime = self.has_runtime();
+        let mut direct_tool_indices = Vec::new();
+        if self.surface.expose_direct_tools {
+            for (idx, op) in self.manifest.operations.iter().enumerate() {
+                if op.direct_tool.is_none() {
+                    continue;
+                }
+                if op.kind == Kind::Action && (self.action_executor.is_none() || !has_scope) {
+                    continue;
+                }
+                direct_tool_indices.push(idx);
+            }
+        }
+        ServiceCapabilities {
+            direct_tool_indices,
+            status: self.expose_status,
+            codeact_read: self.expose_codeact_read && has_runtime,
+            execute_action: self.expose_execute && self.action_executor.is_some() && has_scope,
+            execute_program: self.expose_execute
+                && self.write_sessions.is_some()
+                && has_runtime
+                && has_scope,
+            receipt: self.expose_receipt && self.receipt_resolver.is_some(),
         }
     }
 
@@ -664,27 +1062,41 @@ impl BlitzService {
             .or(self.surface.instructions.as_deref())
     }
 
+    pub fn direct_capacity(&self) -> &Capacity {
+        &self.direct_capacity
+    }
+
+    pub fn codeact_read_enabled(&self) -> bool {
+        self.expose_codeact_read && self.has_runtime()
+    }
+
     pub fn execute_enabled(&self) -> bool {
-        self.action_executor.is_some() || self.write_sessions.is_some()
+        self.expose_execute
+            && (self.action_executor.is_some()
+                || (self.write_sessions.is_some() && self.has_runtime()))
     }
 
     pub fn receipt_enabled(&self) -> bool {
-        self.receipt_resolver.is_some()
+        self.expose_receipt && self.receipt_resolver.is_some()
     }
 
     fn find_operation(&self, name: &str) -> Option<&Operation> {
         self.manifest.operations.iter().find(|o| o.name == name)
     }
 
-    fn find_direct_tool(&self, tool_name: &str) -> Option<&Operation> {
-        if !self.surface.expose_direct_tools {
-            return None;
-        }
-        self.manifest.operations.iter().find(|o| {
-            o.direct_tool
-                .as_ref()
-                .is_some_and(|dt| dt.name == tool_name)
-        })
+    fn find_direct_tool_for_caps(
+        &self,
+        caps: &ServiceCapabilities,
+        tool_name: &str,
+    ) -> Option<&Operation> {
+        caps.direct_tool_indices
+            .iter()
+            .map(|&idx| &self.manifest.operations[idx])
+            .find(|o| {
+                o.direct_tool
+                    .as_ref()
+                    .is_some_and(|dt| dt.name == tool_name)
+            })
     }
 
     /// Tool definitions advertised for the current grant, in fixed order.
@@ -695,74 +1107,90 @@ impl BlitzService {
 
     /// Tool definitions advertised for `grant`, in fixed order.
     pub fn tools_json_for_grant(&self, grant: &Grant) -> Vec<Value> {
+        let caps = self.capabilities_for_grant(grant);
         let mut out = Vec::new();
-        let can_write = !grant.scopes.is_empty() && self.execute_enabled();
+        let execute_envelope_output_schema: Value = serde_json::from_str::<Value>(EXECUTE_TOOL)
+            .expect("execute.json parses")["outputSchema"]
+            .clone();
 
-        if self.surface.expose_direct_tools {
-            for op in &self.manifest.operations {
-                let Some(dt) = &op.direct_tool else {
-                    continue;
-                };
-                if op.kind == Kind::Action && self.action_executor.is_none() {
-                    continue;
-                }
-                let mut schema = op.input.clone();
-                if op.kind == Kind::Action
-                    && let Some(obj) = schema.as_object_mut()
-                {
+        for &idx in &caps.direct_tool_indices {
+            let op = &self.manifest.operations[idx];
+            let dt = op.direct_tool.as_ref().expect("direct_tool checked");
+            let mut schema = op.input.clone();
+            let mut desc = dt.description.as_deref().unwrap_or(&op.summary).to_owned();
+            let (output_schema, idempotent_hint) = if op.kind == Kind::Action {
+                let replay_safe = op.guarantee.as_deref() == Some("idempotent_by_scoped_id")
+                    && self.receipt_store.is_some();
+                if let Some(obj) = schema.as_object_mut() {
                     let props = obj.entry("properties").or_insert_with(|| json!({}));
-                    if let Some(pmap) = props.as_object_mut()
-                        && !pmap.contains_key("operation")
-                    {
+                    if let Some(pmap) = props.as_object_mut() {
                         pmap.insert(
                             "operation".into(),
                             json!({"type": "string", "minLength": 1, "maxLength": 128}),
                         );
                     }
+                    if op.guarantee.as_deref() == Some("idempotent_by_scoped_id") {
+                        let req = obj.entry("required").or_insert_with(|| json!([]));
+                        if let Some(arr) = req.as_array_mut()
+                            && !arr.iter().any(|v| v.as_str() == Some("operation"))
+                        {
+                            arr.push(json!("operation"));
+                        }
+                    }
                 }
-                out.push(json!({
-                    "name": dt.name,
-                    "description": dt.description.as_deref().unwrap_or(&op.summary),
-                    "inputSchema": schema,
-                    "outputSchema": op.output,
-                    "annotations": {
-                        "readOnlyHint": op.kind == Kind::Read,
-                        "destructiveHint": dt.destructive,
-                        "idempotentHint": dt.idempotent,
-                        "openWorldHint": op.action.as_ref().is_some_and(|a| a.external_effects),
-                    },
-                }));
-            }
+                if let Some(domain) = op.action.as_ref().and_then(|a| a.domain.as_deref())
+                    && !desc.contains(domain)
+                {
+                    desc.push_str(&format!(" Receipt domain: {domain}."));
+                }
+                (execute_envelope_output_schema.clone(), replay_safe)
+            } else {
+                (op.output.clone(), dt.idempotent)
+            };
+            out.push(json!({
+                "name": dt.name,
+                "description": desc,
+                "inputSchema": schema,
+                "outputSchema": output_schema,
+                "annotations": {
+                    "readOnlyHint": op.kind == Kind::Read,
+                    "destructiveHint": dt.destructive,
+                    "idempotentHint": idempotent_hint,
+                    "openWorldHint": op.action.as_ref().is_some_and(|a| a.external_effects),
+                },
+            }));
         }
 
-        if self.surface.expose_status {
+        if caps.status {
             let mut status: Value = serde_json::from_str(STATUS_TOOL).expect("status.json parses");
             status["name"] = json!(self.surface.tool_name("status"));
             out.push(status);
         }
 
-        let mut read: Value = serde_json::from_str(READ_TOOL).expect("read.json parses");
-        read["name"] = json!(self.surface.tool_name("read"));
-        if self.surface.accept_code_alias {
-            let mut prog = read["inputSchema"]["oneOf"][0].clone();
-            if let Some(props) = prog["properties"].as_object_mut() {
-                props.insert("code".into(), json!({"type": "string", "maxLength": 32768}));
+        if caps.codeact_read {
+            let mut read: Value = serde_json::from_str(READ_TOOL).expect("read.json parses");
+            read["name"] = json!(self.surface.tool_name("read"));
+            if self.surface.accept_code_alias {
+                let mut prog = read["inputSchema"]["oneOf"][0].clone();
+                if let Some(props) = prog["properties"].as_object_mut() {
+                    props.insert("code".into(), json!({"type": "string", "maxLength": 32768}));
+                }
+                if let Some(obj) = prog.as_object_mut() {
+                    obj.remove("required");
+                }
+                read["inputSchema"]["oneOf"][0] = prog;
             }
-            if let Some(obj) = prog.as_object_mut() {
-                obj.remove("required");
-            }
-            read["inputSchema"]["oneOf"][0] = prog;
+            out.push(read);
         }
-        out.push(read);
 
-        if can_write {
+        if caps.execute() {
             let mut exec: Value = serde_json::from_str(EXECUTE_TOOL).expect("execute.json parses");
             exec["name"] = json!(self.surface.tool_name("execute"));
             let mut branches = Vec::new();
-            if self.action_executor.is_some() {
+            if caps.execute_action {
                 branches.push(exec["inputSchema"]["oneOf"][0].clone());
             }
-            if self.write_sessions.is_some() {
+            if caps.execute_program {
                 let mut prog = exec["inputSchema"]["oneOf"][1].clone();
                 if self.surface.accept_code_alias {
                     if let Some(props) = prog["properties"].as_object_mut() {
@@ -783,7 +1211,7 @@ impl BlitzService {
             out.push(exec);
         }
 
-        if self.receipt_enabled() {
+        if caps.receipt {
             let mut rcpt: Value = serde_json::from_str(RECEIPT_TOOL).expect("receipt.json parses");
             rcpt["name"] = json!(self.surface.tool_name("receipt"));
             out.push(rcpt);
@@ -825,13 +1253,25 @@ impl BlitzService {
     }
 
     pub fn status_with_grant(&self, grant: &Grant) -> Value {
+        let caps = self.capabilities_for_grant(grant);
+        let has_any_write = caps.execute()
+            || caps
+                .direct_tool_indices
+                .iter()
+                .any(|&i| self.manifest.operations[i].kind == Kind::Action);
         let mut base = status_payload_full(
             &self.manifest,
             grant,
-            self.execute_enabled(),
-            self.write_sessions.is_some(),
-            self.receipt_enabled(),
+            has_any_write,
+            caps.execute_program,
+            caps.receipt,
         );
+        if let Some(features) = base.get_mut("features").and_then(Value::as_object_mut) {
+            features.insert("read".into(), json!(caps.codeact_read));
+            if !caps.direct_tool_indices.is_empty() {
+                features.insert("direct_tools".into(), json!(true));
+            }
+        }
         if let Some(ext) = &self.status_extender
             && let Some(obj) = base.as_object_mut()
         {
@@ -886,6 +1326,9 @@ impl BlitzService {
         args: &Map<String, Value>,
         cancel: Option<&AtomicBool>,
     ) -> Value {
+        if !self.codeact_read_enabled() {
+            return error_payload("unsupported_in_era", None);
+        }
         match parse_read_args(
             args,
             self.surface.accept_code_alias,
@@ -899,21 +1342,32 @@ impl BlitzService {
                 format,
                 timeout_ms,
             } => {
-                let mut limits = self.limits.clone();
-                if let Some(ms) = timeout_ms {
-                    limits.timeout = Duration::from_millis(ms);
+                #[cfg(feature = "sandbox")]
+                {
+                    let Some(runtime) = &self.runtime else {
+                        return error_payload("runtime_unavailable", None);
+                    };
+                    let mut limits = self.limits.clone();
+                    if let Some(ms) = timeout_ms {
+                        limits.timeout = Duration::from_millis(ms);
+                    }
+                    let outcome = runtime.run_read(
+                        program,
+                        language,
+                        format,
+                        &self.manifest,
+                        self.handler.clone(),
+                        grant,
+                        &limits,
+                        cancel,
+                    );
+                    outcome_payload(outcome)
                 }
-                let outcome = self.runtime.run_read(
-                    program,
-                    language,
-                    format,
-                    &self.manifest,
-                    self.handler.clone(),
-                    grant,
-                    &limits,
-                    cancel,
-                );
-                outcome_payload(outcome)
+                #[cfg(not(feature = "sandbox"))]
+                {
+                    let _ = (grant, program, language, format, timeout_ms, cancel);
+                    error_payload("runtime_unavailable", None)
+                }
             }
         }
     }
@@ -926,6 +1380,42 @@ impl BlitzService {
         args: &Map<String, Value>,
         cancel: Option<&AtomicBool>,
     ) -> Value {
+        let raw_bytes = match serde_json::to_vec(&Value::Object(args.clone())) {
+            Ok(b) => b,
+            Err(_) => {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code("invalid_argument"),
+                    receipt: None,
+                }
+                .to_json();
+            }
+        };
+        let raw_map = match parse_raw_json(&raw_bytes) {
+            Ok(Raw::Obj(m)) => m,
+            Ok(_) => {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code("invalid_argument"),
+                    receipt: None,
+                }
+                .to_json();
+            }
+            Err(e) => {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code(e.code),
+                    receipt: None,
+                }
+                .to_json();
+            }
+        };
+        self.execute_raw_with_grant(grant, &raw_map, cancel)
+    }
+
+    fn execute_raw_with_grant(
+        &self,
+        grant: &Grant,
+        raw_args: &BTreeMap<String, Raw>,
+        cancel: Option<&AtomicBool>,
+    ) -> Value {
         if grant.scopes.is_empty() {
             return ExecuteOutcome::Rejected {
                 error: write_error_from_code("permission_denied"),
@@ -933,10 +1423,10 @@ impl BlitzService {
             }
             .to_json();
         }
-        let has_action = args.contains_key("action");
-        let prog_key = if args.contains_key("program") {
+        let has_action = raw_args.contains_key("action");
+        let prog_key = if raw_args.contains_key("program") {
             Some("program")
-        } else if self.surface.accept_code_alias && args.contains_key("code") {
+        } else if self.surface.accept_code_alias && raw_args.contains_key("code") {
             Some("code")
         } else {
             None
@@ -949,13 +1439,32 @@ impl BlitzService {
             .to_json();
         }
         if has_action {
-            self.execute_single_action(grant, args).to_json()
+            self.execute_single_action_raw(grant, raw_args).to_json()
         } else {
-            self.execute_staged_program(grant, args, prog_key.unwrap(), cancel)
+            let mut decoded = Map::with_capacity(raw_args.len());
+            for (k, v) in raw_args {
+                match raw_to_json(v) {
+                    Ok(val) => {
+                        decoded.insert(k.clone(), val);
+                    }
+                    Err(code) => {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(code),
+                            receipt: None,
+                        }
+                        .to_json();
+                    }
+                }
+            }
+            self.execute_staged_program(grant, &decoded, prog_key.unwrap(), cancel)
         }
     }
 
-    fn execute_single_action(&self, grant: &Grant, args: &Map<String, Value>) -> ExecuteOutcome {
+    fn execute_single_action_raw(
+        &self,
+        grant: &Grant,
+        args: &BTreeMap<String, Raw>,
+    ) -> ExecuteOutcome {
         let Some(executor) = &self.action_executor else {
             return ExecuteOutcome::Rejected {
                 error: write_error_from_code("unsupported_in_era"),
@@ -970,7 +1479,7 @@ impl BlitzService {
                 };
             }
         }
-        let Some(action_name) = args.get("action").and_then(Value::as_str) else {
+        let Some(Raw::Str(action_name)) = args.get("action") else {
             return ExecuteOutcome::Rejected {
                 error: write_error_from_code("invalid_argument"),
                 receipt: None,
@@ -994,7 +1503,7 @@ impl BlitzService {
                 receipt: None,
             };
         };
-        if !raw_args_val.is_object() {
+        if !matches!(raw_args_val, Raw::Obj(_)) {
             return ExecuteOutcome::Rejected {
                 error: write_error_from_code("invalid_argument"),
                 receipt: None,
@@ -1002,27 +1511,46 @@ impl BlitzService {
         }
         let operation = match args.get("operation") {
             None => None,
-            Some(v) => match v.as_str().map(OperationId::parse) {
-                Some(Ok(id)) => Some(id),
-                _ => {
+            Some(Raw::Str(s)) => match OperationId::parse(s) {
+                Ok(id) => Some(id),
+                Err(error) => {
                     return ExecuteOutcome::Rejected {
-                        error: write_error_from_code("invalid_argument"),
+                        error,
                         receipt: None,
                     };
                 }
             },
-        };
-        let deadline = Instant::now() + Duration::from_millis(op.budgets.timeout_ms);
-        let raw_bytes = match serde_json::to_vec(raw_args_val) {
-            Ok(b) => b,
-            Err(_) => {
+            Some(_) => {
                 return ExecuteOutcome::Rejected {
                     error: write_error_from_code("invalid_argument"),
                     receipt: None,
                 };
             }
         };
-        let canon = match validate_operation_input(op, &raw_bytes, deadline) {
+
+        let replay_safe = op.guarantee.as_deref() == Some("idempotent_by_scoped_id");
+        if replay_safe {
+            if operation.is_none() {
+                let mut err = write_error_from_code("invalid_argument");
+                err.hint = Some(
+                    "Replay-safe actions require a stable `operation` ID. Field: /operation".into(),
+                );
+                return ExecuteOutcome::Rejected {
+                    error: err,
+                    receipt: None,
+                };
+            }
+            if self.receipt_store.is_none() {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code("runtime_unavailable"),
+                    receipt: None,
+                };
+            }
+        }
+
+        let timeout = Duration::from_millis(op.budgets.timeout_ms).min(self.limits.timeout);
+        let deadline = Instant::now() + timeout;
+        let canon = match validate_parsed_input(op, raw_args_val, deadline) {
             Ok(c) => c,
             Err(code) => {
                 return ExecuteOutcome::Rejected {
@@ -1032,6 +1560,70 @@ impl BlitzService {
             }
         };
 
+        // Live target authorization BEFORE claim, replay, confirmation, or dispatch
+        // so revoked or narrowed grants can never disclose stored committed values.
+        let auth_res = catch_unwind(AssertUnwindSafe(|| {
+            executor.authorize(action_name, &canon, grant, deadline)
+        }));
+        let mut scope = match auth_res {
+            Ok(Ok(s)) => s,
+            Ok(Err(r)) => {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code(r.code()),
+                    receipt: None,
+                };
+            }
+            Err(_) => {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code("permission_denied"),
+                    receipt: None,
+                };
+            }
+        };
+        scope.scopes.retain(|s| grant.scopes.contains(s));
+        if scope.scopes.is_empty() {
+            return ExecuteOutcome::Rejected {
+                error: write_error_from_code("permission_denied"),
+                receipt: None,
+            };
+        }
+        if Instant::now() >= deadline {
+            return ExecuteOutcome::Rejected {
+                error: write_error_from_code("deadline_exceeded"),
+                receipt: None,
+            };
+        }
+
+        // Enforce confirmation gate before claiming or dispatching confirmed actions.
+        if op.action.as_ref().is_some_and(|a| a.requires_confirmation) {
+            let confirm_res = catch_unwind(AssertUnwindSafe(|| {
+                executor.confirm(action_name, &canon, grant, deadline)
+            }));
+            match confirm_res {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    return ExecuteOutcome::Rejected {
+                        error,
+                        receipt: None,
+                    };
+                }
+                Err(_) => {
+                    return ExecuteOutcome::Rejected {
+                        error: write_error_from_code("confirmation_required"),
+                        receipt: None,
+                    };
+                }
+            }
+            if Instant::now() >= deadline {
+                return ExecuteOutcome::Rejected {
+                    error: write_error_from_code("deadline_exceeded"),
+                    receipt: None,
+                };
+            }
+        }
+
+        // Deduplication key binds to grant.session (stable across grant.revision)
+        // so revocation or grant refresh cannot permit a second execution.
         let domain = op.action.as_ref().and_then(|a| a.domain.as_deref());
         let canon_bytes = blitz_manifest::canonical(&to_json(&canon)).into_bytes();
         let fp = operation_fingerprint(&grant.session, domain, "action", action_name, &canon_bytes);
@@ -1077,26 +1669,52 @@ impl BlitzService {
             }
         }
 
-        let outcome = executor.execute(action_name, &canon, operation.as_ref(), grant, deadline);
+        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+            executor.execute(action_name, &canon, operation.as_ref(), grant, deadline)
+        })) {
+            Ok(out) => out,
+            Err(_) => ExecuteOutcome::Unknown {
+                operation: operation.as_ref().map(|id| id.as_str().to_owned()),
+                domain: domain.map(str::to_owned),
+                error: write_error_from_code("backend_error"),
+            },
+        };
+
         if let (Some(store), Some(op_id)) = (&self.receipt_store, &operation) {
             match outcome {
                 ExecuteOutcome::Done { value, .. } => {
-                    let rec = store
-                        .commit(&grant.session, domain, op_id, value.clone())
-                        .ok();
-                    return ExecuteOutcome::Done {
-                        value,
-                        receipt: rec,
-                    };
+                    match store.commit(&grant.session, domain, op_id, value.clone()) {
+                        Ok(rec) => {
+                            return ExecuteOutcome::Done {
+                                value,
+                                receipt: Some(rec),
+                            };
+                        }
+                        Err(error) => {
+                            return ExecuteOutcome::Unknown {
+                                operation: Some(op_id.as_str().to_owned()),
+                                domain: domain.map(str::to_owned),
+                                error,
+                            };
+                        }
+                    }
                 }
                 ExecuteOutcome::Rejected { error, .. } => {
-                    let rec = store
-                        .abort(&grant.session, domain, op_id, error.clone())
-                        .ok();
-                    return ExecuteOutcome::Rejected {
-                        error,
-                        receipt: rec,
-                    };
+                    match store.abort(&grant.session, domain, op_id, error.clone()) {
+                        Ok(rec) => {
+                            return ExecuteOutcome::Rejected {
+                                error,
+                                receipt: Some(rec),
+                            };
+                        }
+                        Err(store_err) => {
+                            return ExecuteOutcome::Unknown {
+                                operation: Some(op_id.as_str().to_owned()),
+                                domain: domain.map(str::to_owned),
+                                error: store_err,
+                            };
+                        }
+                    }
                 }
                 other => return other,
             }
@@ -1280,7 +1898,36 @@ impl BlitzService {
             }
         };
 
-        let outcome = self.runtime.run_write(
+        #[cfg(feature = "sandbox")]
+        let Some(runtime) = &self.runtime else {
+            let err = write_error_from_code("runtime_unavailable");
+            let rec = self
+                .receipt_store
+                .as_ref()
+                .and_then(|s| s.abort(&grant.session, None, &op_id, err.clone()).ok());
+            return ExecuteOutcome::Rejected {
+                error: err,
+                receipt: rec,
+            }
+            .to_json();
+        };
+        #[cfg(not(feature = "sandbox"))]
+        {
+            let _ = (program, language, format, limits, cancel, session);
+            let err = write_error_from_code("runtime_unavailable");
+            let rec = self
+                .receipt_store
+                .as_ref()
+                .and_then(|s| s.abort(&grant.session, None, &op_id, err.clone()).ok());
+            ExecuteOutcome::Rejected {
+                error: err,
+                receipt: rec,
+            }
+            .to_json()
+        }
+
+        #[cfg(feature = "sandbox")]
+        let outcome = runtime.run_write(
             program,
             language,
             format,
@@ -1290,6 +1937,7 @@ impl BlitzService {
             &limits,
             cancel,
         );
+        #[cfg(feature = "sandbox")]
         match outcome {
             Outcome::Value {
                 value,
@@ -1298,10 +1946,20 @@ impl BlitzService {
                 bytes,
                 elapsed,
             } => {
-                let rec = self
-                    .receipt_store
-                    .as_ref()
-                    .and_then(|s| s.commit(&grant.session, None, &op_id, value.clone()).ok());
+                let rec = match &self.receipt_store {
+                    Some(s) => match s.commit(&grant.session, None, &op_id, value.clone()) {
+                        Ok(r) => Some(r),
+                        Err(error) => {
+                            return ExecuteOutcome::Unknown {
+                                operation: Some(op_id.as_str().to_owned()),
+                                domain: None,
+                                error,
+                            }
+                            .to_json();
+                        }
+                    },
+                    None => None,
+                };
                 let mut out = json!({
                     "outcome": "done",
                     "value": value,
@@ -1325,10 +1983,20 @@ impl BlitzService {
                     let base = err.hint.unwrap_or_default();
                     err.hint = Some(format!("{base} Field: {p}").trim().to_owned());
                 }
-                let rec = self
-                    .receipt_store
-                    .as_ref()
-                    .and_then(|s| s.abort(&grant.session, None, &op_id, err.clone()).ok());
+                let rec = match &self.receipt_store {
+                    Some(s) => match s.abort(&grant.session, None, &op_id, err.clone()) {
+                        Ok(r) => Some(r),
+                        Err(store_err) => {
+                            return ExecuteOutcome::Unknown {
+                                operation: Some(op_id.as_str().to_owned()),
+                                domain: None,
+                                error: store_err,
+                            }
+                            .to_json();
+                        }
+                    },
+                    None => None,
+                };
                 ExecuteOutcome::Rejected {
                     error: err,
                     receipt: rec,
@@ -1340,9 +2008,15 @@ impl BlitzService {
 
     /// Resolve an operation receipt without running code or side effects.
     pub fn receipt_with_grant(&self, grant: &Grant, args: &Map<String, Value>) -> Value {
+        if !self.receipt_enabled() {
+            return error_payload("unsupported_in_era", None);
+        }
         let Some(resolver) = &self.receipt_resolver else {
             return error_payload("unsupported_in_era", None);
         };
+        if grant.scopes.is_empty() {
+            return error_payload("permission_denied", None);
+        }
         for k in args.keys() {
             if !matches!(k.as_str(), "operation" | "domain") {
                 return error_payload("invalid_argument", None);
@@ -1363,63 +2037,176 @@ impl BlitzService {
                 _ => return error_payload("invalid_argument", Some("/domain")),
             },
         };
+        if let Some(auth) = &self.receipt_authorizer {
+            match catch_unwind(AssertUnwindSafe(|| auth(grant, &op_id, domain))) {
+                Ok(Ok(())) => {}
+                Ok(Err(r)) => return error_payload(r.code(), None),
+                Err(_) => return error_payload("permission_denied", None),
+            }
+        }
         resolver.resolve(grant, &op_id, domain).to_json()
     }
 
-    fn execute_direct_tool(
+    fn execute_direct_tool_raw(
         &self,
         grant: &Grant,
         op: &Operation,
-        args: &Map<String, Value>,
+        raw_args: &BTreeMap<String, Raw>,
     ) -> Value {
         if grant.scopes.is_empty() {
             return error_payload("permission_denied", None);
         }
         match op.kind {
             Kind::Read => {
-                let deadline = Instant::now() + Duration::from_millis(op.budgets.timeout_ms);
-                let raw_bytes = match serde_json::to_vec(&Value::Object(args.clone())) {
-                    Ok(b) => b,
-                    Err(_) => return error_payload("invalid_argument", None),
-                };
-                let canon = match validate_operation_input(op, &raw_bytes, deadline) {
+                if !self.direct_capacity.try_acquire() {
+                    return error_payload("capacity", None);
+                }
+                struct DirectPermit(Arc<Capacity>);
+                impl Drop for DirectPermit {
+                    fn drop(&mut self) {
+                        self.0.release();
+                    }
+                }
+                let _permit = DirectPermit(self.direct_capacity.clone());
+
+                let timeout = Duration::from_millis(op.budgets.timeout_ms).min(self.limits.timeout);
+                let deadline = Instant::now() + timeout;
+                let raw_obj = Raw::Obj(raw_args.clone());
+                let canon = match validate_parsed_input(op, &raw_obj, deadline) {
                     Ok(c) => c,
                     Err(code) => return error_payload(code, None),
                 };
-                let mut scope: Scope =
-                    match self.handler.authorize(grant, &op.name, &canon, deadline) {
-                        Ok(s) => s,
-                        Err(r) => return error_payload(r.code(), None),
-                    };
+                let auth_res = catch_unwind(AssertUnwindSafe(|| {
+                    self.handler.authorize(grant, &op.name, &canon, deadline)
+                }));
+                let mut scope: Scope = match auth_res {
+                    Ok(Ok(s)) => s,
+                    Ok(Err(r)) => return error_payload(r.code(), None),
+                    Err(_) => return error_payload("permission_denied", None),
+                };
                 scope.scopes.retain(|s| grant.scopes.contains(s));
                 if scope.scopes.is_empty() {
                     return error_payload("permission_denied", None);
                 }
+                if Instant::now() >= deadline {
+                    return error_payload("deadline_exceeded", None);
+                }
+
+                let max_rows = op.budgets.max_rows.min(self.limits.rows);
+                let max_bytes = op
+                    .budgets
+                    .max_bytes
+                    .min(self.limits.bytes)
+                    .min(self.limits.max_output as u64);
+                let mut budget = RunBudget::new(1, max_rows, max_bytes);
+                let reservation = match budget.dispatch(max_rows, max_bytes) {
+                    Ok(r) => r,
+                    Err(_) => return error_payload("budget_exhausted", None),
+                };
+
                 let ctx = CallContext {
                     deadline,
-                    max_rows: op.budgets.max_rows,
-                    max_bytes: op.budgets.max_bytes,
+                    max_rows,
+                    max_bytes,
                     scope,
                     session: grant.session.clone(),
                     grant_revision: grant.revision.clone(),
                 };
-                match self.handler.call(&op.name, &canon, &ctx) {
-                    Ok(out) => out.value,
-                    Err(e) => error_payload(&e.code, None),
+                let call_res = catch_unwind(AssertUnwindSafe(|| {
+                    self.handler.call(&op.name, &canon, &ctx)
+                }));
+                match call_res {
+                    Ok(Ok(out)) => {
+                        match validate_operation_output(op, &out, max_rows, max_bytes, deadline) {
+                            Ok(charged_bytes) => {
+                                let _ = budget.settle(reservation, out.rows, charged_bytes);
+                                out.value
+                            }
+                            Err(code) => error_payload(code, None),
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        match e.settlement {
+                            Settlement::Done { rows, bytes } => {
+                                let _ = budget.settle(reservation, rows, bytes);
+                            }
+                            Settlement::PendingUntil(until) => {
+                                self.direct_capacity.hold_until(until);
+                            }
+                            Settlement::Unknown => {
+                                self.direct_capacity.hold_forever();
+                            }
+                        }
+                        error_payload(sanitize_handler_code(&e.code), None)
+                    }
+                    Err(_) => {
+                        self.direct_capacity.hold_forever();
+                        error_payload("backend_error", None)
+                    }
                 }
             }
             Kind::Action => {
-                let mut clean_args = args.clone();
+                let mut clean_args = raw_args.clone();
                 let op_val = clean_args.remove("operation");
-                let mut wrapped = Map::new();
-                wrapped.insert("action".into(), json!(op.name));
-                wrapped.insert("arguments".into(), Value::Object(clean_args));
+                let mut wrapped = BTreeMap::new();
+                wrapped.insert("action".into(), Raw::Str(op.name.clone()));
+                wrapped.insert("arguments".into(), Raw::Obj(clean_args));
                 if let Some(op_id) = op_val {
                     wrapped.insert("operation".into(), op_id);
                 }
-                self.execute_single_action(grant, &wrapped).to_json()
+                self.execute_single_action_raw(grant, &wrapped).to_json()
             }
         }
+    }
+
+    /// Dispatch any advertised tool by name under `grant` using pre-parsed
+    /// strict-ingress [`Raw`] arguments (preserving duplicate-key and raw
+    /// numeric checks from wire bytes).
+    pub fn call_tool_raw_with_grant(
+        &self,
+        grant: &Grant,
+        name: &str,
+        raw_args: &BTreeMap<String, Raw>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Value, &'static str> {
+        let caps = self.capabilities_for_grant(grant);
+        if caps.status && name == self.surface.tool_name("status") {
+            if !raw_args.is_empty() {
+                return Ok(error_payload("invalid_argument", None));
+            }
+            return Ok(self.status_with_grant(grant));
+        }
+        if caps.codeact_read && name == self.surface.tool_name("read") {
+            let mut decoded = Map::with_capacity(raw_args.len());
+            for (k, v) in raw_args {
+                match raw_to_json(v) {
+                    Ok(val) => {
+                        decoded.insert(k.clone(), val);
+                    }
+                    Err(code) => return Ok(error_payload(code, None)),
+                }
+            }
+            return Ok(self.read_with_grant(grant, &decoded, cancel));
+        }
+        if caps.execute() && name == self.surface.tool_name("execute") {
+            return Ok(self.execute_raw_with_grant(grant, raw_args, cancel));
+        }
+        if caps.receipt && name == self.surface.tool_name("receipt") {
+            let mut decoded = Map::with_capacity(raw_args.len());
+            for (k, v) in raw_args {
+                match raw_to_json(v) {
+                    Ok(val) => {
+                        decoded.insert(k.clone(), val);
+                    }
+                    Err(code) => return Ok(error_payload(code, None)),
+                }
+            }
+            return Ok(self.receipt_with_grant(grant, &decoded));
+        }
+        if let Some(op) = self.find_direct_tool_for_caps(&caps, name) {
+            return Ok(self.execute_direct_tool_raw(grant, op, raw_args));
+        }
+        Err("unknown_tool")
     }
 
     /// Dispatch any advertised tool by name under `grant`.
@@ -1430,35 +2217,28 @@ impl BlitzService {
         args: &Map<String, Value>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, &'static str> {
-        if self.surface.expose_status && name == self.surface.tool_name("status") {
-            if !args.is_empty() {
-                return Ok(error_payload("invalid_argument", None));
-            }
-            return Ok(self.status_with_grant(grant));
-        }
-        if name == self.surface.tool_name("read") {
-            return Ok(self.read_with_grant(grant, args, cancel));
-        }
-        if self.execute_enabled() && name == self.surface.tool_name("execute") {
-            return Ok(self.execute_with_grant(grant, args, cancel));
-        }
-        if self.receipt_enabled() && name == self.surface.tool_name("receipt") {
-            return Ok(self.receipt_with_grant(grant, args));
-        }
-        if let Some(op) = self.find_direct_tool(name) {
-            return Ok(self.execute_direct_tool(grant, op, args));
-        }
-        Err("unknown_tool")
+        let raw_bytes = match serde_json::to_vec(&Value::Object(args.clone())) {
+            Ok(b) => b,
+            Err(_) => return Ok(error_payload("invalid_argument", None)),
+        };
+        let raw_args = match parse_raw_json(&raw_bytes) {
+            Ok(Raw::Obj(m)) => m,
+            Ok(_) => return Ok(error_payload("invalid_argument", None)),
+            Err(e) => return Ok(error_payload(e.code, None)),
+        };
+        self.call_tool_raw_with_grant(grant, name, &raw_args, cancel)
     }
 }
 
 /// Transport-neutral synchronous core of the Blitz lean read profile
 /// (backwards-compatible wrapper over [`BlitzService`]).
+#[cfg(feature = "sandbox")]
 #[derive(Clone)]
 pub struct ReadService {
     inner: BlitzService,
 }
 
+#[cfg(feature = "sandbox")]
 impl ReadService {
     pub fn new(
         manifest: Manifest,
@@ -1545,6 +2325,7 @@ pub struct BlitzServer {
 
 #[cfg(feature = "rmcp")]
 impl BlitzServer {
+    #[cfg(feature = "sandbox")]
     pub fn new(
         manifest: Manifest,
         runtime: Runtime,

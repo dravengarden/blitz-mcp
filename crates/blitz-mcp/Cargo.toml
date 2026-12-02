@@ -14,13 +14,14 @@ categories.workspace = true
 
 [features]
 preview = ["blitz-server/preview"]
-default = ["rmcp"]
+default = ["rmcp", "sandbox"]
 rmcp = ["blitz-server/rmcp"]
+sandbox = ["dep:blitz-sandbox", "blitz-server/sandbox"]
 
 [dependencies]
 blitz-core = { version = "0.1.0", path = "../blitz-core" }
 blitz-manifest = { version = "0.1.0", path = "../blitz-manifest" }
-blitz-sandbox = { version = "0.1.0", path = "../blitz-sandbox" }
+blitz-sandbox = { version = "0.1.0", path = "../blitz-sandbox", optional = true }
 blitz-server = { version = "0.1.0", path = "../blitz-server", default-features = false }
 
 [lints]
