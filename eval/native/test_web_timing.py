@@ -23,3 +23,15 @@ class BrowserTimingTest(unittest.TestCase):
             self.assertEqual(report["browser"][0]["mcp_index"], 0)
             self.assertEqual(report["browser"][0]["start_ms"], 100)
             self.assertEqual(report["outside_observed_mcp_ms"], 1000)
+
+    def test_direct_write_discovery_changes_only_instructions(self):
+        from run import REPO
+        from web_case import variant
+
+        plain, settings = variant("direct", "same task", REPO)
+        hinted, hinted_settings = variant("direct-hint", "same task", REPO)
+        self.assertEqual(plain, hinted)
+        self.assertEqual(settings["manifest_sha256"], hinted_settings["manifest_sha256"])
+        self.assertEqual(settings["prompt_sha256"], hinted_settings["prompt_sha256"])
+        self.assertIsNone(settings["instructions_sha256"])
+        self.assertGreater(hinted_settings["hint_bytes"], 0)

@@ -57,6 +57,7 @@ class Case:
     max_tokens: int = LIMIT_TOKENS
     max_updates: int = LIMIT_REQUESTS
     ablation: bool = False
+    write_discovery: bool = False
 
     @property
     def tools(self):
@@ -64,6 +65,10 @@ class Case:
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
         if self.name == "WEB-01":
             base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            if self.write_discovery:
+                read = {"queue_open", "execute", "receipt"}
+                return {BLITZ: base[BLITZ], "hint": base[BLITZ],
+                        "direct": read, "direct-hint": read}
             if self.ablation:
                 base.update(direct={"queue_open", "execute", "receipt"},
                             batch=base[BLITZ], hint=base[BLITZ])
@@ -312,6 +317,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     answer = None
     calls = Counter()
     tool_errors = Counter()
+    write_errors = Counter()
     approval_rejections = 0
     call_kinds = Counter()
     help_topics = Counter()
@@ -363,6 +369,14 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                             started = tool_starts.pop(item["id"], None)
                             structured = (item.get("result") or {}).get("structuredContent") or {}
                             runtime_ms = structured.get("usage", {}).get("elapsed_ms") if isinstance(structured, dict) else None
+                            if item["tool"] == "execute" and isinstance(structured, dict):
+                                payload = structured.get("error") or {}
+                                if isinstance(payload, dict) and payload.get("code"):
+                                    code = payload["code"]
+                                    write_errors[code if code in (
+                                        "invalid_argument", "operation_conflict", "permission_denied",
+                                        "deadline_exceeded", "backend_error", "outcome_unknown"
+                                    ) else "other"] += 1
                             if started is not None:
                                 tool_spans.append((item["tool"], started, time.monotonic(), runtime_ms))
                             if arm != NATIVE and item["tool"] == "read":
@@ -413,6 +427,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         row["seconds"] = round((end or time.monotonic()) - begin, 3)
     row["mcp_calls"] = dict(calls)
     row["mcp_tool_errors"] = dict(tool_errors)
+    row["write_error_codes"] = dict(write_errors)
     row["approval_rejections"] = approval_rejections
     row["blitz_read_kinds"] = dict(call_kinds)
     row["help_topics"] = dict(help_topics)
@@ -457,7 +472,7 @@ def report(records, case=CASES["FS-01"]):
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
-    required = case.tools if case.ablation else (NATIVE, BLITZ)
+    required = case.tools if case.ablation or case.write_discovery else (NATIVE, BLITZ)
     complete = sum(all(arm in arms and arms[arm]["started"] and arms[arm]["outcome"] != "invalid"
                        for arm in required)
                    for arms in pairs.values())
@@ -522,15 +537,17 @@ def main():
     parser.add_argument("--binary", type=Path, default=REPO / "target/debug/blitz-filesystem-bench")
     parser.add_argument("--records", type=Path, default=Path("fs01.jsonl"))
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--ablation", action="store_true", help="Include WEB-01 interface variants")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--ablation", action="store_true", help="Include WEB-01 interface variants")
+    modes.add_argument("--write-discovery", action="store_true", help="Run WEB-01 write discovery variants")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--max-trials", type=int, default=5)
     parser.add_argument("--max-total-tokens", type=int, default=1_300_000)
     parser.add_argument("--order", help="Comma-separated permutation of the case's arms")
     args = parser.parse_args()
-    if args.ablation and args.case != "WEB-01":
-        parser.error("--ablation is specific to WEB-01")
-    case = replace(CASES[args.case], ablation=args.ablation)
+    if (args.ablation or args.write_discovery) and args.case != "WEB-01":
+        parser.error("interface variants are specific to WEB-01")
+    case = replace(CASES[args.case], ablation=args.ablation, write_discovery=args.write_discovery)
     order = None
     if args.order is not None:
         order = args.order.split(",")
@@ -602,7 +619,7 @@ def main():
             active_order = order
             if active_order is None:
                 seed = args.seed + repeat
-                active_order = list(case.tools) if case.ablation else [NATIVE, BLITZ]
+                active_order = list(case.tools) if case.ablation or case.write_discovery else [NATIVE, BLITZ]
                 random.Random(seed).shuffle(active_order)
                 if case.name == "GH-01":
                     active_order.append("compact")

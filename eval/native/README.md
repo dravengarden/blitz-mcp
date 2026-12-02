@@ -369,3 +369,20 @@ with the same task prompt. The direct arm issued 12 execute calls for
 three observed browser submissions. These are individual live results,
 with a fixed order and observed provider cache. They support investigation
 of the interface and agent behavior but no release threshold.
+
+### WEB-01 write discovery follow-up
+
+The direct-read arms have the same manifest and workload prompt. One adds a
+short initialization instruction describing the scope and signature of
+`queue.resolve`, including the operation identifier and explicit revisit.
+The run also repeats canonical Blitz and its queue-topic hint in a different
+order. The record keeps allowlisted execute error codes, when the client
+returns them, without arguments or error text.
+
+```sh
+nix develop -c python3 eval/native/run.py run --case WEB-01 --write-discovery \
+  --order blitz,direct,direct-hint,hint --max-trials 4 \
+  --max-total-tokens 1040000 --records web01-write-discovery.jsonl
+python3 eval/native/run.py report --case WEB-01 --write-discovery \
+  --records web01-write-discovery.jsonl
+```

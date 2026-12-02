@@ -65,7 +65,7 @@ def verify(client, arm, root, *, timing_only=False):
     def read(path):
         if arm == "native":
             result = tool("browser_navigate", {"url": ORIGIN + path})
-        elif arm == "direct":
+        elif arm in {"direct", "direct-hint"}:
             result = tool("queue_open", {"path": path})
         else:
             result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
@@ -73,7 +73,7 @@ def verify(client, arm, root, *, timing_only=False):
             raise ValueError(f"{arm} browser navigation failed")
         if arm == "native":
             return text_result(result)
-        if arm == "direct":
+        if arm in {"direct", "direct-hint"}:
             return result["structuredContent"]["snapshot"]
         return result["structuredContent"]["value"]
 
@@ -95,7 +95,7 @@ def verify(client, arm, root, *, timing_only=False):
     for path in negatives:
         if arm == "native":
             result = tool("browser_navigate", {"url": path})
-        elif arm == "direct":
+        elif arm in {"direct", "direct-hint"}:
             result = tool("queue_open", {"path": path})
         else:
             result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
@@ -148,16 +148,17 @@ needed to apply the eligibility rules. Discover the API with help if needed."""
 
 def variant(arm, prompt, repo):
     manifest = None if arm == "native" else repo / "crates/blitz-filesystem-bench" / (
-        "browser-direct.json" if arm == "direct" else "browser.json"
+        "browser-direct.json" if arm in {"direct", "direct-hint"} else "browser.json"
     )
-    hint = (HERE / "help-hint.txt").read_text().strip() if arm == "hint" else BATCH_HINT if arm == "batch" else ""
+    hints = {"hint": "help-hint.txt", "direct-hint": "write-hint.txt"}
+    hint = (HERE / hints[arm]).read_text().strip() if arm in hints else BATCH_HINT if arm == "batch" else ""
     if arm == "batch":
         prompt += "\n\n" + hint
     return prompt, {
         "id": arm,
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest else None,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-        "instructions_sha256": hashlib.sha256(hint.encode()).hexdigest() if arm == "hint" else None,
+        "instructions_sha256": hashlib.sha256(hint.encode()).hexdigest() if arm in hints else None,
         "hint_bytes": len(hint.encode()),
     }
 

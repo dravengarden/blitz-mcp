@@ -136,7 +136,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if first == "--browser" {
         let variant = args.next().ok_or("browser variant is required")?;
         let manifest = match variant.to_str() {
-            Some("direct") => {
+            Some("direct" | "direct-hint") => {
+                if variant == "direct-hint" {
+                    browser_surface.instructions = Some(
+                        include_str!("../../../eval/native/cases/web01/write-hint.txt")
+                            .trim()
+                            .into(),
+                    );
+                }
                 browser_surface.expose_direct_tools = true;
                 include_bytes!("../browser-direct.json").as_slice()
             }
