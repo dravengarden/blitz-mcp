@@ -443,3 +443,42 @@ nix develop -c python3 eval/native/run.py run --case WEB-01 --help-discovery \
   --records web01-help-live.jsonl
 python3 eval/native/run.py report --case WEB-01 --help-discovery --records web01-help-live.jsonl
 ```
+
+The checked-in [live records](results/web01-help-discovery-live.jsonl) used
+commit `353efea`, Codex CLI 0.173.0 and GPT-6.2 Sol at medium effort. They
+include the original two rounds and a native-first diagnostic round. In the
+second original round, all five native tool calls errored, there were no
+upstream browser spans, and no fixture pages were visited. The underlying
+cause was not captured. The record retains its original grader outcome and
+usage. Repeat the diagnostic round with:
+
+```sh
+nix develop -c python3 eval/native/run.py run --case WEB-01 --help-discovery \
+  --seed 44 --order native,exact-help,blitz --max-trials 3 \
+  --max-total-tokens 780000 --records web01-help-followup.jsonl
+```
+
+Replay the combined records:
+
+```sh
+python3 eval/native/run.py report --case WEB-01 --help-discovery \
+  --records eval/native/results/web01-help-discovery-live.jsonl
+```
+
+| Arm | Verified / started | Total model tokens | Usage updates | MCP calls | Help calls | Median end-to-end time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Official Playwright MCP | 2/3 | 243,744 | 16 | 33 | 0 | 25.067 s |
+| Blitz baseline | 3/3 | 332,788 | 21 | 36 | 6 | 28.655 s |
+| Guided Blitz | 3/3 | 396,309 | 25 | 29 | 3 | 34.143 s |
+
+Guided Blitz used `help: "queue"` once per trial. Baseline Blitz used
+`index` and `queue` once each. Both Blitz arms submitted exactly three
+writes and explicitly verified each one in every trial. In the two rounds
+where all arms succeeded, guided Blitz used 9 MCP calls per trial versus
+12 and 16 for official Playwright MCP. It consumed 126,837 and 178,249
+tokens versus 91,281 and 99,152, and took 34.143 and 36.482 seconds versus
+22.077 and 25.067 seconds. The browser failure is included in the all-trial
+table and excluded from this matched-success comparison. These small-sample
+measurements combine the interface and discovery prompt changes. They
+establish fewer discovery calls in this run and cannot isolate those
+changes or establish a general CodeAct speed or cost advantage.
