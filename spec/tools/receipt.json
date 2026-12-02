@@ -1,0 +1,86 @@
+{
+  "name": "receipt",
+  "description": "Resolve an uncertain execute operation without running code or side effects. unknown never proves failure.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": [
+      "operation"
+    ],
+    "properties": {
+      "operation": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": [
+      "operation",
+      "status",
+      "recorded_at_ms"
+    ],
+    "properties": {
+      "operation": {
+        "type": "string"
+      },
+      "domain": {
+        "type": "string"
+      },
+      "fingerprint": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "committed",
+          "pending",
+          "aborted",
+          "unknown"
+        ]
+      },
+      "value": {},
+      "error": {
+        "type": "object",
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "retry_after_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hint": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "additionalProperties": false
+      },
+      "recorded_at_ms": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "idempotentHint": true
+  }
+}

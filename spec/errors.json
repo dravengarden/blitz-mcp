@@ -89,6 +89,30 @@
       "retryable": false,
       "mcp": "jsonrpc",
       "hint": "Envelope or outer tool invalid."
+    },
+    {
+      "code": "operation_conflict",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Operation ID was already used with different inputs; use a new operation ID or replay exact original inputs."
+    },
+    {
+      "code": "in_flight",
+      "retryable": true,
+      "mcp": "isError",
+      "hint": "Operation is still executing; inspect receipt before retrying."
+    },
+    {
+      "code": "unknown_outcome",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "Outcome is uncertain after dispatch; inspect receipt or re-read state before deciding."
+    },
+    {
+      "code": "confirmation_required",
+      "retryable": false,
+      "mcp": "isError",
+      "hint": "This action requires explicit confirmation under session policy."
     }
   ],
   "rules": [

@@ -94,6 +94,9 @@ const HANDLER_CODES: &[&str] = &[
     "capacity",
     "result_too_large",
     "backend_error",
+    "operation_conflict",
+    "in_flight",
+    "confirmation_required",
 ];
 
 /// Runtime-wide admission state shared by every broker of one runtime:
@@ -266,13 +269,28 @@ pub trait Handler: Send + Sync {
     ) -> Result<Output, HandlerError>;
 }
 
+/// Whether a broker run admits read operations only, or also staged write
+/// actions inside an atomic write transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionMode {
+    ReadOnly,
+    StagedWrite { max_mutations: u32 },
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Stats {
     /// Admitted dispatches (counted at dispatch, including failures).
     pub calls: u64,
+    /// Admitted staged mutation dispatches (zero in ReadOnly mode).
+    pub mutations: u64,
     pub rows: u64,
     pub bytes: u64,
     pub refused: u64,
+    /// Set to `true` in `StagedWrite` mode whenever any call is refused or
+    /// returns an error; prevents commit even if the guest catches the throw.
+    pub tainted: bool,
+    /// First refusal code that tainted a `StagedWrite` run.
+    pub first_refusal: Option<String>,
     /// Dispatches or connections without completion evidence at finish.
     pub unresolved: usize,
 }
@@ -379,6 +397,7 @@ struct Op {
     max_rows: u64,
     max_bytes: u64,
     timeout: Duration,
+    is_mutation: bool,
 }
 
 struct State {
@@ -403,6 +422,7 @@ struct Shared {
     sandbox_secret: Vec<u8>,
     host_secret: Vec<u8>,
     ops: BTreeMap<String, Op>,
+    mode: ExecutionMode,
     grant: Grant,
     run_deadline: Instant,
     state: Mutex<State>,
@@ -437,6 +457,46 @@ pub fn read_ops(m: &Manifest) -> Vec<&blitz_manifest::Operation> {
         .iter()
         .filter(|o| o.kind == Kind::Read)
         .collect()
+}
+
+/// Operations admitted inside a composed staged-write run: every read
+/// operation plus every action marked `staged: true`.
+pub fn staged_write_ops(m: &Manifest) -> Vec<&blitz_manifest::Operation> {
+    m.operations
+        .iter()
+        .filter(|o| o.kind == Kind::Read || o.is_staged_action())
+        .collect()
+}
+
+/// Validate a raw JSON arguments payload against one manifest operation's
+/// strict ingress rules, numeric grammar, and JSON Schema under one bounded
+/// work allowance and deadline.
+pub fn validate_operation_input(
+    op: &blitz_manifest::Operation,
+    raw_args_json: &[u8],
+    deadline: Instant,
+) -> Result<Canon, &'static str> {
+    if !blitz_manifest::literal_star_pointers(op).is_empty() {
+        return Err("runtime_unavailable");
+    }
+    let raw = parse(raw_args_json).map_err(|e| e.code)?;
+    if !matches!(raw, Raw::Obj(_)) {
+        return Err("arguments_not_object");
+    }
+    let numeric = patterns(&op.numeric, "/input");
+    let mut meter = Meter::new(MAX_INPUT_WORK, Some(deadline));
+    let canon = check_input(&raw, &numeric, &mut meter)?;
+    if Instant::now() >= deadline {
+        return Err("deadline_exceeded");
+    }
+    let as_json = to_json(&canon);
+    let schema = instance::validate_metered(&op.input, &as_json, &mut meter);
+    drop(as_json);
+    match schema {
+        Ok(()) => Ok(canon),
+        Err(instance::Error::Stopped(stop)) => Err(stop_code(stop)),
+        Err(instance::Error::Invalid(_)) => Err("invalid_argument"),
+    }
 }
 
 fn grammar(g: &blitz_manifest::Grammar) -> Grammar {
@@ -552,9 +612,43 @@ impl Broker {
         grant: Grant,
         capacity: Arc<Capacity>,
     ) -> std::io::Result<Self> {
+        Self::start_with_mode(
+            path,
+            secrets,
+            manifest,
+            ExecutionMode::ReadOnly,
+            budget,
+            run_deadline,
+            handler,
+            grant,
+            capacity,
+        )
+    }
+
+    /// Serve either read-only operations or staged-write operations of
+    /// `manifest` for one run under `grant`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent per-run input"
+    )]
+    pub fn start_with_mode(
+        path: &Path,
+        secrets: Secrets,
+        manifest: &Manifest,
+        mode: ExecutionMode,
+        budget: RunBudget,
+        run_deadline: Instant,
+        handler: Arc<dyn Handler>,
+        grant: Grant,
+        capacity: Arc<Capacity>,
+    ) -> std::io::Result<Self> {
+        let selected = match mode {
+            ExecutionMode::ReadOnly => read_ops(manifest),
+            ExecutionMode::StagedWrite { .. } => staged_write_ops(manifest),
+        };
         // A grammar behind a literal `*` key would compile as an array
         // wildcard and never apply to that key: refuse to serve it.
-        if read_ops(manifest)
+        if selected
             .iter()
             .any(|o| !blitz_manifest::literal_star_pointers(o).is_empty())
         {
@@ -566,7 +660,7 @@ impl Broker {
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        let ops = read_ops(manifest)
+        let ops = selected
             .into_iter()
             .map(|o| {
                 let op = Op {
@@ -577,6 +671,7 @@ impl Broker {
                     max_rows: o.budgets.max_rows,
                     max_bytes: o.budgets.max_bytes,
                     timeout: Duration::from_millis(o.budgets.timeout_ms),
+                    is_mutation: o.is_staged_action(),
                 };
                 (o.name.clone(), op)
             })
@@ -585,6 +680,7 @@ impl Broker {
             sandbox_secret: secrets.sandbox,
             host_secret: secrets.host,
             ops,
+            mode,
             grant,
             run_deadline,
             state: Mutex::new(State {
@@ -1101,6 +1197,16 @@ enum Checked {
     Refuse(&'static str),
 }
 
+fn note_refusal(st: &mut State, mode: ExecutionMode, code: &str) {
+    st.stats.refused += 1;
+    if matches!(mode, ExecutionMode::StagedWrite { .. }) {
+        st.stats.tainted = true;
+        if st.stats.first_refusal.is_none() {
+            st.stats.first_refusal = Some(code.to_owned());
+        }
+    }
+}
+
 fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, Instant) {
     let early = (accepted + READ_DEADLINE).min(shared.run_deadline);
     // Retire the authenticated call id before any other outcome.
@@ -1109,19 +1215,19 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             return (json!({"error": "runtime_unavailable"}), early);
         };
         if st.seen.contains(&call) {
-            st.stats.refused += 1;
+            note_refusal(&mut st, shared.mode, "call_id_reuse");
             return (json!({"error": "call_id_reuse"}), early);
         }
         if st.seen.len() >= MAX_CALL_IDS {
             st.closed = true;
-            st.stats.refused += 1;
+            note_refusal(&mut st, shared.mode, "capacity");
             return (json!({"error": "capacity"}), early);
         }
         st.seen.insert(call);
     }
     let refuse = |code: &str, deadline: Instant| {
         if let Ok(mut s) = shared.state.lock() {
-            s.stats.refused += 1;
+            note_refusal(&mut s, shared.mode, code);
         }
         (json!({"error": code}), deadline)
     };
@@ -1179,7 +1285,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         };
         // Cheap refusal before waiting for capacity.
         if st.budget.remaining().0 == 0 {
-            st.stats.refused += 1;
+            note_refusal(&mut st, shared.mode, "budget_exhausted");
             return (json!({"error": "budget_exhausted"}), op_deadline);
         }
         // One call of the run at a time (see `MAX_RUN_INFLIGHT`): wait for
@@ -1187,7 +1293,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         loop {
             sweep_run(&mut st);
             if st.closed || Instant::now() >= op_deadline {
-                st.stats.refused += 1;
+                note_refusal(&mut st, shared.mode, "deadline_exceeded");
                 return (json!({"error": "deadline_exceeded"}), op_deadline);
             }
             if st.outstanding < MAX_RUN_INFLIGHT {
@@ -1204,7 +1310,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
                     .min()
                     .is_some_and(|until| *until >= op_deadline);
             if st.forever > 0 || pending_outlasts {
-                st.stats.refused += 1;
+                note_refusal(&mut st, shared.mode, "capacity");
                 return (json!({"error": "capacity"}), op_deadline);
             }
             let wait = op_deadline
@@ -1217,7 +1323,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
         if calls_left == 0 || rows_left == 0 || bytes_left == 0 || st.bytes_closed {
-            st.stats.refused += 1;
+            note_refusal(&mut st, shared.mode, "budget_exhausted");
             return (json!({"error": "budget_exhausted"}), op_deadline);
         }
         // The slot: released below on every refusal, or settled after
@@ -1228,7 +1334,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
     let release = |code: &str| {
         if let Ok(mut st) = shared.state.lock() {
             st.outstanding -= 1;
-            st.stats.refused += 1;
+            note_refusal(&mut st, shared.mode, code);
             shared.idle.notify_all();
         }
         (json!({"error": code}), op_deadline)
@@ -1264,7 +1370,7 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         };
         let refuse_held = |st: &mut State, code: &str| {
             st.outstanding -= 1;
-            st.stats.refused += 1;
+            note_refusal(st, shared.mode, code);
             shared.idle.notify_all();
             (json!({"error": code}), op_deadline)
         };
@@ -1273,6 +1379,12 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         // releases its slot and never reaches dispatch.
         if st.closed || Instant::now() >= op_deadline {
             return refuse_held(&mut st, "deadline_exceeded");
+        }
+        if op.is_mutation
+            && let ExecutionMode::StagedWrite { max_mutations } = shared.mode
+            && st.stats.mutations >= u64::from(max_mutations)
+        {
+            return refuse_held(&mut st, "budget_exhausted");
         }
         let (calls_left, rows_left, bytes_left) = st.budget.remaining();
         let rows = op.max_rows.min(rows_left);
@@ -1287,6 +1399,9 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
         match st.budget.dispatch(rows, bytes) {
             Ok(r) => {
                 st.stats.calls += 1;
+                if op.is_mutation {
+                    st.stats.mutations += 1;
+                }
                 (r, rows, bytes)
             }
             Err(_) => return refuse_held(&mut st, "budget_exhausted"),
@@ -1404,8 +1519,18 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             };
             match checked {
                 Checked::Release(v) if settled => (json!({"value": v}), op_deadline),
-                Checked::Release(_) => (json!({"error": "runtime_unavailable"}), op_deadline),
-                Checked::Refuse(code) => (json!({"error": code}), op_deadline),
+                Checked::Release(_) => {
+                    if let Ok(mut st) = shared.state.lock() {
+                        note_refusal(&mut st, shared.mode, "runtime_unavailable");
+                    }
+                    (json!({"error": "runtime_unavailable"}), op_deadline)
+                }
+                Checked::Refuse(code) => {
+                    if let Ok(mut st) = shared.state.lock() {
+                        note_refusal(&mut st, shared.mode, code);
+                    }
+                    (json!({"error": code}), op_deadline)
+                }
             }
         }
         Err(e) => {
@@ -1446,6 +1571,9 @@ fn serve(call: u64, body: &[u8], accepted: Instant, shared: &Shared) -> (Value, 
             } else {
                 "backend_error"
             };
+            if let Ok(mut st) = shared.state.lock() {
+                note_refusal(&mut st, shared.mode, code);
+            }
             (json!({"error": code}), op_deadline)
         }
     }

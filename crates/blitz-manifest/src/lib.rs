@@ -68,6 +68,35 @@ impl Grammar {
     }
 }
 
+/// Contract metadata for an `action` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionSpec {
+    /// `none` or `idempotent_by_scoped_id`.
+    pub guarantee: String,
+    /// Optional JSON Pointer into `/input` carrying the caller-supplied scoped ID.
+    pub id_field: Option<String>,
+    /// Optional receipt domain (e.g. `calls`, `review`, `preferences`, `memory`).
+    pub domain: Option<String>,
+    /// Whether this action may be invoked inside a composed staged write program
+    /// (`execute({ program, operation })`).
+    pub staged: bool,
+    /// Whether this action requires explicit confirmation / policy approval.
+    pub requires_confirmation: bool,
+    /// Whether this action may settle asynchronously / run long.
+    pub long_running: bool,
+    /// Whether this action triggers effects outside the local store.
+    pub external_effects: bool,
+}
+
+/// Optional direct MCP tool exposure for an operation (zero-code shortcut).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectTool {
+    pub name: String,
+    pub description: Option<String>,
+    pub destructive: bool,
+    pub idempotent: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Operation {
     pub name: String,
@@ -78,7 +107,18 @@ pub struct Operation {
     pub numeric: BTreeMap<String, Grammar>,
     /// `none` or `idempotent_by_scoped_id` for actions.
     pub guarantee: Option<String>,
+    /// Full action contract metadata when `kind == Kind::Action`.
+    pub action: Option<ActionSpec>,
+    /// Optional direct MCP tool shortcut metadata.
+    pub direct_tool: Option<DirectTool>,
     pub budgets: Budgets,
+}
+
+impl Operation {
+    /// Whether this operation is an action callable inside a staged write program.
+    pub fn is_staged_action(&self) -> bool {
+        self.kind == Kind::Action && self.action.as_ref().is_some_and(|a| a.staged)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -232,6 +272,7 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Vec<Problem>> {
 
     let mut operations = Vec::new();
     let mut names = BTreeSet::new();
+    let mut direct_names = BTreeSet::new();
     match obj.get("operations").and_then(Value::as_array) {
         Some(ops) => {
             if ops.len() > 1024 {
@@ -242,6 +283,11 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Vec<Problem>> {
                 if let Some(parsed) = operation(op, &base, &mut c) {
                     if !names.insert(parsed.name.clone()) {
                         c.add(format!("{base}/name"), "duplicate_name");
+                    }
+                    if let Some(dt) = &parsed.direct_tool
+                        && !direct_names.insert(dt.name.clone())
+                    {
+                        c.add(format!("{base}/direct_tool/name"), "duplicate_direct_tool");
                     }
                     operations.push(parsed);
                 }
@@ -282,6 +328,7 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
                 | "scope"
                 | "budgets"
                 | "action"
+                | "direct_tool"
         ) {
             c.add(format!("{base}/{}", esc(key)), "unknown_field");
         }
@@ -399,7 +446,7 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
     }
 
     // Action contract.
-    let guarantee = match (kind, o.get("action")) {
+    let action_spec = match (kind, o.get("action")) {
         (Kind::Read, Some(_)) => {
             c.add(format!("{base}/action"), "action_on_read");
             None
@@ -411,6 +458,17 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
         (Kind::Read, None) => None,
         (Kind::Action, Some(a)) => action(a, &format!("{base}/action"), &seen, c),
     };
+    let guarantee = action_spec.as_ref().map(|a| a.guarantee.clone());
+
+    let direct_tool = o.get("direct_tool").and_then(|dt| {
+        parse_direct_tool(
+            dt,
+            &format!("{base}/direct_tool"),
+            kind,
+            guarantee.as_deref(),
+            c,
+        )
+    });
 
     Some(Operation {
         name: name.to_owned(),
@@ -420,7 +478,84 @@ fn operation(op: &Value, base: &str, c: &mut Checker) -> Option<Operation> {
         output: output.clone(),
         numeric,
         guarantee,
+        action: action_spec,
+        direct_tool,
         budgets,
+    })
+}
+
+fn valid_tool_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || matches!(*x, b'_' | b'-'))
+}
+
+fn valid_domain_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|x| {
+            x.is_ascii_lowercase() || x.is_ascii_digit() || matches!(*x, b'_' | b'.' | b'-')
+        })
+}
+
+fn parse_direct_tool(
+    v: &Value,
+    base: &str,
+    kind: Kind,
+    guarantee: Option<&str>,
+    c: &mut Checker,
+) -> Option<DirectTool> {
+    let Some(o) = v.as_object() else {
+        c.add(base, "not_object");
+        return None;
+    };
+    for key in o.keys() {
+        if !matches!(
+            key.as_str(),
+            "name" | "description" | "destructive" | "idempotent"
+        ) {
+            c.add(format!("{base}/{}", esc(key)), "unknown_field");
+        }
+    }
+    let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+    if !valid_tool_name(name) {
+        c.add(format!("{base}/name"), "invalid_name");
+    }
+    let description = match o.get("description") {
+        None => None,
+        Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= 512 => Some(s.clone()),
+        Some(_) => {
+            c.add(format!("{base}/description"), "invalid_description");
+            None
+        }
+    };
+    let destructive = match o.get("destructive") {
+        None => kind == Kind::Action,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            c.add(format!("{base}/destructive"), "invalid_type");
+            kind == Kind::Action
+        }
+    };
+    let default_idem = kind == Kind::Read || guarantee == Some("idempotent_by_scoped_id");
+    let idempotent = match o.get("idempotent") {
+        None => default_idem,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            c.add(format!("{base}/idempotent"), "invalid_type");
+            default_idem
+        }
+    };
+    Some(DirectTool {
+        name: name.to_owned(),
+        description,
+        destructive,
+        idempotent,
     })
 }
 
@@ -429,22 +564,40 @@ fn action(
     base: &str,
     seen: &BTreeMap<String, &'static str>,
     c: &mut Checker,
-) -> Option<String> {
+) -> Option<ActionSpec> {
     let Some(o) = a.as_object() else {
         c.add(base, "not_object");
         return None;
     };
-    for flag in ["requires_confirmation", "long_running", "external_effects"] {
+    let bool_flag = |flag: &str, c: &mut Checker| -> bool {
         match o.get(flag) {
-            None | Some(Value::Bool(false)) => {}
-            Some(_) => c.add(format!("{base}/{flag}"), "unsupported_in_v1"),
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                c.add(format!("{base}/{flag}"), "invalid_type");
+                false
+            }
         }
-    }
+    };
+    let requires_confirmation = bool_flag("requires_confirmation", c);
+    let long_running = bool_flag("long_running", c);
+    let external_effects = bool_flag("external_effects", c);
+    let staged = bool_flag("staged", c);
+    let domain = match o.get("domain") {
+        None => None,
+        Some(Value::String(d)) if valid_domain_name(d) => Some(d.clone()),
+        Some(_) => {
+            c.add(format!("{base}/domain"), "invalid_domain");
+            None
+        }
+    };
     for key in o.keys() {
         if !matches!(
             key.as_str(),
             "guarantee"
                 | "id_field"
+                | "domain"
+                | "staged"
                 | "requires_confirmation"
                 | "long_running"
                 | "external_effects"
@@ -453,16 +606,36 @@ fn action(
         }
     }
     let guarantee = o.get("guarantee").and_then(Value::as_str).unwrap_or("");
+    let mut id_field = None;
     match guarantee {
-        "none" => {}
+        "none" => {
+            if let Some(f) = o.get("id_field") {
+                match f.as_str() {
+                    Some(field) if seen.get(field) == Some(&"string") => {
+                        id_field = Some(field.to_owned());
+                    }
+                    _ => c.add(format!("{base}/id_field"), "id_field_not_string_input"),
+                }
+            }
+        }
         "idempotent_by_scoped_id" => match o.get("id_field").and_then(Value::as_str) {
-            Some(field) if seen.get(field) == Some(&"string") => {}
+            Some(field) if seen.get(field) == Some(&"string") => {
+                id_field = Some(field.to_owned());
+            }
             Some(_) => c.add(format!("{base}/id_field"), "id_field_not_string_input"),
             None => c.add(format!("{base}/id_field"), "missing"),
         },
         _ => c.add(format!("{base}/guarantee"), "invalid_guarantee"),
     }
-    Some(guarantee.to_owned())
+    Some(ActionSpec {
+        guarantee: guarantee.to_owned(),
+        id_field,
+        domain,
+        staged,
+        requires_confirmation,
+        long_running,
+        external_effects,
+    })
 }
 
 /// Walk a schema, check the supported subset, and record the primitive kind
@@ -672,10 +845,19 @@ pub fn declarations(m: &Manifest) -> String {
     ts::declarations(m, None)
 }
 
+/// Program-facing TypeScript declarations for composed write programs (read
+/// operations plus actions marked `staged: true`).
+pub fn write_declarations(m: &Manifest) -> String {
+    ts::write_declarations(m, None)
+}
+
+/// Complete TypeScript SDK document suitable for `<server>://sdk/v1`.
+pub fn sdk_document(m: &Manifest) -> String {
+    ts::sdk_document(m)
+}
+
 /// Help document: an index of topics plus, per topic, the declarations of its
-/// read operations and describe-only entries for its actions. Actions are
-/// listed separately so the runtime can filter them by grant; they are never
-/// callable from programs.
+/// read operations and entries for its actions.
 pub fn help(m: &Manifest) -> Value {
     let mut topics: BTreeMap<String, Vec<&Operation>> = BTreeMap::new();
     for op in &m.operations {
@@ -698,7 +880,7 @@ pub fn help(m: &Manifest) -> Value {
             .iter()
             .filter(|o| o.kind == Kind::Action)
             .map(|o| {
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "name": o.name,
                     "summary": o.summary,
                     "arguments": ts::render(&o.input),
@@ -708,13 +890,47 @@ pub fn help(m: &Manifest) -> Value {
                     } else {
                         "never retry after outcome unknown; re-read state and decide"
                     },
-                })
+                });
+                if let Some(a) = &o.action
+                    && let Some(map) = entry.as_object_mut()
+                {
+                    if let Some(domain) = &a.domain {
+                        map.insert("domain".into(), serde_json::json!(domain));
+                    }
+                    if a.staged {
+                        map.insert("staged".into(), serde_json::json!(true));
+                    }
+                    if a.requires_confirmation {
+                        map.insert("requires_confirmation".into(), serde_json::json!(true));
+                    }
+                    if a.long_running {
+                        map.insert("long_running".into(), serde_json::json!(true));
+                    }
+                    if a.external_effects {
+                        map.insert("external_effects".into(), serde_json::json!(true));
+                    }
+                }
+                if let Some(dt) = &o.direct_tool
+                    && let Some(map) = entry.as_object_mut()
+                {
+                    map.insert("direct_tool".into(), serde_json::json!(dt.name));
+                }
+                entry
             })
             .collect();
-        body.insert(
-            t.clone(),
-            serde_json::json!({ "declarations": ts::declarations(m, Some(t)), "actions": actions }),
-        );
+        let mut topic_obj = serde_json::json!({
+            "declarations": ts::declarations(m, Some(t)),
+            "actions": actions,
+        });
+        if ops.iter().any(|o| o.is_staged_action())
+            && let Some(map) = topic_obj.as_object_mut()
+        {
+            map.insert(
+                "write_declarations".into(),
+                serde_json::json!(ts::write_declarations(m, Some(t))),
+            );
+        }
+        body.insert(t.clone(), topic_obj);
     }
     serde_json::json!({ "revision": m.revision, "index": index, "topics": body })
 }

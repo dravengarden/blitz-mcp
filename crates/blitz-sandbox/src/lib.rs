@@ -14,6 +14,7 @@
 
 pub mod b64;
 pub mod broker;
+pub mod pool;
 pub mod runtime;
 pub mod seccomp;
 pub mod supervisor;

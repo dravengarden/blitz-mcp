@@ -2,10 +2,12 @@
 
 Guidance for coding agents working in this repository.
 
-- Current phase: P0 (specification, schemas, vectors, spike preregistration).
-  Read `docs/profile/v1.md`, `docs/adr/` and `docs/roadmap.md` first.
-- v1 is read-path only. Do not add write-safety, idempotency or exactly-once
-  claims outside `docs/writes/`.
+- Blitz MCP provides a complete, token-frugal MCP toolkit covering:
+  - Read-only CodeAct (`read` + revisioned `help`)
+  - Single-action idempotent writes (`execute({ action, arguments, operation })`)
+  - Composed atomic staged-write transactions (`execute({ program, operation })` with taint-on-refusal)
+  - Read-only operation receipt resolution (`receipt({ operation, domain? })`)
+  - Manifest-declared direct shortcut tools, SDK resources, concurrent pooled sandboxes (`RuntimePool`), and dual-era MCP (`2026-07-28` + legacy)
 - Keep the repository free of private infrastructure details, credentials,
   real transcripts and non-synthetic datasets.
 - Pin dependencies exactly. Preview features belong behind the `next` channel

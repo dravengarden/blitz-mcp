@@ -1,23 +1,67 @@
 {
   "name": "execute",
-  "description": "Perform one registered action. No idempotency: on outcome unknown, do not retry automatically; re-read state and decide.",
+  "description": "Perform one scoped action or one atomic staged-write TS/JS program. Supply a stable operation ID for idempotent replay and receipt resolution.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "required": [
-      "action",
-      "arguments"
-    ],
-    "properties": {
-      "action": {
-        "type": "string",
-        "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+    "oneOf": [
+      {
+        "required": [
+          "action",
+          "arguments"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+          },
+          "arguments": {
+            "type": "object"
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
       },
-      "arguments": {
-        "type": "object"
+      {
+        "required": [
+          "program",
+          "operation"
+        ],
+        "properties": {
+          "program": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "language": {
+            "enum": [
+              "ts",
+              "js"
+            ]
+          },
+          "format": {
+            "enum": [
+              "body",
+              "module"
+            ]
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000
+          }
+        },
+        "additionalProperties": false
       }
-    },
-    "additionalProperties": false
+    ]
   },
   "outputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -30,10 +74,27 @@
         "enum": [
           "done",
           "rejected",
+          "pending",
           "unknown"
         ]
       },
       "value": {},
+      "receipt": {
+        "type": "object"
+      },
+      "logs": {
+        "type": "string",
+        "maxLength": 4096
+      },
+      "usage": {
+        "type": "object"
+      },
+      "operation": {
+        "type": "string"
+      },
+      "domain": {
+        "type": "string"
+      },
       "error": {
         "type": "object",
         "required": [
@@ -63,6 +124,7 @@
   },
   "annotations": {
     "readOnlyHint": false,
-    "idempotentHint": false
+    "destructiveHint": true,
+    "idempotentHint": true
   }
 }

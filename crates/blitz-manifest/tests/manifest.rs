@@ -141,26 +141,67 @@ fn names_must_be_valid_unique_and_not_reserved() {
 }
 
 #[test]
-fn v1_action_contract_is_enforced() {
+fn action_and_direct_tool_contracts_are_enforced() {
     let mut op = read_op(
         "x.act",
         json!({"type": "object", "properties": {"id": {"type": "string"}}}),
         json!({}),
     );
     op["kind"] = json!("action");
-    let mut confirm = op.clone();
-    confirm["action"] = json!({"guarantee": "none", "requires_confirmation": true});
-    assert!(codes(&with_op(confirm)).contains(&"unsupported_in_v1"));
+    let mut full = op.clone();
+    full["action"] = json!({
+        "guarantee": "idempotent_by_scoped_id",
+        "id_field": "/input/id",
+        "domain": "calls",
+        "staged": true,
+        "requires_confirmation": true,
+        "long_running": true,
+        "external_effects": true
+    });
+    full["direct_tool"] = json!({
+        "name": "x_act",
+        "description": "Direct action shortcut",
+        "destructive": true,
+        "idempotent": true
+    });
+    assert_eq!(codes(&with_op(full.clone())), Vec::<&str>::new());
+
+    let parsed = blitz_manifest::parse(with_op(full.clone()).to_string().as_bytes()).unwrap();
+    // Read declarations never include actions (even staged ones).
+    assert!(!blitz_manifest::declarations(&parsed).contains("function act("));
+    // Write declarations include read operations plus staged actions, never unstaged actions.
+    let write_dts = blitz_manifest::write_declarations(&parsed);
+    assert!(write_dts.contains("function act("));
+    assert!(!write_dts.contains("function note("));
+    let sdk = blitz_manifest::sdk_document(&parsed);
+    assert!(sdk.contains("[staged write]"));
+    assert!(sdk.contains("domain=calls"));
+    assert!(sdk.contains("requires_confirmation"));
+    assert!(sdk.contains("long_running"));
+
+    let mut bad_domain = op.clone();
+    bad_domain["action"] = json!({"guarantee": "none", "domain": "BAD DOMAIN"});
+    assert!(codes(&with_op(bad_domain)).contains(&"invalid_domain"));
+
     let mut no_id = op.clone();
     no_id["action"] = json!({"guarantee": "idempotent_by_scoped_id"});
     assert!(codes(&with_op(no_id)).contains(&"missing"));
+
     let mut ok = op.clone();
     ok["action"] = json!({"guarantee": "idempotent_by_scoped_id", "id_field": "/input/id"});
     assert!(codes(&with_op(ok)).is_empty());
+
     let mut read_with_action = read_op("x.r", json!({"type": "object"}), json!({}));
     read_with_action["action"] = json!({"guarantee": "none"});
     assert!(codes(&with_op(read_with_action)).contains(&"action_on_read"));
     assert!(codes(&with_op(op)).contains(&"missing"));
+
+    // Duplicate direct_tool names are rejected.
+    let mut dup = with_op(full);
+    let mut op2 = read_op("x.other", json!({"type": "object"}), json!({}));
+    op2["direct_tool"] = json!({"name": "x_act"});
+    dup["operations"].as_array_mut().unwrap().push(op2);
+    assert!(codes(&dup).contains(&"duplicate_direct_tool"));
 }
 
 #[test]

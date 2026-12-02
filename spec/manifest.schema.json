@@ -47,7 +47,7 @@
         "decimal_string",
         "id_string"
       ],
-      "description": "int53: JSON integer within ±(2^53−1), no fraction or exponent; decimal_string: string matching ^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$; id_string: opaque string ≤128 bytes. Protocol-defined numbers (e.g. MCP progress) follow the MCP spec and are not declared in v1 operation manifests."
+      "description": "int53: JSON integer within \u00b1(2^53\u22121), no fraction or exponent; decimal_string: string matching ^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$; id_string: opaque string \u2264128 bytes. Protocol-defined numbers (e.g. MCP progress) follow the MCP spec and are not declared in v1 operation manifests."
     },
     "operation": {
       "type": "object",
@@ -85,7 +85,7 @@
         },
         "numeric": {
           "type": "object",
-          "description": "JSON Pointer (into input or output, prefixed /input or /output) → grammar. Every number-valued field must be listed.",
+          "description": "JSON Pointer (into input or output, prefixed /input or /output) \u2192 grammar. Every number-valued field must be listed.",
           "propertyNames": {
             "pattern": "^/(input|output)(/[^/]*)*$"
           },
@@ -155,13 +155,50 @@
               "description": "JSON Pointer of the caller-supplied immutable scoped ID; required when guarantee is idempotent_by_scoped_id"
             },
             "requires_confirmation": {
-              "const": false
+              "type": "boolean",
+              "default": false
             },
             "long_running": {
-              "const": false
+              "type": "boolean",
+              "default": false
             },
             "external_effects": {
-              "const": false
+              "type": "boolean",
+              "default": false
+            },
+            "domain": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_.-]{0,63}$",
+              "description": "Optional receipt domain for receipt lookup and policy grouping."
+            },
+            "staged": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, this action is callable inside composed staged-transaction execute({program, operation}) runs."
+            }
+          }
+        },
+        "direct_tool": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "destructive": {
+              "type": "boolean"
+            },
+            "idempotent": {
+              "type": "boolean"
             }
           }
         }

@@ -25,6 +25,11 @@
               "body",
               "module"
             ]
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000
           }
         },
         "additionalProperties": false

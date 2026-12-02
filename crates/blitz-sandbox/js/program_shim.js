@@ -263,7 +263,17 @@ export default {
       const mod = await import("./program.js");
       const program = mod && mod.default;
       if (typeof program !== "function") throw new Reject("program_error", null);
-      const value = await program({ api: buildApi(env) });
+      const api = buildApi(env);
+      const ctx = { api };
+      if (manifest.exposeTopLevel) {
+        for (const k of keysOf(api)) {
+          if (k !== "api" && !Object.hasOwn(ctx, k)) ctx[k] = api[k];
+        }
+      }
+      if (typeof manifest.apiAlias === "string" && manifest.apiAlias.length > 0 && manifest.apiAlias !== "api") {
+        ctx[manifest.apiAlias] = api;
+      }
+      const value = await program(ctx);
       const logs = logger.finish();
       const body = logs.length > 0
         ? { ok: true, value: value === undefined ? null : value, logs }

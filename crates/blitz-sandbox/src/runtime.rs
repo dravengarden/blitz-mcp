@@ -32,7 +32,8 @@ use serde_json::{Value, json};
 
 use crate::b64;
 use crate::broker::{
-    Broker, CallContext, Capacity, Handler, HandlerError, Output, Settlement, Stats, read_ops,
+    Broker, CallContext, Capacity, ExecutionMode, Grant, Handler, HandlerError, Output, Settlement,
+    Stats, read_ops, staged_write_ops,
 };
 use crate::supervisor::{MAX_HORIZON, ToolClosure, monotonic_ns, resolve_tool_closure};
 
@@ -90,6 +91,9 @@ const PUBLIC_CODES: &[&str] = &[
     "invalid_utf8",
     "malformed_json",
     "non_json_constant",
+    "operation_conflict",
+    "in_flight",
+    "confirmation_required",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +141,27 @@ impl Tools {
     }
 }
 
+/// Transactional session for a composed staged-write program (`execute` with
+/// `program` + `operation`).
+///
+/// The broker routes all read and `staged: true` action calls to `handler()`.
+/// On clean, untainted, within-deadline completion, `Runtime` calls `commit()`
+/// exactly once; on any refusal, taint, timeout, cancellation, or program error
+/// (even if caught by guest JS), `Runtime` calls `abort()` and discards all
+/// staged mutations.
+pub trait WriteSession: Send + Sync {
+    /// Handler serving read operations and staging write actions for this run.
+    fn handler(&self) -> Arc<dyn Handler>;
+
+    /// Atomically commit all staged mutations, re-checking the grant epoch.
+    /// May return a transformed final value (for example suppressing forgotten
+    /// record bodies or attaching commit metadata).
+    fn commit(&self, grant: &Grant, value: Value) -> Result<Value, HandlerError>;
+
+    /// Discard all staged mutations and close the session.
+    fn abort(&self, reason: &str);
+}
+
 #[derive(Debug, Clone)]
 pub struct RunLimits {
     /// One absolute budget covering checking/compilation and execution.
@@ -146,6 +171,13 @@ pub struct RunLimits {
     pub rows: u64,
     pub bytes: u64,
     pub max_output: usize,
+    /// Maximum staged mutation calls admitted in one `StagedWrite` run.
+    pub max_mutations: u32,
+    /// Optional alias bound alongside `api` in guest program context (e.g. `"cowboy"`).
+    pub api_alias: Option<String>,
+    /// When `true`, also expose top-level manifest namespaces alongside `api`
+    /// (e.g. `async ({ memory }) => ...`).
+    pub expose_top_level: bool,
 }
 
 impl Default for RunLimits {
@@ -157,6 +189,9 @@ impl Default for RunLimits {
             rows: 10_000,
             bytes: 1 << 20,
             max_output: 16 * 1024,
+            max_mutations: 8,
+            api_alias: None,
+            expose_top_level: false,
         }
     }
 }
@@ -640,7 +675,7 @@ fn declared_paths(m: &Manifest) -> BTreeSet<String> {
         }
     }
     let mut out = BTreeSet::new();
-    for o in read_ops(m) {
+    for o in staged_write_ops(m) {
         walk(&o.input, "/input", &mut out);
     }
     out
@@ -799,6 +834,11 @@ impl Runtime {
     /// The runtime-wide backend capacity, for [`Runtime::start_shared`].
     pub fn capacity(&self) -> Arc<Capacity> {
         self.capacity.clone()
+    }
+
+    /// Whether the underlying supervisor link is still live and usable.
+    pub fn healthy(&self) -> bool {
+        !self.sup.broken && self.sup.requests.is_some()
     }
 
     /// Positive evidence that the filter is in force inside the sandbox: the
@@ -1084,17 +1124,139 @@ impl Runtime {
         format: Format,
         manifest: &Manifest,
         handler: Arc<dyn Handler>,
-        grant: &crate::broker::Grant,
+        grant: &Grant,
         limits: &RunLimits,
         cancel: Option<&AtomicBool>,
     ) -> Outcome {
+        let (outcome, _stats) = self.run_internal(
+            program,
+            language,
+            format,
+            manifest,
+            ExecutionMode::ReadOnly,
+            handler,
+            grant,
+            limits,
+            cancel,
+        );
+        outcome
+    }
+
+    /// Run one composed staged-write program in the given [`Format`] against
+    /// `session`, committing atomically only on clean, untainted completion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_write_program(
+        &mut self,
+        program: &str,
+        language: &str,
+        format: Format,
+        manifest: &Manifest,
+        session: &dyn WriteSession,
+        grant: &Grant,
+        limits: &RunLimits,
+    ) -> Outcome {
+        self.run_write_program_with_cancel(
+            program, language, format, manifest, session, grant, limits, None,
+        )
+    }
+
+    /// Run one composed staged-write program with cooperative cancellation.
+    ///
+    /// Security invariant: if any broker call was refused or errored during
+    /// execution (`stats.tainted`), the transaction is aborted even if guest
+    /// JavaScript caught the exception and returned normally.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_write_program_with_cancel(
+        &mut self,
+        program: &str,
+        language: &str,
+        format: Format,
+        manifest: &Manifest,
+        session: &dyn WriteSession,
+        grant: &Grant,
+        limits: &RunLimits,
+        cancel: Option<&AtomicBool>,
+    ) -> Outcome {
+        let (outcome, stats) = self.run_internal(
+            program,
+            language,
+            format,
+            manifest,
+            ExecutionMode::StagedWrite {
+                max_mutations: limits.max_mutations,
+            },
+            session.handler(),
+            grant,
+            limits,
+            cancel,
+        );
+        if stats.tainted {
+            let raw_code = stats.first_refusal.as_deref().unwrap_or("program_error");
+            let code = if PUBLIC_CODES.contains(&raw_code) {
+                raw_code
+            } else {
+                "program_error"
+            };
+            session.abort(code);
+            return err(code, None);
+        }
+        match outcome {
+            Outcome::Value {
+                value,
+                logs,
+                calls,
+                bytes,
+                elapsed,
+            } => match session.commit(grant, value) {
+                Ok(committed) => {
+                    if committed.to_string().len() > limits.max_output {
+                        return err("result_too_large", None);
+                    }
+                    Outcome::Value {
+                        value: committed,
+                        logs,
+                        calls,
+                        bytes,
+                        elapsed,
+                    }
+                }
+                Err(e) => {
+                    let code = if PUBLIC_CODES.contains(&e.code.as_str()) {
+                        e.code.as_str()
+                    } else {
+                        "backend_error"
+                    };
+                    session.abort(code);
+                    err(code, None)
+                }
+            },
+            Outcome::Error { code, path } => {
+                session.abort(&code);
+                Outcome::Error { code, path }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_internal(
+        &mut self,
+        program: &str,
+        language: &str,
+        format: Format,
+        manifest: &Manifest,
+        mode: ExecutionMode,
+        handler: Arc<dyn Handler>,
+        grant: &Grant,
+        limits: &RunLimits,
+        cancel: Option<&AtomicBool>,
+    ) -> (Outcome, Stats) {
         let started = Instant::now();
         // The shared horizon is enforced before anything waits on it.
         if limits.timeout > MAX_HORIZON
             || program.len() > MAX_SOURCE
             || !matches!(language, "js" | "ts")
         {
-            return err("invalid_argument", None);
+            return (err("invalid_argument", None), Stats::default());
         }
         // Validated before any stage starts; leave room for JSON-escaped logs
         // (up to 4 KiB raw, worst-case 6x escaped) plus envelope framing,
@@ -1103,7 +1265,7 @@ impl Runtime {
             c.checked_add(64 * 1024)
                 .is_some_and(|t| t <= crate::supervisor::MAX_OUTPUT)
         }) else {
-            return err("invalid_argument", None);
+            return (err("invalid_argument", None), Stats::default());
         };
         // One absolute deadline for the whole run, computed exactly once.
         let deadline_ns = monotonic_ns().saturating_add(limits.timeout.as_nanos() as u64);
@@ -1114,22 +1276,50 @@ impl Runtime {
             random_hex(32),
             random_hex(16),
         ) else {
-            return err("runtime_unavailable", None);
+            return (err("runtime_unavailable", None), Stats::default());
         };
         sweep_stale_runs(&self.root);
         let dir = self.root.join(name);
         let Some(guard) = RunDir::create(dir.clone()) else {
-            return err("runtime_unavailable", None);
+            return (err("runtime_unavailable", None), Stats::default());
         };
         let (code, sock) = (dir.join("code"), dir.join("sock"));
         for d in [&code, &sock] {
             if std::fs::DirBuilder::new().mode(0o700).create(d).is_err() {
-                return err("runtime_unavailable", None);
+                return (err("runtime_unavailable", None), Stats::default());
             }
         }
         // Syntax check (JS) or type stripping (TS) inside the containment.
         let body = match format {
-            Format::Body => format!("export default async ({{ api }}) => {{\n{program}\n}};\n"),
+            Format::Body => {
+                let mut destruct = vec!["api".to_owned()];
+                if limits.expose_top_level {
+                    let mut top = BTreeSet::new();
+                    let ops_for_wrap = match mode {
+                        ExecutionMode::ReadOnly => read_ops(manifest),
+                        ExecutionMode::StagedWrite { .. } => staged_write_ops(manifest),
+                    };
+                    for o in ops_for_wrap {
+                        if let Some(ns) = o.name.split('.').next()
+                            && ns != "api"
+                        {
+                            top.insert(ns.to_owned());
+                        }
+                    }
+                    destruct.extend(top);
+                }
+                if let Some(alias) = &limits.api_alias
+                    && !alias.is_empty()
+                    && alias != "api"
+                    && !destruct.iter().any(|d| d == alias)
+                {
+                    destruct.push(alias.clone());
+                }
+                format!(
+                    "export default async ({{ {} }}) => {{\n{program}\n}};\n",
+                    destruct.join(", ")
+                )
+            }
             Format::Module => program.to_owned(),
         };
         let argv = self.bwrap(
@@ -1156,10 +1346,10 @@ impl Runtime {
                 .and_then(|b| String::from_utf8(b).ok())
             {
                 Some(js) => js,
-                None => return err("runtime_unavailable", None),
+                None => return (err("runtime_unavailable", None), Stats::default()),
             },
-            Some("deadline") => return err("deadline_exceeded", None),
-            Some("output_too_large") => return err("program_error", None),
+            Some("deadline") => return (err("deadline_exceeded", None), Stats::default()),
+            Some("output_too_large") => return (err("program_error", None), Stats::default()),
             // Only a genuine compiler diagnostic is the program's fault;
             // setup, signal and transport failures are infrastructure.
             Some("failed") => {
@@ -1168,18 +1358,25 @@ impl Runtime {
                 let compiler_error = v["exit"] == json!(1)
                     && v["signal"].is_null()
                     && String::from_utf8_lossy(&diag).contains("[ERROR]");
-                return err(
-                    if compiler_error {
-                        "program_error"
-                    } else {
-                        "runtime_unavailable"
-                    },
-                    None,
+                return (
+                    err(
+                        if compiler_error {
+                            "program_error"
+                        } else {
+                            "runtime_unavailable"
+                        },
+                        None,
+                    ),
+                    Stats::default(),
                 );
             }
-            _ => return err("runtime_unavailable", None),
+            _ => return (err("runtime_unavailable", None), Stats::default()),
         };
-        let reads: Vec<Value> = read_ops(manifest)
+        let selected_ops = match mode {
+            ExecutionMode::ReadOnly => read_ops(manifest),
+            ExecutionMode::StagedWrite { .. } => staged_write_ops(manifest),
+        };
+        let reads: Vec<Value> = selected_ops
             .iter()
             .map(|o| {
                 let numeric: serde_json::Map<String, Value> = o
@@ -1203,7 +1400,15 @@ impl Runtime {
             ("gateway.js", GATEWAY.to_owned()),
             ("runner.js", RUNNER.to_owned()),
             ("program.js", js),
-            ("operations.json", json!({"operations": reads}).to_string()),
+            (
+                "operations.json",
+                json!({
+                    "operations": reads,
+                    "apiAlias": limits.api_alias,
+                    "exposeTopLevel": limits.expose_top_level,
+                })
+                .to_string(),
+            ),
             (
                 "config.capnp",
                 config(&sandbox_secret, &host_secret, &nonce, envelope_cap),
@@ -1211,18 +1416,19 @@ impl Runtime {
         ];
         for (name, content) in files {
             if write_private(&code.join(name), &content).is_err() {
-                return err("runtime_unavailable", None);
+                return (err("runtime_unavailable", None), Stats::default());
             }
         }
         let budget = RunBudget::new(limits.calls, limits.rows, limits.bytes);
         let socket = sock.join("b");
-        let broker = match Broker::start(
+        let broker = match Broker::start_with_mode(
             &socket,
             Secrets {
                 sandbox: sandbox_secret.into_bytes(),
                 host: host_secret.into_bytes(),
             },
             manifest,
+            mode,
             budget,
             deadline,
             handler,
@@ -1230,7 +1436,7 @@ impl Runtime {
             self.capacity.clone(),
         ) {
             Ok(b) => b,
-            Err(_) => return err("runtime_unavailable", None),
+            Err(_) => return (err("runtime_unavailable", None), Stats::default()),
         };
         let mut binds = vec![
             (code.clone(), "/run/blitz"),
@@ -1263,14 +1469,14 @@ impl Runtime {
         drop(guard);
         // Unfinished handler work means usage is not final: never publish.
         if stats.unresolved > 0 {
-            return err("runtime_unavailable", None);
+            return (err("runtime_unavailable", None), stats);
         }
         let outcome = finish_outcome(&v, &nonce, envelope_cap, limits, manifest, &stats, started);
         // The single absolute deadline (and cancellation), re-checked immediately before release.
         if Instant::now() >= deadline || cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-            return err("deadline_exceeded", None);
+            return (err("deadline_exceeded", None), stats);
         }
-        outcome
+        (outcome, stats)
     }
 }
 

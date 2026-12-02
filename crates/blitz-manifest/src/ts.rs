@@ -4,18 +4,20 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::{Kind, Manifest};
+use crate::{Kind, Manifest, Operation};
 
-/// Render `declare namespace api { ... }` for read operations, optionally
-/// restricted to one top-level topic.
-pub fn declarations(m: &Manifest, topic: Option<&str>) -> String {
+fn render_ops<'a>(
+    ops: impl Iterator<Item = &'a Operation>,
+    topic: Option<&str>,
+    annotate_staged: bool,
+) -> String {
     #[derive(Default)]
     struct Ns {
         children: BTreeMap<String, Ns>,
         functions: Vec<String>,
     }
     let mut root = Ns::default();
-    for op in m.operations.iter().filter(|o| o.kind == Kind::Read) {
+    for op in ops {
         let segments: Vec<&str> = op.name.split('.').collect();
         if topic.is_some_and(|t| segments[0] != t) {
             continue;
@@ -24,9 +26,14 @@ pub fn declarations(m: &Manifest, topic: Option<&str>) -> String {
         for seg in &segments[..segments.len() - 1] {
             node = node.children.entry((*seg).to_owned()).or_default();
         }
+        let summary = if annotate_staged && op.is_staged_action() {
+            format!("[staged write] {}", op.summary.replace("*/", "* /"))
+        } else {
+            op.summary.replace("*/", "* /")
+        };
         node.functions.push(format!(
             "/** {} */\nfunction {}(input: {}): Promise<{}>;",
-            op.summary.replace("*/", "* /"),
+            summary,
             segments[segments.len() - 1],
             render(&op.input),
             render(&op.output)
@@ -50,6 +57,88 @@ pub fn declarations(m: &Manifest, topic: Option<&str>) -> String {
     let mut out = String::from("declare namespace api {\n");
     emit(&root, 1, &mut out);
     out.push_str("}\n");
+    out
+}
+
+/// Render `declare namespace api { ... }` for read operations, optionally
+/// restricted to one top-level topic.
+pub fn declarations(m: &Manifest, topic: Option<&str>) -> String {
+    render_ops(
+        m.operations.iter().filter(|o| o.kind == Kind::Read),
+        topic,
+        false,
+    )
+}
+
+/// Render `declare namespace api { ... }` for composed write programs: read
+/// operations plus actions with `staged: true`.
+pub fn write_declarations(m: &Manifest, topic: Option<&str>) -> String {
+    render_ops(
+        m.operations
+            .iter()
+            .filter(|o| o.kind == Kind::Read || o.is_staged_action()),
+        topic,
+        true,
+    )
+}
+
+/// Render a full TypeScript SDK document suitable for `<server>://sdk/v1`.
+pub fn sdk_document(m: &Manifest) -> String {
+    let mut out = format!(
+        "// {} SDK (server_revision={}, manifest_revision={})\n\n",
+        m.server, m.server_revision, m.revision
+    );
+    let has_staged = m.operations.iter().any(Operation::is_staged_action);
+    if has_staged {
+        out.push_str("// Read-only programs (`read`) see only read operations.\n");
+        out.push_str("// Composed write programs (`execute` with `program` + `operation`) also see `[staged write]` operations.\n");
+        out.push_str(&write_declarations(m, None));
+    } else {
+        out.push_str(&declarations(m, None));
+    }
+    let actions: Vec<&Operation> = m
+        .operations
+        .iter()
+        .filter(|o| o.kind == Kind::Action)
+        .collect();
+    if !actions.is_empty() {
+        out.push_str("\n// Actions (`execute({ action, arguments, operation })`):\n");
+        for op in actions {
+            let spec = op.action.as_ref();
+            let domain = spec.and_then(|a| a.domain.as_deref()).unwrap_or("default");
+            let guarantee = op.guarantee.as_deref().unwrap_or("none");
+            let mut flags = Vec::new();
+            if let Some(a) = spec {
+                if a.staged {
+                    flags.push("staged");
+                }
+                if a.requires_confirmation {
+                    flags.push("requires_confirmation");
+                }
+                if a.long_running {
+                    flags.push("long_running");
+                }
+                if a.external_effects {
+                    flags.push("external_effects");
+                }
+            }
+            let flag_str = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", flags.join(", "))
+            };
+            out.push_str(&format!(
+                "// - {} (domain={}, guarantee={}){}: {}\n//   input: {}\n//   output: {}\n",
+                op.name,
+                domain,
+                guarantee,
+                flag_str,
+                op.summary,
+                render(&op.input),
+                render(&op.output),
+            ));
+        }
+    }
     out
 }
 
@@ -139,19 +228,30 @@ fn key(name: &str) -> String {
     if ident {
         name.to_owned()
     } else {
-        serde_json::to_string(name).unwrap_or_default()
+        serde_json::to_string(name).unwrap()
     }
 }
 
 fn literal(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "unknown".into())
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap(),
+        _ => "unknown".into(),
+    }
 }
 
-fn union(mut parts: Vec<String>) -> String {
-    parts.dedup();
-    match parts.len() {
-        0 => "never".into(),
-        1 => parts.remove(0),
-        _ => parts.join(" | "),
+fn union(parts: Vec<String>) -> String {
+    let mut out = Vec::new();
+    for p in parts {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.is_empty() {
+        "unknown".into()
+    } else {
+        out.join(" | ")
     }
 }
