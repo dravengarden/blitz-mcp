@@ -80,8 +80,11 @@
           "declarations": {
             "type": "string"
           },
-          "write_declarations": {
-            "type": "string"
+          "matched": {
+            "enum": [
+              "topic",
+              "operation"
+            ]
           }
         }
       },

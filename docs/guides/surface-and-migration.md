@@ -47,6 +47,14 @@ instructions, including pointers from eligible direct shortcuts to their read
 help. Enable it when the client exposes the read tool to the model, and keep
 custom instructions focused on application-specific guidance.
 
+On the `next` branch, build with the `preview` feature and set
+`.with_exact_help(true)`. For example, `read({ help: "orders.get" })`
+returns that operation's signature and JSDoc, or its action contract with
+argument and result types. Top-level topics and valid nested namespace
+prefixes still return topic help. A reserved topic such as `index` uses the
+selector listed in the index, such as `index.`. Unknown qualified names return
+`invalid_help` with bounded suggestions from the same topic when available.
+
 ## Direct Shortcut Tools (`DirectTool`)
 
 Some high-frequency operations (such as `memory_search` or `memory_get`) benefit from a direct single-call MCP tool alongside CodeAct composition. Declare them in `manifest.json` under `direct_tools` and set `expose_direct_tools: true`:

@@ -376,7 +376,7 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
         scopes: vec!["tenant:A".into()],
     };
 
-    let service = BlitzService::builder(
+    let builder = BlitzService::builder(
         full_manifest(),
         RuntimeBackend::pool(pool),
         Arc::new(ReadHandler(db.clone())),
@@ -406,8 +406,10 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
         accept_code_alias: true,
         max_timeout_ms: 60_000,
     })
-    .with_help_hints(true)
-    .build();
+    .with_help_hints(true);
+    #[cfg(feature = "preview")]
+    let builder = builder.with_exact_help(true);
+    let service = builder.build();
 
     // 1. Dual-era JSON-RPC server/discover (2026-07-28) & resources/read
     let discover = handle_jsonrpc(
@@ -480,6 +482,64 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
     let index = &help.body.unwrap()["result"]["structuredContent"]["index"];
     assert_eq!(index[0]["topic"], "items");
     assert_eq!(index[0]["summary"], "list, purge (action), put (action)");
+
+    let qualified_call = handle_jsonrpc(
+        &service,
+        &grant,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "kv_read",
+                "arguments": {"help": "items.list"},
+                "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+            }
+        }),
+        Some("2026-07-28"),
+        None,
+    );
+    assert_eq!(qualified_call.http_status, 200);
+    let qualified_body = qualified_call.body.unwrap();
+    assert_eq!(qualified_body["result"]["isError"], false);
+    let qualified = &qualified_body["result"]["structuredContent"];
+    assert!(
+        qualified["declarations"]
+            .as_str()
+            .unwrap()
+            .contains("function list(")
+    );
+    #[cfg(not(feature = "preview"))]
+    assert_eq!(qualified["actions"].as_array().unwrap().len(), 2);
+    #[cfg(feature = "preview")]
+    {
+        assert_eq!(qualified["matched"], "operation");
+        assert!(qualified.get("actions").is_none());
+        let action = service.help("items.purge");
+        assert_eq!(action["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(action["actions"][0]["name"], "items.purge");
+        assert_eq!(action["actions"][0]["requires_confirmation"], true);
+        assert!(
+            action["actions"][0]["output"]
+                .as_str()
+                .unwrap()
+                .contains("existed")
+        );
+        assert!(action.get("write_declarations").is_none());
+        assert!(
+            service.help("items.put")["write_declarations"]
+                .as_str()
+                .unwrap()
+                .contains("[staged write]")
+        );
+        let topic = service.help("items");
+        assert_eq!(topic["matched"], "topic");
+        assert!(qualified.to_string().len() < topic.to_string().len());
+        let invalid = service.help("items.invalid_value");
+        assert_eq!(invalid["error"]["code"], "invalid_help");
+        let hint = invalid["error"]["hint"].as_str().unwrap();
+        assert!(hint.contains("items.purge"));
+        assert!(!hint.contains("invalid_value"));
+        assert!(hint.len() <= 300);
+    }
 
     let sdk_res = handle_jsonrpc(
         &service,

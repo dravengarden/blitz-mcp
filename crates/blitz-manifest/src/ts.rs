@@ -77,6 +77,11 @@ fn render_ops<'a>(
     out
 }
 
+#[cfg(feature = "preview")]
+pub(crate) fn operation_declaration(op: &Operation) -> String {
+    render_ops(std::iter::once(op), None, true)
+}
+
 /// Render `declare namespace api { ... }` for read operations, optionally
 /// restricted to one top-level topic.
 pub fn declarations(m: &Manifest, topic: Option<&str>) -> String {

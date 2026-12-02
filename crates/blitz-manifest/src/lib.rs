@@ -895,44 +895,8 @@ pub fn help(m: &Manifest) -> Value {
         let actions: Vec<Value> = ops
             .iter()
             .filter(|o| o.kind == Kind::Action)
-            .map(|o| {
-                let mut entry = serde_json::json!({
-                    "name": o.name,
-                    "summary": o.summary,
-                    "arguments": ts::render(&o.input),
-                    "guarantee": o.guarantee,
-                    "retry": if o.guarantee.as_deref() == Some("idempotent_by_scoped_id") {
-                        "replay allowed with the same scoped id"
-                    } else {
-                        "never retry after outcome unknown; re-read state and decide"
-                    },
-                });
-                if let Some(a) = &o.action
-                    && let Some(map) = entry.as_object_mut()
-                {
-                    if let Some(domain) = &a.domain {
-                        map.insert("domain".into(), serde_json::json!(domain));
-                    }
-                    if a.staged {
-                        map.insert("staged".into(), serde_json::json!(true));
-                    }
-                    if a.requires_confirmation {
-                        map.insert("requires_confirmation".into(), serde_json::json!(true));
-                    }
-                    if a.long_running {
-                        map.insert("long_running".into(), serde_json::json!(true));
-                    }
-                    if a.external_effects {
-                        map.insert("external_effects".into(), serde_json::json!(true));
-                    }
-                }
-                if let Some(dt) = &o.direct_tool
-                    && let Some(map) = entry.as_object_mut()
-                {
-                    map.insert("direct_tool".into(), serde_json::json!(dt.name));
-                }
-                entry
-            })
+            .copied()
+            .map(action_help)
             .collect();
         let mut topic_obj = serde_json::json!({
             "declarations": ts::declarations(m, Some(t)),
@@ -949,4 +913,65 @@ pub fn help(m: &Manifest) -> Value {
         body.insert(t.clone(), topic_obj);
     }
     serde_json::json!({ "revision": m.revision, "index": index, "topics": body })
+}
+
+fn action_help(o: &Operation) -> Value {
+    let mut entry = serde_json::json!({
+        "name": o.name,
+        "summary": o.summary,
+        "arguments": ts::render(&o.input),
+        "guarantee": o.guarantee,
+        "retry": if o.guarantee.as_deref() == Some("idempotent_by_scoped_id") {
+            "replay allowed with the same scoped id"
+        } else {
+            "never retry after outcome unknown; re-read state and decide"
+        },
+    });
+    if let Some(a) = &o.action
+        && let Some(map) = entry.as_object_mut()
+    {
+        if let Some(domain) = &a.domain {
+            map.insert("domain".into(), serde_json::json!(domain));
+        }
+        if a.staged {
+            map.insert("staged".into(), serde_json::json!(true));
+        }
+        if a.requires_confirmation {
+            map.insert("requires_confirmation".into(), serde_json::json!(true));
+        }
+        if a.long_running {
+            map.insert("long_running".into(), serde_json::json!(true));
+        }
+        if a.external_effects {
+            map.insert("external_effects".into(), serde_json::json!(true));
+        }
+    }
+    if let Some(dt) = &o.direct_tool
+        && let Some(map) = entry.as_object_mut()
+    {
+        map.insert("direct_tool".into(), serde_json::json!(dt.name));
+    }
+    entry
+}
+
+/// Describe one operation without including sibling declarations.
+#[cfg(feature = "preview")]
+pub fn operation_help(revision: &str, op: &Operation) -> Value {
+    let mut entry = serde_json::json!({
+        "revision": revision,
+        "matched": "operation",
+        "operation": op.name,
+    });
+    match op.kind {
+        Kind::Read => entry["declarations"] = serde_json::json!(ts::operation_declaration(op)),
+        Kind::Action => {
+            let mut action = action_help(op);
+            action["output"] = serde_json::json!(ts::render(&op.output));
+            entry["actions"] = serde_json::json!([action]);
+            if op.is_staged_action() {
+                entry["write_declarations"] = serde_json::json!(ts::operation_declaration(op));
+            }
+        }
+    }
+    entry
 }

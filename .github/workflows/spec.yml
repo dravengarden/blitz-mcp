@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
 
 permissions:
@@ -32,6 +32,8 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p blitz-mcp --no-default-features --all-targets --locked -- -D warnings
           cargo test --workspace --locked
+      - name: Preview help
+        run: cargo test --locked -p blitz-server -p blitz-mcp --features preview
       - name: Generated examples are current
         run: cargo run --locked -q --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce --check
       - name: Verify crates.io package manifests

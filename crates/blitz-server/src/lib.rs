@@ -404,6 +404,53 @@ fn outcome_payload(outcome: Outcome) -> Value {
     }
 }
 
+// None selects the normal topic response.
+#[cfg(feature = "preview")]
+fn exact_operation_help(manifest: &Manifest, topic: &str, selector: &str) -> Option<Value> {
+    let (_, suffix) = selector.split_once('.')?;
+    if suffix.is_empty() && matches!(topic, "index" | "all" | "sdk") {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    let mut matches_namespace = false;
+    for op in &manifest.operations {
+        if op.name == selector {
+            return Some(blitz_manifest::operation_help(&manifest.revision, op));
+        }
+        matches_namespace |= op
+            .name
+            .strip_prefix(selector)
+            .is_some_and(|rest| rest.starts_with('.'));
+        if op
+            .name
+            .split_once('.')
+            .is_some_and(|(namespace, _)| namespace == topic)
+        {
+            candidates.push(op.name.as_str());
+        }
+    }
+    if matches_namespace {
+        return None;
+    }
+    let mut error = error_payload("invalid_help", None);
+    if !candidates.is_empty() {
+        candidates.sort_unstable();
+        let mut hint = String::from("Use help:'index' to list topics. Try");
+        let mut separator = " ";
+        for candidate in candidates.into_iter().take(3) {
+            if hint.len() + separator.len() + candidate.len() > 299 {
+                break;
+            }
+            hint.push_str(separator);
+            hint.push_str(candidate);
+            separator = ", ";
+        }
+        hint.push('.');
+        error["error"]["hint"] = json!(hint);
+    }
+    Some(error)
+}
+
 /// Builder for [`BlitzService`].
 pub struct BlitzServiceBuilder {
     manifest: Manifest,
@@ -418,6 +465,8 @@ pub struct BlitzServiceBuilder {
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
     help_hints: bool,
+    #[cfg(feature = "preview")]
+    exact_help: bool,
 }
 
 impl BlitzServiceBuilder {
@@ -458,8 +507,29 @@ impl BlitzServiceBuilder {
         self
     }
 
+    /// Enable exact operation selectors in revisioned help on the next channel.
+    #[cfg(feature = "preview")]
+    pub fn with_exact_help(mut self, enabled: bool) -> Self {
+        self.exact_help = enabled;
+        self
+    }
+
     pub fn build(self) -> BlitzService {
         let help = blitz_manifest::help(&self.manifest);
+        #[cfg(feature = "preview")]
+        let help = if self.exact_help {
+            let mut help = help;
+            if let Some(index) = help["index"].as_array_mut() {
+                for entry in index.iter_mut().filter(|entry| entry.get("help").is_some()) {
+                    if let Some(topic) = entry["topic"].as_str() {
+                        entry["help"] = json!(format!("{topic}."));
+                    }
+                }
+            }
+            help
+        } else {
+            help
+        };
         let sdk = blitz_manifest::sdk_document(&self.manifest);
         let effective_instructions = self.help_hints.then(|| self.help_instructions());
         let receipt_resolver = self.receipt_resolver.or_else(|| {
@@ -482,6 +552,8 @@ impl BlitzServiceBuilder {
             status_extender: self.status_extender,
             surface: self.surface,
             effective_instructions,
+            #[cfg(feature = "preview")]
+            exact_help: self.exact_help,
         }
     }
 
@@ -491,9 +563,18 @@ impl BlitzServiceBuilder {
         let mut hints = format!(
             "Use {read} with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision."
         );
-        if hints.len() > HINT_BUDGET {
+        #[cfg(feature = "preview")]
+        let exact_hint = if self.exact_help {
+            " Use help=<namespace.operation> for one signature or action contract."
+        } else {
+            ""
+        };
+        #[cfg(not(feature = "preview"))]
+        let exact_hint = "";
+        if hints.len() + exact_hint.len() > HINT_BUDGET {
             hints = "Use the read tool with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision.".into();
         }
+        hints.push_str(exact_hint);
         if self.surface.expose_direct_tools {
             let mut shortcuts: Vec<_> = self
                 .manifest
@@ -539,6 +620,8 @@ pub struct BlitzService {
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
     effective_instructions: Option<String>,
+    #[cfg(feature = "preview")]
+    exact_help: bool,
 }
 
 impl BlitzService {
@@ -562,6 +645,8 @@ impl BlitzService {
             status_extender: None,
             surface: SurfaceConfig::default(),
             help_hints: false,
+            #[cfg(feature = "preview")]
+            exact_help: false,
         }
     }
 
@@ -773,11 +858,21 @@ impl BlitzService {
             });
         }
         let lookup = topic.split('.').next().unwrap_or(topic);
+        #[cfg(feature = "preview")]
+        if self.exact_help
+            && let Some(result) = exact_operation_help(&self.manifest, lookup, topic)
+        {
+            return result;
+        }
         match self.help["topics"].get(lookup) {
             Some(entry) => {
                 let mut result = entry.clone();
                 result["revision"] = self.help["revision"].clone();
                 result["topic"] = json!(lookup);
+                #[cfg(feature = "preview")]
+                if self.exact_help {
+                    result["matched"] = json!("topic");
+                }
                 result
             }
             None => error_payload("invalid_help", None),
@@ -1657,6 +1752,48 @@ mod tests {
         let s2 = status_payload(&manifest, &live.current());
         assert_eq!(s2["grant"]["revision"], "2");
         assert_eq!(s2["grant"]["scopes"], json!(["tenant:B"]));
+    }
+
+    #[test]
+    fn help_selector_accepts_the_longest_operation_name() {
+        let segment = "x".repeat(32);
+        let name = [segment.as_str(); 4].join(".");
+        let args = json!({"help": name});
+        assert!(matches!(
+            parse_read_args(args.as_object().unwrap(), false, 60000),
+            ParsedRead::Help(topic) if topic == name
+        ));
+    }
+
+    #[cfg(feature = "preview")]
+    #[test]
+    fn exact_help_recognizes_nested_namespace_boundaries() {
+        let manifest = blitz_manifest::parse(
+            br#"{
+            "manifest_version": "1",
+            "server": {"name": "test", "revision": "1"},
+            "operations": [{
+                "name": "queue.items.list", "kind": "read", "summary": "List items.",
+                "input": {"type": "object"}, "output": {"type": "object"},
+                "numeric": {}, "scope": {"resource": "items"},
+                "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 100}
+            }]
+        }"#,
+        )
+        .unwrap();
+        assert!(exact_operation_help(&manifest, "queue", "queue.items").is_none());
+        assert_eq!(
+            exact_operation_help(&manifest, "queue", "queue.item").unwrap()["error"]["code"],
+            "invalid_help"
+        );
+        assert_eq!(
+            exact_operation_help(&manifest, "queue", "queue.items.list").unwrap()["operation"],
+            "queue.items.list"
+        );
+        assert_eq!(
+            exact_operation_help(&manifest, "missing", "missing.list").unwrap(),
+            error_payload("invalid_help", None)
+        );
     }
 
     #[test]
