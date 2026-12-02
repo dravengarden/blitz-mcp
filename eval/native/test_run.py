@@ -49,7 +49,8 @@ class RunnerTest(unittest.TestCase):
 
     def test_offline_report_preserves_missing_and_failed(self):
         result = report([
-            record(), record("blitz", outcome="timeout", usage_complete=False),
+            record(), record("blitz", outcome="timeout", usage_complete=False,
+                             blitz_read_kinds={"help": 1, "program": 1}),
         ])
         self.assertEqual(result["complete_pairs"], 1)
         self.assertEqual(result["native"]["tokens_per_success"], 33_000)
@@ -57,6 +58,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(result["blitz"]["verified"], 0)
         self.assertIsNone(result["blitz"]["tokens_per_success"])
         self.assertIsNone(result["blitz"]["api_equivalent_usd"])
+        self.assertEqual(result["blitz"]["blitz_read_kinds_observed"], {"help": 1, "program": 1})
+        self.assertEqual(result["blitz"]["usage_updates_observed"], 1)
 
     def test_duplicate_and_incomplete_pair(self):
         self.assertEqual(report([record()])["incomplete_pairs"], 1)

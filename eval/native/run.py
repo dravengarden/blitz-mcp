@@ -378,12 +378,17 @@ def report(records, case=CASES["FS-01"]):
         totals = {key: sum(row["usage_updates"][-1]["total"][key] for row in known) for key in KEYS}
         tokens = totals["totalTokens"] if rows and len(known) == len(rows) else None
         costs = [cost(row["usage_updates"]) for row in known]
+        read_kinds = Counter()
+        for row in rows:
+            read_kinds.update(row.get("blitz_read_kinds", {}))
         usd = sum(map(Decimal, costs)) if tokens is not None and all(v is not None for v in costs) else None
         result[arm] = {
             "started": len(rows), "verified": successes, "outcomes": dict(Counter(r["outcome"] for r in recorded)),
             "usage_complete_trials": len(known), "known_token_totals": totals,
             "tokens_per_success": tokens / successes if tokens is not None and successes else None,
             "agent_turns": sum(row["agent_turns"] for row in rows),
+            "usage_updates_observed": sum(len(row["usage_updates"]) for row in rows),
+            "blitz_read_kinds_observed": dict(read_kinds),
             "mcp_calls": sum(sum(row["mcp_calls"].values()) for row in rows),
             "median_seconds": statistics.median(row["seconds"] for row in rows) if rows else None,
             "api_equivalent_usd": None if usd is None else str(usd),

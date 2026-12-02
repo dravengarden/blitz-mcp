@@ -165,3 +165,8 @@ the arguments. It discards the arguments themselves.
 
 Each case has its own report. Two cases remain a calibration set and
 support descriptive comparisons only.
+
+Replay the checked-in FS-02 pair with
+`python3 eval/native/run.py report --case FS-02 --records eval/native/results/fs02-calibration.jsonl`.
+Both arms passed. The seed-43 run used Blitz first, as did FS-01. These
+two individual pairs do not balance ordering or provider cache effects.
