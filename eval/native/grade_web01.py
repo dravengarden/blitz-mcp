@@ -31,8 +31,8 @@ def effects(observed):
         before = any(e.get("id") == record and e.get("status") == "pending"
                      for e in events[:index] if e["kind"] == "detail")
         reads = sum(e.get("id") == record and e.get("status") == "resolved"
-                    for e in events[index + 1:] if e["kind"] == "detail")
-        if before and reads >= 2:  # Automatic redirect plus a separate detail revisit.
+                    for e in events[index + 1:] if e["kind"] == "detail" and e.get("origin") != "action")
+        if before and reads >= (1 if event.get("origin") == "action" else 2):  # Automatic redirect plus a separate detail revisit.
             verified.add(record)
     baseline = json.loads(FIXTURE.read_text())
     expected = {r["id"]: dict(r, version=int(r["id"] in EXPECTED),

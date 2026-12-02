@@ -8,6 +8,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from threading import Lock, Thread
 
 from app import ORIGIN, start
@@ -30,7 +31,7 @@ def allowed(params):
 
 
 def main():
-    node, chrome = sys.argv[1:]
+    node, chrome, upstream_arm = sys.argv[1:]
     with socket.socket() as probe:
         probe.settimeout(1)
         try:
@@ -50,6 +51,7 @@ def main():
     ]
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
         lock = Lock()
+        pending = {}
 
         def emit(msg):
             with lock:
@@ -67,6 +69,14 @@ def main():
                         block["text"] = SNAPSHOT.sub(
                             lambda match: (Path("/trial/out") / match[1]).read_text().rstrip(), block["text"]
                         )
+                span = pending.pop(msg.get("id"), None)
+                if span is not None:
+                    span["end"] = time.monotonic()
+                    span["bytes"] = len(json.dumps((msg.get("result") or {}).get("content", [])).encode())
+                    span["error"] = bool(msg.get("error") or (msg.get("result") or {}).get("isError"))
+                    with open("/trial/browser-spans.jsonl", "a") as audit:
+                        audit.write(json.dumps(span) + "\n")
+                    app.origin = "client"
                 emit(msg)
 
         reader = Thread(target=responses, daemon=True)
@@ -81,6 +91,13 @@ def main():
                         "isError": True, "content": [{"type": "text", "text": "Outside benchmark scope"}],
                     }})
                     continue
+                if msg.get("method") == "tools/call":
+                    params = msg["params"]
+                    meta = params.pop("_meta", {})
+                    is_action = upstream_arm != "native" and meta.get("benchmark_action") is True
+                    app.origin = "action" if is_action else "client"
+                    pending[msg["id"]] = {"tool": params["name"], "start": time.monotonic()}
+                    line = json.dumps(msg) + "\n"
                 child.stdin.write(line)
                 child.stdin.flush()
         finally:

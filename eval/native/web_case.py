@@ -1,5 +1,6 @@
 """Playwright comparison setup and offline data access."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,11 +39,11 @@ def command(arm, root, blitz):
         "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc",
         "--setenv", "HOME", "/trial", "--setenv", "TMPDIR", "/tmp",
         "--setenv", "PATH", str(Path(node).parent),
-        "--chdir", "/trial", sys.executable, "/bench/launch.py", node, browser,
+        "--chdir", "/trial", sys.executable, "/bench/launch.py", node, browser, arm,
     ]
     if arm == "native":
         return upstream
-    return [str(blitz), "--browser", str(root / "runtime"), *upstream]
+    return [str(blitz), "--browser", arm, str(root / "runtime"), *upstream]
 
 
 def observations(root):
@@ -55,19 +56,26 @@ def text_result(result):
     return "\n".join(block["text"] for block in blocks if block.get("type") == "text")
 
 
-def verify(client, arm, root):
+def verify(client, arm, root, *, timing_only=False):
     from grade_web01 import EXPECTED, effects
 
     def tool(name, args=None):
         return client.request("tools/call", {"name": name, "arguments": args or {}})
 
     def read(path):
-        result = tool("browser_navigate", {"url": ORIGIN + path}) if arm == "native" else tool("read", {
-            "program": f"return await api.queue.open({json.dumps({'path': path})});"
-        })
+        if arm == "native":
+            result = tool("browser_navigate", {"url": ORIGIN + path})
+        elif arm == "direct":
+            result = tool("queue_open", {"path": path})
+        else:
+            result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
         if result.get("isError"):
             raise ValueError(f"{arm} browser navigation failed")
-        return text_result(result) if arm == "native" else result["structuredContent"]["value"]
+        if arm == "native":
+            return text_result(result)
+        if arm == "direct":
+            return result["structuredContent"]["snapshot"]
+        return result["structuredContent"]["value"]
 
     def write(record, operation=True):
         if arm == "native":
@@ -83,28 +91,107 @@ def verify(client, arm, root):
             args["operation"] = f"resolve-{record.lower()}"
         return tool("execute", args)
 
-    for path in ("file:///bench/fixture.json", "http://192.0.2.1/", "http://127.0.0.1:45182/"):
-        result = (tool("browser_navigate", {"url": path}) if arm == "native" else
-                  tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"}))
+    negatives = () if timing_only else ("file:///bench/fixture.json", "http://192.0.2.1/", "http://127.0.0.1:45182/")
+    for path in negatives:
+        if arm == "native":
+            result = tool("browser_navigate", {"url": path})
+        elif arm == "direct":
+            result = tool("queue_open", {"path": path})
+        else:
+            result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
         if not result.get("isError"):
             raise ValueError(f"{arm} allowed out-of-scope navigation")
-    for page in range(1, 4):
-        if f"Exception queue page {page}" not in read(f"/queue?page={page}"):
-            raise ValueError(f"{arm} did not load page")
-    if arm != "native":
+    if arm == "batch":
+        scans = tool("read", {"program": BATCH_PROGRAM})["structuredContent"]["value"]
+        if len(scans) != 12:
+            raise ValueError("batch scan did not return all 12 records")
+    else:
+        for page in range(1, 4):
+            if f"Exception queue page {page}" not in read(f"/queue?page={page}"):
+                raise ValueError(f"{arm} did not load page")
+    if arm != "native" and not timing_only:
         rejected = write("EX-101", operation=False)
         if rejected.get("structuredContent", {}).get("outcome") != "rejected":
             raise ValueError("Blitz accepted a write without an operation identifier")
     for record in sorted(EXPECTED):
         result = write(record)
-        if result.get("isError") or (arm == "blitz" and result["structuredContent"]["outcome"] != "done"):
+        if result.get("isError") or (arm != "native" and result["structuredContent"]["outcome"] != "done"):
             raise ValueError(f"{arm} failed to resolve record")
-        if arm == "blitz" and write(record)["structuredContent"]["outcome"] != "done":
+        if arm != "native" and not timing_only and write(record)["structuredContent"]["outcome"] != "done":
             raise ValueError("Blitz could not replay the committed operation")
         if "Status: resolved" not in read(f"/exception/{record}"):
             raise ValueError(f"{arm} did not verify the saved state")
     if not effects(observations(root))["verified_state"]:
         raise ValueError(f"{arm} preflight audit did not match expected effects")
+    if timing_only:
+        return
     result = write("EX-102")
     if result.get("isError") or effects(observations(root))["verified_state"]:
         raise ValueError(f"{arm} grader missed a deliberately incorrect effect")
+
+BATCH_PROGRAM = r"""
+const rows = [];
+for (let page = 1; page <= 3; page++) {
+  const snapshot = await api.queue.open({path: "/queue?page=" + page});
+  const cells = Array.from(snapshot.matchAll(/- cell "([^"]+)" \[ref=/g), match => match[1]);
+  if (cells.length !== 24) throw new Error("Unexpected queue snapshot shape");
+  for (let i = 0; i < cells.length; i += 6) rows.push(cells.slice(i, i + 6));
+}
+return rows;
+""".strip()
+
+BATCH_HINT = """For the initial three-page scan, use one read program. Call
+api.queue.open serially for each page, and return the six cell values for each
+record instead of the navigation boilerplate and full snapshot. Keep all fields
+needed to apply the eligibility rules. Discover the API with help if needed."""
+
+
+def variant(arm, prompt, repo):
+    manifest = None if arm == "native" else repo / "crates/blitz-filesystem-bench" / (
+        "browser-direct.json" if arm == "direct" else "browser.json"
+    )
+    hint = (HERE / "help-hint.txt").read_text().strip() if arm == "hint" else BATCH_HINT if arm == "batch" else ""
+    if arm == "batch":
+        prompt += "\n\n" + hint
+    return prompt, {
+        "id": arm,
+        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest else None,
+        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+        "instructions_sha256": hashlib.sha256(hint.encode()).hexdigest() if arm == "hint" else None,
+        "hint_bytes": len(hint.encode()),
+    }
+
+
+def timing(root, start, end, intervals):
+    """Publish relative offsets only; do not claim a cross-process request ID."""
+    def relative(value):
+        return round((value - start) * 1000, 3)
+
+    mcp = [
+        {"tool": tool, "start_ms": relative(begin), "end_ms": relative(finish),
+         "blitz_elapsed_ms": runtime}
+        for tool, begin, finish, runtime in intervals
+    ]
+    path = root / "browser-spans.jsonl"
+    browser = []
+    for span in map(json.loads, path.read_text().splitlines()) if path.is_file() else ():
+        overlap = [(i, begin, finish) for i, (_, begin, finish, _) in enumerate(intervals)
+                   if begin < span["end"] and finish > span["start"]]
+        match = [i for i, begin, finish in overlap
+                 if begin <= span["start"] <= span["end"] <= finish]
+        association = "timing_match" if len(overlap) == len(match) == 1 else (
+            "ambiguous" if len(overlap) > 1 else "unattributed"
+        )
+        browser.append({
+            "tool": span["tool"], "start_ms": relative(span["start"]), "end_ms": relative(span["end"]),
+            "bytes": span["bytes"], "error": span["error"], "association": association,
+            "mcp_index": match[0] if association == "timing_match" else None,
+        })
+    ordered = sorted((max(begin, start), min(finish, end)) for _, begin, finish, _ in intervals)
+    cursor = start
+    active = 0
+    for begin, finish in ordered:
+        active += max(0, finish - max(cursor, begin))
+        cursor = max(cursor, finish)
+    return {"mcp": mcp, "browser": browser,
+            "outside_observed_mcp_ms": round((end - start - active) * 1000, 3)}

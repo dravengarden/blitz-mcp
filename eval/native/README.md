@@ -315,3 +315,40 @@ cache state. The earlier setup and diagnostic requests exposed Codex
 approval-policy mismatches and have separate usage totals in
 `eval/native/results/web01-setup.json`. They are excluded from the
 calibration comparison.
+
+### WEB-01 interface and timing experiment
+
+```sh
+nix develop -c python3 eval/native/profile_web01.py --repeats 3 --seed 0
+nix develop -c python3 eval/native/run.py run --case WEB-01 --ablation \
+  --order native,hint,direct,batch,blitz --max-trials 5 \
+  --max-total-tokens 1300000 --records web01-ablation.jsonl
+python3 eval/native/run.py report --case WEB-01 --ablation --records web01-ablation.jsonl
+```
+
+The scripted profile starts a fresh browser for every trial and measures
+the same verified write and explicit revisit sequence. Initialization is
+reported separately from actions. The live experiment compares the official
+tools, canonical Blitz, a host-side direct read, a batch-and-project workflow
+prompt, and a short MCP initialize instruction that points at the existing
+queue help topic. Batch changes the workflow and output representation
+together. It does not add a server-side shortcut. The direct variant uses
+a separate manifest and the same scoped read handler. All Blitz variants
+use the same write executor, receipts and effect grader. Action-internal
+navigation does not count as an explicit verification revisit.
+
+Records preserve each variant's manifest, workload prompt and instruction
+fingerprints separately from shared environment fields. The observed-token
+budget reserves a full per-trial allowance for each planned trial. Actual
+provider use can exceed a stop threshold while a request is in flight.
+Randomized orders use the seed plus repeat index. `--order` freezes a
+specific permutation. Runs use separate pair IDs and keep their sampled
+cache counters.
+
+Timing records contain relative monotonic offsets for Codex MCP items and
+browser proxy requests. A timing match requires unique containment without
+overlap. Ambiguous or uncontained spans stay unattributed. Time outside
+observed MCP intervals includes the client and provider and is not a measured
+model-inference duration. Blitz's program elapsed time is available only
+when the result supplies it. No arguments, browser content, raw answer,
+absolute timestamps, or execution paths are exported.

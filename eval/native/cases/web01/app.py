@@ -25,7 +25,7 @@ class App(BaseHTTPRequestHandler):
         pass
 
     def record(self, **event):
-        self.server.events.append(event)
+        self.server.events.append({"origin": self.server.origin, **event})
         state = self.server.directory / "observed.json"
         temp = state.with_suffix(".tmp")
         temp.write_text(json.dumps({"rows": self.server.rows, "events": self.server.events}))
@@ -91,5 +91,6 @@ def start(directory):
     server.directory = directory
     server.rows = rows
     server.events = []
+    server.origin = "client"
     (directory / "observed.json").write_text(json.dumps({"rows": rows, "events": []}))
     return server

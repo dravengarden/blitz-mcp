@@ -4,7 +4,7 @@ import argparse
 import os
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 import hashlib
 import json
@@ -19,6 +19,7 @@ import tempfile
 import time
 
 from typing import Callable
+import uuid
 
 import grade_fs01
 import grade_fs02
@@ -55,13 +56,18 @@ class Case:
     grader_path: Path
     max_tokens: int = LIMIT_TOKENS
     max_updates: int = LIMIT_REQUESTS
+    ablation: bool = False
 
     @property
     def tools(self):
         if self.name == "GH-01":
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
         if self.name == "WEB-01":
-            return {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            if self.ablation:
+                base.update(direct={"queue_open", "execute", "receipt"},
+                            batch=base[BLITZ], hint=base[BLITZ])
+            return base
         return TOOLS
 
 
@@ -284,6 +290,9 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     prompt = case.prompt.read_text().strip()
     if case.name == "FS-01":
         prompt = prompt.split("<!-- FS-01 prompt -->")[1].strip()
+    variant = None
+    if case.name == "WEB-01":
+        prompt, variant = web_case.variant(arm, prompt, REPO)
     row = {
         "schema": 1, "kind": "calibration", "case": case.name, "pair": pair, "arm": arm,
         "seed": seed, "position": position, "model": MODEL, "effort": EFFORT, "codex": CODEX,
@@ -293,7 +302,11 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         "price_date": PRICE_DATE, "price_source": PRICE_SOURCE, "environment": environment,
         "limits": {"seconds": LIMIT_SECONDS, "observed_tokens": case.max_tokens, "usage_updates": case.max_updates},
     }
+    if variant:
+        row["variant"] = variant
     begin = None
+    tool_starts = {}
+    tool_spans = []
     end = None
     usage_complete = False
     answer = None
@@ -331,7 +344,11 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                 params = event.get("params", {})
                 if event.get("id") == 50 and "error" in event:
                     break
-                if method == "item/completed":
+                if method == "item/started":
+                    item = params["item"]
+                    if item["type"] == "mcpToolCall" and item["server"] == "benchmark":
+                        tool_starts[item["id"]] = time.monotonic()
+                elif method == "item/completed":
                     item = params["item"]
                     kind = item["type"]
                     if kind == "mcpToolCall":
@@ -343,12 +360,17 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                                 if isinstance(error, dict) and "requires approval" in error.get("message", ""):
                                     approval_rejections += 1
                             calls[item["tool"]] += 1
+                            started = tool_starts.pop(item["id"], None)
+                            structured = (item.get("result") or {}).get("structuredContent") or {}
+                            runtime_ms = structured.get("usage", {}).get("elapsed_ms") if isinstance(structured, dict) else None
+                            if started is not None:
+                                tool_spans.append((item["tool"], started, time.monotonic(), runtime_ms))
                             if arm != NATIVE and item["tool"] == "read":
                                 arguments = item.get("arguments")
                                 if isinstance(arguments, dict) and "help" in arguments:
                                     call_kinds["help"] += 1
                                     topic = arguments["help"]
-                                    known = ("index", "actions", "repos", "pulls", "github", "fixture")
+                                    known = ("index", "actions", "repos", "pulls", "github", "fixture", "queue")
                                     help_topics[topic if topic in known else "other"] += 1
                                     if item.get("result") is not None:
                                         help_result_bytes += len(json.dumps(item["result"], ensure_ascii=False,
@@ -403,6 +425,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     if case.name == "GH-01":
         row["backend"] = github_case.backend(root)
     if case.name == "WEB-01" and row["started"]:
+        row["timing"] = web_case.timing(root, begin, end or time.monotonic(), tool_spans)
         observed = web_case.observations(root)
         blocked = root / "blocked"
         row["blocked_tool_attempts"] = len(blocked.read_text().splitlines()) if blocked.exists() else 0
@@ -434,8 +457,9 @@ def report(records, case=CASES["FS-01"]):
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
+    required = case.tools if case.ablation else (NATIVE, BLITZ)
     complete = sum(all(arm in arms and arms[arm]["started"] and arms[arm]["outcome"] != "invalid"
-                       for arm in (NATIVE, BLITZ))
+                       for arm in required)
                    for arms in pairs.values())
     result = {"complete_pairs": complete, "incomplete_pairs": len(pairs) - complete}
     for arm in case.tools:
@@ -476,6 +500,14 @@ def report(records, case=CASES["FS-01"]):
             }
             result[arm]["blocked_tool_attempts"] = sum(row.get("blocked_tool_attempts", 0) for row in rows)
             result[arm]["approval_rejections"] = sum(row.get("approval_rejections", 0) for row in rows)
+            timed = [row["timing"] for row in rows if "timing" in row]
+            result[arm]["timed_trials"] = len(timed)
+            result[arm]["browser_association_counts"] = dict(Counter(
+                span["association"] for one in timed for span in one["browser"]
+            )) if timed else None
+            result[arm]["median_outside_observed_mcp_ms"] = statistics.median(
+                one["outside_observed_mcp_ms"] for one in timed
+            ) if timed else None
     return result
 
 
@@ -490,13 +522,16 @@ def main():
     parser.add_argument("--binary", type=Path, default=REPO / "target/debug/blitz-filesystem-bench")
     parser.add_argument("--records", type=Path, default=Path("fs01.jsonl"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--ablation", action="store_true", help="Include WEB-01 interface variants")
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--max-trials", type=int, default=5)
+    parser.add_argument("--max-total-tokens", type=int, default=1_300_000)
     parser.add_argument("--order", help="Comma-separated permutation of the case's arms")
     args = parser.parse_args()
-    case = CASES[args.case]
-    order = [NATIVE, BLITZ]
-    random.Random(args.seed).shuffle(order)
-    if case.name == "GH-01":
-        order.append("compact")
+    if args.ablation and args.case != "WEB-01":
+        parser.error("--ablation is specific to WEB-01")
+    case = replace(CASES[args.case], ablation=args.ablation)
+    order = None
     if args.order is not None:
         order = args.order.split(",")
         if len(order) != len(case.tools) or set(order) != set(case.tools):
@@ -554,16 +589,33 @@ def main():
         environment.update({
             "playwright_lock_sha256": hashlib.sha256((case.directory / "package-lock.json").read_bytes()).hexdigest(),
             "prompt_sha256": hashlib.sha256(case.prompt.read_bytes()).hexdigest(),
+            "browser_manifests": {
+                name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
+                for name in ("browser.json", "browser-direct.json")
+            },
         })
+    planned = args.repeats * len(case.tools)
+    if args.repeats < 1 or planned > args.max_trials or planned * case.max_tokens > args.max_total_tokens:
+        parser.error("planned trials exceed the trial or reserved observed-token budget")
     with args.records.open("x") as output:
-        for position, arm in enumerate(order):
-            with tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                snapshot(root, case)
-                row = trial(case, arm, root, binary, 1, position, args.seed, environment)
-                output.write(json.dumps(row) + "\n")
-                output.flush()
-                print(f"{arm}: {row['outcome']}", flush=True)
+        for repeat in range(args.repeats):
+            active_order = order
+            if active_order is None:
+                seed = args.seed + repeat
+                active_order = list(case.tools) if case.ablation else [NATIVE, BLITZ]
+                random.Random(seed).shuffle(active_order)
+                if case.name == "GH-01":
+                    active_order.append("compact")
+            pair = uuid.uuid4().hex
+            for position, arm in enumerate(active_order):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    snapshot(root, case)
+                    row = trial(case, arm, root, binary, pair, position, args.seed + repeat, environment)
+                    output.write(json.dumps(row) + "\n")
+                    output.flush()
+                    print(f"{arm}: {row['outcome']}", flush=True)
+
 
 
 if __name__ == "__main__":

@@ -117,6 +117,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().ok_or("fixture snapshot is required")?;
     let mut action = None;
+    let mut browser_surface = SurfaceConfig {
+        max_timeout_ms: 10_000,
+        expose_direct_tools: false,
+        ..SurfaceConfig::default()
+    };
     let (root, manifest, handler): (_, &[u8], Arc<dyn Handler>) = if first == "--github" {
         let variant = args.next().ok_or("GitHub variant is required")?;
         let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
@@ -129,6 +134,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         (root, manifest, Arc::new(github::GitHub::connect(upstream)?))
     } else if first == "--browser" {
+        let variant = args.next().ok_or("browser variant is required")?;
+        let manifest = match variant.to_str() {
+            Some("direct") => {
+                browser_surface.expose_direct_tools = true;
+                include_bytes!("../browser-direct.json").as_slice()
+            }
+            Some("hint") => {
+                browser_surface.instructions = Some(
+                    include_str!("../../../eval/native/cases/web01/help-hint.txt")
+                        .trim()
+                        .into(),
+                );
+                include_bytes!("../browser.json").as_slice()
+            }
+            Some("blitz" | "batch") => include_bytes!("../browser.json").as_slice(),
+            _ => return Err("invalid browser variant".into()),
+        };
         let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
         let mut server = Command::new(args.next().ok_or("Playwright server is required")?);
         server.args(args);
@@ -136,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             server,
         )?)));
         action = Some(browser.clone());
-        (root, include_bytes!("../browser.json").as_slice(), browser)
+        (root, manifest, browser)
     } else {
         let snapshot = PathBuf::from(first);
         let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
@@ -198,10 +220,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder
             .with_action_executor(executor)
             .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
-            .with_surface(SurfaceConfig {
-                max_timeout_ms: 10_000,
-                ..SurfaceConfig::default()
-            });
+            .with_surface(browser_surface);
     }
     let server = BlitzServer::from_service(builder.build());
     server

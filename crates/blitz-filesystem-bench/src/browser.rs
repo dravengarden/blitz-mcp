@@ -24,8 +24,18 @@ fn valid_path(path: &str) -> bool {
         || path.strip_prefix("/exception/").is_some_and(valid_id)
 }
 
-fn browser_call(client: &mut Client, tool: &str, args: Value) -> Result<String, &'static str> {
-    let output = client.request("tools/call", json!({"name": tool, "arguments": args}))?;
+fn browser_call(
+    client: &mut Client,
+    tool: &str,
+    args: Value,
+    action: bool,
+) -> Result<String, &'static str> {
+    let output = client.request(
+        "tools/call",
+        json!({
+            "name": tool, "arguments": args, "_meta": {"benchmark_action": action}
+        }),
+    )?;
     if output["isError"] == true {
         return Err("backend_error");
     }
@@ -38,11 +48,12 @@ fn browser_call(client: &mut Client, tool: &str, args: Value) -> Result<String, 
         .map(|text| text.join("\n"))
 }
 
-fn navigate(client: &mut Client, path: &str) -> Result<String, &'static str> {
+fn navigate(client: &mut Client, path: &str, action: bool) -> Result<String, &'static str> {
     browser_call(
         client,
         "browser_navigate",
         json!({"url": format!("{ORIGIN}{path}")}),
+        action,
     )
 }
 
@@ -54,8 +65,10 @@ impl Handler for Browser {
         _: &Canon,
         _: Instant,
     ) -> Result<Scope, Refusal> {
-        if !matches!(operation, "queue.open" | "queue.snapshot")
-            || !grant.scopes.iter().any(|scope| scope == SCOPE)
+        if !matches!(
+            operation,
+            "queue.open" | "queue.open_direct" | "queue.snapshot"
+        ) || !grant.scopes.iter().any(|scope| scope == SCOPE)
         {
             return Err(Refusal::PermissionDenied);
         }
@@ -79,20 +92,31 @@ impl Handler for Browser {
         }
         let args = to_json(args);
         let text = match operation {
-            "queue.open" => {
+            "queue.open" | "queue.open_direct" => {
                 let path = args["path"]
                     .as_str()
                     .filter(|path| valid_path(path))
                     .ok_or_else(|| failure("permission_denied"))?;
-                navigate(&mut client, path)
+                navigate(&mut client, path, false)
             }
-            "queue.snapshot" => browser_call(&mut client, "browser_snapshot", json!({})),
+            "queue.snapshot" => browser_call(&mut client, "browser_snapshot", json!({}), false),
             _ => return Err(failure("permission_denied")),
         }
         .map_err(failure)?;
         let bytes_read = text.len() as u64;
+        let value = if operation == "queue.open_direct" {
+            json!({"snapshot": text})
+        } else {
+            Value::String(text)
+        };
+        let encoded_len = serde_json::to_vec(&value)
+            .map_err(|_| failure("backend_error"))?
+            .len() as u64;
+        if bytes_read.max(encoded_len) > context.max_bytes {
+            return Err(failure("result_too_large"));
+        }
         Ok(Output {
-            value: Value::String(text),
+            value,
             rows: 1,
             bytes_read,
         })
@@ -139,7 +163,7 @@ impl ActionExecutor for Browser {
         if Instant::now() >= deadline {
             return reject("deadline_exceeded", "Browser deadline reached");
         }
-        let Ok(snapshot) = navigate(&mut client, &path) else {
+        let Ok(snapshot) = navigate(&mut client, &path, true) else {
             return reject("backend_error", "Could not open record");
         };
         if snapshot.contains("Status: resolved") {
@@ -162,12 +186,14 @@ impl ActionExecutor for Browser {
             &mut client,
             "browser_click",
             json!({"target":target, "element":format!("Resolve {id}")}),
+            true,
         );
         if clicked.is_ok_and(|text| text.contains("Status: resolved")) {
             return done(id);
         }
         if Instant::now() < deadline
-            && navigate(&mut client, &path).is_ok_and(|text| text.contains("Status: resolved"))
+            && navigate(&mut client, &path, true)
+                .is_ok_and(|text| text.contains("Status: resolved"))
         {
             return done(id);
         }

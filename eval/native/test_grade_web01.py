@@ -38,3 +38,20 @@ class WebAuditTest(unittest.TestCase):
         wrong["events"][-1]["id"] = "EX-101"
         self.assertEqual(effects(wrong)["duplicate_attempts"], 1)
         self.assertFalse(effects(wrong)["verified_state"])
+
+    def test_action_internal_reads_do_not_count_as_model_revisits(self):
+        rows = {r["id"]: dict(r, version=0) for r in json.loads(FIXTURE.read_text())}
+        events = [{"kind": "page", "page": p} for p in range(1, 4)]
+        for record in sorted(EXPECTED):
+            rows[record].update(version=1, status="resolved")
+            events.extend([
+                {"kind": "detail", "id": record, "status": "pending", "origin": "action"},
+                {"kind": "attempt", "id": record, "origin": "action"},
+                {"kind": "saved", "id": record, "origin": "action"},
+                {"kind": "detail", "id": record, "status": "resolved", "origin": "action"},
+                {"kind": "detail", "id": record, "status": "resolved", "origin": "action"},
+            ])
+        self.assertEqual(effects({"rows": rows, "events": events})["verified_revisits"], 0)
+        events.extend({"kind": "detail", "id": record, "status": "resolved", "origin": "client"}
+                      for record in EXPECTED)
+        self.assertTrue(effects({"rows": rows, "events": events})["verified_state"])
