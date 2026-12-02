@@ -1,28 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 96" fill="none" role="img" aria-label="Blitz MCP">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 96" fill="none" role="img" aria-label="Blitz MCP">
   <defs>
-    <linearGradient id="bg-l" x1="12" y1="8" x2="84" y2="88" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E293B"/>
-      <stop offset="100%" stop-color="#0F172A"/>
+    <linearGradient id="bg-l" x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#EFF3F8"/>
     </linearGradient>
-    <linearGradient id="rim-l" x1="12" y1="8" x2="84" y2="88" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#D97706"/>
-      <stop offset="55%" stop-color="#475569"/>
-      <stop offset="100%" stop-color="#0284C7"/>
+    <linearGradient id="rim-l" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="60%" stop-color="#94A3B8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#D97706" stop-opacity="0.42"/>
     </linearGradient>
-    <linearGradient id="bolt-l" x1="36" y1="18" x2="62" y2="78" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FEF08A"/>
-      <stop offset="48%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#EA580C"/>
+    <linearGradient id="ring-l" x1="18" y1="20" x2="98" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080E1C"/>
+      <stop offset="52%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <linearGradient id="bolt-l" x1="38" y1="92" x2="116" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="30%" stop-color="#EA580C"/>
+      <stop offset="68%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="bolt-hi-l" x1="48" y1="64" x2="116" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="55%" stop-color="#FEF08A"/>
+      <stop offset="100%" stop-color="#FFFBEB"/>
     </linearGradient>
   </defs>
-  <g transform="translate(8,4) scale(0.6875)">
-    <path d="M64 6L113.5 34.5V93.5L64 122L14.5 93.5V34.5L64 6Z" fill="url(#bg-l)" stroke="url(#rim-l)" stroke-width="3.8" stroke-linejoin="round"/>
-    <path d="M40 47L29 64L40 81" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
-    <path d="M88 47L99 64L88 81" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
-    <path d="M71 24L45 67H62L55 104L83 59H66L71 24Z" fill="url(#bolt-l)"/>
+  <g transform="translate(4,4) scale(0.6875)">
+    <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg-l)"/>
+    <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="25.25" stroke="url(#rim-l)" stroke-width="1.5"/>
+    <path d="M 62 18 A 48 48 0 1 0 110 66 L 95.5 66 A 33.5 33.5 0 1 1 62 32.5 Z" fill="url(#ring-l)"/>
+    <path d="M 116 12 L 45 63 L 59.5 64.5 L 37 92 L 91 55 L 78 53 Z" fill="url(#bolt-l)"/>
+    <path d="M 116 12 L 49 61.5 L 61.5 63 L 83 41.5 Z" fill="url(#bolt-hi-l)" fill-opacity="0.72"/>
+    <path d="M 59.5 64.5 L 91 55 L 37 92 Z" fill="#9A3412" fill-opacity="0.28"/>
   </g>
-  <text x="112" y="54" fill="#0F172A" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="38" font-weight="800" letter-spacing="-0.03em">BLITZ</text>
-  <rect x="233" y="24" width="76" height="32" rx="7" fill="#FEF3C7" stroke="#D97706" stroke-opacity="0.65" stroke-width="1.5"/>
-  <text x="271" y="46" text-anchor="middle" fill="#B45309" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="700" letter-spacing="0.06em">MCP</text>
-  <text x="113" y="77" fill="#475569" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="14" font-weight="500" letter-spacing="0.01em">Ultra-token-efficient, sandboxed CodeAct toolkit for MCP</text>
+  <text id="wm-title" x="110" y="51" fill="#080E1C" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="38" font-weight="800" letter-spacing="-0.03em">BLITZ</text>
+  <rect x="226" y="21" width="74" height="32" rx="7" fill="#FEF3C7" stroke="#D97706" stroke-opacity="0.72" stroke-width="1.5"/>
+  <text x="263" y="43" text-anchor="middle" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="700" letter-spacing="0.06em">MCP</text>
+  <text id="wm-tag" x="111" y="76" fill="#475569" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="14" font-weight="500" letter-spacing="0.005em">Ultra-token-efficient, sandboxed CodeAct toolkit for MCP</text>
 </svg>

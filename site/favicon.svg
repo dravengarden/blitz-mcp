@@ -1,27 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Blitz MCP logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Blitz MCP">
   <defs>
-    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#141821"/>
-      <stop offset="100%" stop-color="#090B10"/>
+    <linearGradient id="bg" x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131F38"/>
+      <stop offset="52%" stop-color="#080E1C"/>
+      <stop offset="100%" stop-color="#04070F"/>
     </linearGradient>
-    <linearGradient id="rim" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.85"/>
-      <stop offset="50%" stop-color="#334155" stop-opacity="0.65"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.75"/>
+    <radialGradient id="amber-halo" cx="78" cy="48" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FD9E03" stop-opacity="0.18"/>
+      <stop offset="55%" stop-color="#F59E0B" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#080E1C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring-metal" x1="18" y1="20" x2="98" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="48%" stop-color="#DEE7F1"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
     </linearGradient>
-    <linearGradient id="bolt" x1="46" y1="20" x2="86" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FEF08A"/>
-      <stop offset="45%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#EA580C"/>
+    <linearGradient id="bolt-amber" x1="38" y1="92" x2="116" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C2410C"/>
+      <stop offset="30%" stop-color="#EA580C"/>
+      <stop offset="68%" stop-color="#FD9E03"/>
+      <stop offset="100%" stop-color="#FDE047"/>
+    </linearGradient>
+    <linearGradient id="bolt-highlight" x1="48" y1="64" x2="116" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="38%" stop-color="#FDE68A"/>
+      <stop offset="76%" stop-color="#FEFCE8"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
     </linearGradient>
   </defs>
-  <!-- Outer hexagonal containment frame -->
-  <path d="M64 6L113.5 34.5V93.5L64 122L14.5 93.5V34.5L64 6Z" fill="url(#bg)" stroke="url(#rim)" stroke-width="3.5" stroke-linejoin="round"/>
-  <!-- Inner isolation ring -->
-  <path d="M64 16L104.5 39.5V88.5L64 112L23.5 88.5V39.5L64 16Z" stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round"/>
-  <!-- Subtle code brackets flanking the bolt -->
-  <path d="M40 47L29 64L40 81" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/>
-  <path d="M88 47L99 64L88 81" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.85"/>
-  <!-- Forged Blitz lightning bolt -->
-  <path d="M71 24L45 67H62L55 104L83 59H66L71 24Z" fill="url(#bolt)"/>
+
+  <!-- Crisp inset obsidian rounded squircle (avoids light-mode border bleeding) -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#amber-halo)"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="25.25" stroke="#DEE7F1" stroke-opacity="0.16" stroke-width="1.5"/>
+
+  <!-- Bold 270 deg broken Ice-Platinum containment ring (cx=62, cy=66, R_out=48, R_in=33.5) -->
+  <path d="M 62 18 A 48 48 0 1 0 110 66 L 95.5 66 A 33.5 33.5 0 1 1 62 32.5 Z" fill="url(#ring-metal)"/>
+
+  <!-- Piercing Sonic Strike Spear (16x16-safe bold silhouette + crisp faceted bevels) -->
+  <path d="M 116 12 L 45 63 L 59.5 64.5 L 37 92 L 91 55 L 78 53 Z" fill="url(#bolt-amber)"/>
+  <path d="M 116 12 L 49 61.5 L 61.5 63 L 83 41.5 Z" fill="url(#bolt-highlight)" fill-opacity="0.92"/>
+  <path d="M 59.5 64.5 L 91 55 L 37 92 Z" fill="#C2410C" fill-opacity="0.3"/>
 </svg>

@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
-  <img alt="Blitz MCP" src="assets/logo-light.svg" width="440" />
+  <img alt="Blitz MCP" src="assets/logo-light.svg" width="480" />
 </picture>
 
 <p>
