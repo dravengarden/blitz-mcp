@@ -240,3 +240,20 @@ Blitz moved in opposite directions across the two runs. Reversing the
 canonical arms exposes one source of variation, while compact order and
 provider cache remain uncontrolled. FS replays used the GH-01 runner
 revision and retain their individual run provenance.
+
+### Compact-first GH-01 calibration
+
+An explicit arm permutation lets the compact variant run first. The run
+records the observed position of each arm. All three passed this calibration.
+
+```sh
+nix develop -c python3 eval/native/run.py run --case GH-01 \
+  --order compact,blitz,native --records gh01-compact-first.jsonl
+python3 eval/native/run.py report --case GH-01 \
+  --records eval/native/results/gh01-compact-first.jsonl
+```
+
+The three GH-01 runs consistently recorded five help calls for canonical
+Blitz and three for compact. Compact used more total tokens in two runs and
+fewer in one. The three orders are exploratory and provider cache state was
+observed, with no cache isolation between trials.
