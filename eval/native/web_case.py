@@ -159,7 +159,8 @@ def variant(arm, prompt, repo):
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest else None,
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "instructions_sha256": hashlib.sha256(hint.encode()).hexdigest() if arm in hints else None,
-        "hint_bytes": len(hint.encode()),
+        "hint_bytes": None if arm == "exact-help" else len(hint.encode()),
+        **({"server_generated_help_hints": True} if arm == "exact-help" else {}),
     }
 
 

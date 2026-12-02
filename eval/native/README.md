@@ -393,3 +393,46 @@ The direct arm attempted 11 execute calls and the hinted direct arm issued
 three; both submitted exactly three writes with three explicit revisits.
 The canonical queue-topic hint again used one help call, versus three for
 canonical Blitz. Results come from one fixed-order trial per arm.
+
+### WEB-01 exact operation help
+
+Use the WEB-01 dependencies above and build the `next` branch with preview enabled.
+
+```sh
+nix develop -c cargo build --locked -p blitz-filesystem-bench -p blitz-sandbox \
+  --features blitz-filesystem-bench/preview --bin blitz-filesystem-bench \
+  --bin blitz-supervisor --target-dir target
+nix develop -c python3 eval/native/run.py verify --case WEB-01 --help-discovery
+nix develop -c python3 eval/native/profile_web01.py --help-discovery --repeats 10 --seed 42
+```
+
+The checked-in [scripted profile](results/web01-help-discovery-profile.json)
+uses the same manifest, browser actions and effect grader for both arms.
+It forces an index lookup in both arms, then one grouped topic lookup or
+two exact lookups for the required read and write contracts. The response
+sizes count the UTF-8 text blocks, excluding RPC framing and the separate
+structured result field.
+
+| Metric | Grouped help | Exact help |
+| --- | ---: | ---: |
+| Verified browser effects | 10/10 | 10/10 |
+| Help lookups, including the index | 2 | 3 |
+| Help text bytes, including the index | 1,020 | 1,128 |
+| Generated initialize instruction bytes | 0 | 179 |
+| Median help lookup time per trial | 0.821 ms | 1.429 ms |
+| Median browser workflow time, excluding help and initialization | 2,962 ms | 2,915 ms |
+
+An individual `queue.open` lookup uses 420 bytes and `queue.resolve` uses
+527 bytes. The grouped `queue` response covers both in 839 bytes, so it is
+smaller when the workflow needs both operations. The scripted browser
+workflow issues six program reads and three writes in both arms. Timing does
+not establish an end-to-end model speedup. No model requests were made.
+
+For a live pair from a standalone terminal with the pinned Codex CLI and
+an active ChatGPT login:
+
+```sh
+nix develop -c python3 eval/native/run.py run --case WEB-01 --help-discovery \
+  --seed 42 --max-trials 2 --max-total-tokens 520000 --records web01-help-live.jsonl
+python3 eval/native/run.py report --case WEB-01 --help-discovery --records web01-help-live.jsonl
+```

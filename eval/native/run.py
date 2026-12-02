@@ -58,6 +58,7 @@ class Case:
     max_updates: int = LIMIT_REQUESTS
     ablation: bool = False
     write_discovery: bool = False
+    help_discovery: bool = False
 
     @property
     def tools(self):
@@ -65,6 +66,8 @@ class Case:
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
         if self.name == "WEB-01":
             base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            if self.help_discovery:
+                return {BLITZ: base[BLITZ], "exact-help": base[BLITZ]}
             if self.write_discovery:
                 read = {"queue_open", "execute", "receipt"}
                 return {BLITZ: base[BLITZ], "hint": base[BLITZ],
@@ -198,6 +201,14 @@ def verify(arm, root, binary, files, case):
         if case.name == "GH-01":
             return github_case.verify(client, arm)
         if case.name == "WEB-01":
+            if arm == "exact-help":
+                response = client.request("tools/call", {
+                    "name": "read", "arguments": {"help": "queue.open"},
+                })
+                if (response.get("isError") or
+                        response.get("structuredContent", {}).get("matched") != "operation" or
+                        "help=<namespace.operation>" not in init.get("instructions", "")):
+                    raise ValueError("exact help preview is not active")
             return web_case.verify(client, arm, root)
         paths = list(files)
         if arm == NATIVE:
@@ -384,7 +395,8 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                                 if isinstance(arguments, dict) and "help" in arguments:
                                     call_kinds["help"] += 1
                                     topic = arguments["help"]
-                                    known = ("index", "actions", "repos", "pulls", "github", "fixture", "queue")
+                                    known = ("index", "actions", "repos", "pulls", "github", "fixture", "queue",
+                                             "queue.open", "queue.resolve", "queue.snapshot")
                                     help_topics[topic if topic in known else "other"] += 1
                                     if item.get("result") is not None:
                                         help_result_bytes += len(json.dumps(item["result"], ensure_ascii=False,
@@ -472,7 +484,7 @@ def report(records, case=CASES["FS-01"]):
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
-    required = case.tools if case.ablation or case.write_discovery else (NATIVE, BLITZ)
+    required = (NATIVE, BLITZ) if case.name == "GH-01" else case.tools
     complete = sum(all(arm in arms and arms[arm]["started"] and arms[arm]["outcome"] != "invalid"
                        for arm in required)
                    for arms in pairs.values())
@@ -540,14 +552,16 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--ablation", action="store_true", help="Include WEB-01 interface variants")
     modes.add_argument("--write-discovery", action="store_true", help="Run WEB-01 write discovery variants")
+    modes.add_argument("--help-discovery", action="store_true", help="Compare grouped and exact WEB-01 help")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--max-trials", type=int, default=5)
     parser.add_argument("--max-total-tokens", type=int, default=1_300_000)
     parser.add_argument("--order", help="Comma-separated permutation of the case's arms")
     args = parser.parse_args()
-    if (args.ablation or args.write_discovery) and args.case != "WEB-01":
+    if (args.ablation or args.write_discovery or args.help_discovery) and args.case != "WEB-01":
         parser.error("interface variants are specific to WEB-01")
-    case = replace(CASES[args.case], ablation=args.ablation, write_discovery=args.write_discovery)
+    case = replace(CASES[args.case], ablation=args.ablation, write_discovery=args.write_discovery,
+                   help_discovery=args.help_discovery)
     order = None
     if args.order is not None:
         order = args.order.split(",")
@@ -563,14 +577,14 @@ def main():
     if case.name == "WEB-01":
         browser_versions = web_case.versions()
     baseline = None
-    for arm in case.tools:
+    for position, arm in enumerate(case.tools):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = snapshot(root, case)
             signal.alarm(30)
             try:
                 values = verify(arm, root, binary, files, case)
-                if arm == NATIVE:
+                if position == 0:
                     baseline = values
                 elif values != baseline:
                     raise ValueError(f"{arm} backend responses differ from native")
@@ -619,7 +633,7 @@ def main():
             active_order = order
             if active_order is None:
                 seed = args.seed + repeat
-                active_order = list(case.tools) if case.ablation or case.write_discovery else [NATIVE, BLITZ]
+                active_order = [NATIVE, BLITZ] if case.name == "GH-01" else list(case.tools)
                 random.Random(seed).shuffle(active_order)
                 if case.name == "GH-01":
                     active_order.append("compact")
