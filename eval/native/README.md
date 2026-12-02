@@ -284,7 +284,10 @@ directory. The namespace provides Chromium process isolation. Chromium's
 own sandbox is disabled in both arms. Each arm starts its own app and browser.
 The narrow stdio proxy allows navigation to fixed queue or record URLs,
 snapshots and clicks, and inlines Playwright's snapshot-file responses for
-both clients. It does not expose evaluation or file tools. Browser action
+both clients. It does not expose evaluation or file tools. Codex approves
+only the benchmark tool allowlist for each disposable arm so annotated
+browser tools and Blitz writes can run without a prompt. This policy is
+passed to the trial process. Browser action
 and navigation timeout are 3 s; Codex's MCP tool timeout is 12 s. The Blitz
 program limit is 10 s and 32 KiB output. The overall calibration stop is
 100 s, 260,000 observed tokens or 22 observed usage updates.

@@ -274,6 +274,9 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         "mcp_servers.benchmark.enabled_tools": sorted(case.tools[arm]),
         "mcp_servers.benchmark.required": True, "mcp_servers.benchmark.tool_timeout_sec": 12,
     }
+    if case.name == "WEB-01":
+        for tool in case.tools[arm]:
+            config[f"mcp_servers.benchmark.tools.{tool}.approval_mode"] = "approve"
     cmd = ["env", "-u", "OPENAI_API_KEY", "-u", "CODEX_API_KEY", "-u", "OPENAI_BASE_URL",
            "codex", "app-server", "--stdio"]
     for key, value in config.items():
@@ -295,6 +298,8 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     usage_complete = False
     answer = None
     calls = Counter()
+    tool_errors = Counter()
+    approval_rejections = 0
     call_kinds = Counter()
     help_topics = Counter()
     help_result_bytes = 0
@@ -331,6 +336,12 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
                     kind = item["type"]
                     if kind == "mcpToolCall":
                         if item["server"] == "benchmark" and item["tool"] in case.tools[arm]:
+                            if item.get("status") == "failed" or item.get("error"):
+                                name = item["tool"]
+                                tool_errors[name] += 1
+                                error = item.get("error") or {}
+                                if isinstance(error, dict) and "requires approval" in error.get("message", ""):
+                                    approval_rejections += 1
                             calls[item["tool"]] += 1
                             if arm != NATIVE and item["tool"] == "read":
                                 arguments = item.get("arguments")
@@ -379,6 +390,8 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
     if begin is not None:
         row["seconds"] = round((end or time.monotonic()) - begin, 3)
     row["mcp_calls"] = dict(calls)
+    row["mcp_tool_errors"] = dict(tool_errors)
+    row["approval_rejections"] = approval_rejections
     row["blitz_read_kinds"] = dict(call_kinds)
     row["help_topics"] = dict(help_topics)
     row["observed_help_result_bytes"] = help_result_bytes
@@ -393,7 +406,7 @@ def trial(case, arm, root, binary, pair, position, seed, environment):
         observed = web_case.observations(root)
         blocked = root / "blocked"
         row["blocked_tool_attempts"] = len(blocked.read_text().splitlines()) if blocked.exists() else 0
-        if observed is None:
+        if observed is None or approval_rejections:
             row["outcome"] = "invalid"
         else:
             row["effects"] = grade_web01.effects(observed)
@@ -462,6 +475,7 @@ def report(records, case=CASES["FS-01"]):
                 for key in ("attempts", "saved", "unexpected_attempts", "duplicate_attempts", "verified_revisits")
             }
             result[arm]["blocked_tool_attempts"] = sum(row.get("blocked_tool_attempts", 0) for row in rows)
+            result[arm]["approval_rejections"] = sum(row.get("approval_rejections", 0) for row in rows)
     return result
 
 
