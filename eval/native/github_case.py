@@ -42,11 +42,13 @@ def command(arm, root, blitz):
     ]
     if arm == "native":
         return upstream
+    if arm == "direct-only":
+        return [str(blitz), "--github", "direct-only", *upstream]
     return [str(blitz), "--github", arm, str(root / "runtime"), *upstream]
 
 
 def call(client, arm, name, arguments):
-    if arm == "native":
+    if arm in {"native", "direct-only"}:
         request = {"name": name, "arguments": arguments}
     else:
         operation = OPERATIONS[name][arm == "compact"]
@@ -87,6 +89,10 @@ def verify(client, arm):
             raise ValueError(f"{arm} {name} parity check failed")
         if arm == "native":
             values.append(json.loads(result["content"][0]["text"]))
+        elif arm == "direct-only":
+            if "structuredContent" in result:
+                raise ValueError("direct-only string result must omit structuredContent under MCP 2025-11-25")
+            values.append(json.loads(json.loads(result["content"][0]["text"])))
         else:
             values.append(json.loads(result["structuredContent"]["value"]))
     rejected = call(client, arm, "get_commit", {**repo, "owner": "outside", "sha": APP})

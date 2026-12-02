@@ -9,6 +9,7 @@ import unittest
 
 from blitz_mcp import (
     MCP_LATEST,
+    MCP_LEGACY,
     BlitzClient,
     Channel,
     MAX_FRAME_BYTES,
@@ -141,6 +142,66 @@ class TestBlitzMcpPython(unittest.TestCase):
             self.assertEqual(hdrs.get("mcp-protocol-version"), MCP_LATEST)
             self.assertEqual(hdrs.get("mcp-method"), "tools/call")
             self.assertEqual(hdrs.get("mcp-name"), "status")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_client_exact_tools_execute_schema_and_non_object_across_eras(self) -> None:
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                msg = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen.append(({k.lower(): v for k, v in self.headers.items()}, msg))
+                tool = msg["params"]["name"]
+                if tool == "items_list":
+                    result: dict[str, object] = {
+                        "isError": False,
+                        "content": [{"type": "text", "text": '["a","b"]'}],
+                    }
+                else:
+                    result = {
+                        "isError": False,
+                        "structuredContent": {
+                            "outcome": "done",
+                            "tool": tool,
+                            "args": msg["params"]["arguments"],
+                        },
+                    }
+                raw = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            for ver in (MCP_LATEST, MCP_LEGACY):
+                c = BlitzClient(
+                    f"http://127.0.0.1:{port}/mcp/blitz",
+                    protocol_version=ver,
+                    tool_prefix="kv_",
+                )
+                direct = c.call_exact_tool("items_list", {"limit": 2})
+                self.assertEqual(direct.structured_content, ["a", "b"])
+                ea = c.execute_action(action="items.write", arguments={"key": "k"}, operation="op-1")
+                self.assertEqual(ea.structured_content["tool"], "kv_execute")
+                self.assertNotIn("domain", ea.structured_content["args"])
+                ep = c.execute_program(program="return 1;", operation="op-2")
+                self.assertEqual(ep.structured_content["tool"], "kv_execute")
+                self.assertNotIn("domain", ep.structured_content["args"])
+            self.assertEqual(seen[0][1]["params"]["name"], "items_list")
+            self.assertEqual(seen[0][0].get("mcp-protocol-version"), MCP_LATEST)
+            self.assertEqual(seen[3][0].get("mcp-protocol-version"), MCP_LEGACY)
+            self.assertIsNone(seen[3][0].get("mcp-method"))
         finally:
             srv.shutdown()
             srv.server_close()

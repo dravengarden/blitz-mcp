@@ -23,10 +23,8 @@ pub mod validate;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-#[cfg(feature = "sandbox")]
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use blitz_core::budget::RunBudget;
@@ -52,10 +50,10 @@ use crate::validate::{raw_to_json, validate_operation_output, validate_parsed_in
 use rmcp::ServerHandler;
 #[cfg(feature = "rmcp")]
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
-    ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 #[cfg(feature = "rmcp")]
 use rmcp::service::{RequestContext, RoleServer};
@@ -67,6 +65,14 @@ const RECEIPT_TOOL: &str = include_str!("../spec/receipt.json");
 const ERRORS: &str = include_str!("../spec/errors.json");
 const MAX_PROGRAM: usize = 32 * 1024;
 const MAX_HELP_TOPIC: usize = 131;
+const HELP_RENDERER_VERSION: &str = "v2";
+const MAX_CATALOG_CACHE_ENTRIES: usize = 64;
+#[cfg(feature = "preview")]
+const MAX_BATCH_SELECTORS: usize = 8;
+#[cfg(feature = "preview")]
+const MAX_SEARCH_HITS: usize = 8;
+#[cfg(feature = "preview")]
+const MAX_HELP_RESPONSE_BYTES: usize = 12 * 1024;
 
 /// The read profile's resident tool definitions as raw JSON values, in a fixed
 /// order (prompt-cache stability).
@@ -180,6 +186,11 @@ pub trait ActionExecutor: Send + Sync {
         deadline: Instant,
     ) -> ExecuteOutcome;
 }
+
+/// Optional per-operation discovery authorization hook checked BEFORE matching,
+/// counting, suggesting, or rendering on every discovery path (`help`, `sdk`,
+/// `resources/read`, and `tools/list`). Fail-closed on panic.
+pub type DiscoveryAuthorizer = Arc<dyn Fn(&Grant, &str) -> bool + Send + Sync>;
 
 /// Optional authorization hook checked before disclosing any receipt via
 /// `receipt`. Fail-closed: if `grant.scopes` is empty or this hook returns
@@ -435,33 +446,52 @@ fn parse_read_args<'a>(
     args: &'a Map<String, Value>,
     accept_code_alias: bool,
     max_timeout_ms: u64,
+    max_help_len: usize,
 ) -> ParsedRead<'a> {
-    let has_help = args.contains_key("help");
-    let prog_key = if args.contains_key("program") {
+    let is_present = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+    let has_help = is_present("help");
+    let has_program = is_present("program");
+    let has_code = accept_code_alias && is_present("code");
+    let prog_key = if has_program {
         Some("program")
-    } else if accept_code_alias && args.contains_key("code") {
+    } else if has_code {
         Some("code")
     } else {
         None
     };
-    if accept_code_alias && args.contains_key("program") && args.contains_key("code") {
+    if has_program && has_code {
         return ParsedRead::Error(error_payload("invalid_argument", Some("/program")));
     }
     if has_help == prog_key.is_some() {
         return ParsedRead::Error(error_payload("invalid_argument", None));
     }
     if has_help {
-        if args.len() != 1 {
-            return ParsedRead::Error(error_payload("invalid_argument", None));
+        // Allow explicit `null` on inactive strict-mode fields; reject any non-null extra field
+        // or unknown key.
+        for (k, v) in args {
+            if k == "help" {
+                continue;
+            }
+            let allowed_inactive =
+                matches!(k.as_str(), "program" | "language" | "format" | "timeout_ms")
+                    || (accept_code_alias && k == "code");
+            if !allowed_inactive || !v.is_null() {
+                return ParsedRead::Error(error_payload("invalid_argument", None));
+            }
         }
         return match args.get("help").and_then(Value::as_str) {
-            Some(t) if !t.is_empty() && t.len() <= MAX_HELP_TOPIC => ParsedRead::Help(t),
+            Some(t) if !t.is_empty() && t.len() <= max_help_len => ParsedRead::Help(t),
             _ => ParsedRead::Error(error_payload("invalid_help", None)),
         };
     }
     let pk = prog_key.expect("checked Some above");
-    for k in args.keys() {
-        if k != pk && !matches!(k.as_str(), "language" | "format" | "timeout_ms") {
+    for (k, v) in args {
+        if k == pk || matches!(k.as_str(), "language" | "format" | "timeout_ms") {
+            continue;
+        }
+        let allowed_inactive =
+            k == "help" || (accept_code_alias && (k == "code" || k == "program"));
+        if !allowed_inactive || !v.is_null() {
             return ParsedRead::Error(error_payload("invalid_argument", None));
         }
     }
@@ -472,21 +502,21 @@ fn parse_read_args<'a>(
         return ParsedRead::Error(error_payload("invalid_argument", Some("/program")));
     }
     let language = match args.get("language") {
-        None => "ts",
+        None | Some(Value::Null) => "ts",
         Some(v) => match v.as_str() {
             Some(l @ ("ts" | "js")) => l,
             _ => return ParsedRead::Error(error_payload("invalid_argument", Some("/language"))),
         },
     };
     let format = match args.get("format") {
-        None => Format::Body,
+        None | Some(Value::Null) => Format::Body,
         Some(v) => match v.as_str().and_then(Format::parse) {
             Some(f) => f,
             None => return ParsedRead::Error(error_payload("invalid_argument", Some("/format"))),
         },
     };
     let timeout_ms = match args.get("timeout_ms") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(v) => match v.as_u64() {
             Some(ms) if ms >= 1 && ms <= max_timeout_ms.min(60_000) => Some(ms),
             _ => return ParsedRead::Error(error_payload("invalid_argument", Some("/timeout_ms"))),
@@ -592,6 +622,32 @@ impl ServiceCapabilities {
     }
 }
 
+/// Cached help & SDK rendering for one authorized operation subset.
+struct CachedCatalog {
+    #[cfg(feature = "preview")]
+    manifest: Manifest,
+    help: Value,
+    sdk: String,
+}
+
+fn build_catalog(manifest: Manifest, exact_help: bool) -> CachedCatalog {
+    let mut help = blitz_manifest::help(&manifest);
+    if exact_help && let Some(index) = help["index"].as_array_mut() {
+        for entry in index.iter_mut().filter(|entry| entry.get("help").is_some()) {
+            if let Some(topic) = entry["topic"].as_str() {
+                entry["help"] = json!(format!("{topic}."));
+            }
+        }
+    }
+    let sdk = blitz_manifest::sdk_document(&manifest);
+    CachedCatalog {
+        #[cfg(feature = "preview")]
+        manifest,
+        help,
+        sdk,
+    }
+}
+
 /// Builder for [`BlitzService`].
 pub struct BlitzServiceBuilder {
     manifest: Manifest,
@@ -605,6 +661,7 @@ pub struct BlitzServiceBuilder {
     receipt_store: Option<Arc<dyn ReceiptStore>>,
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
     receipt_authorizer: Option<ReceiptAuthorizer>,
+    discovery_authorizer: Option<DiscoveryAuthorizer>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
     preset: Option<SurfacePreset>,
@@ -612,6 +669,8 @@ pub struct BlitzServiceBuilder {
     expose_execute: Option<bool>,
     expose_receipt: Option<bool>,
     expose_status: Option<bool>,
+    public_topics: Vec<String>,
+    isolated_session_binding: bool,
     help_hints: bool,
     #[cfg(feature = "preview")]
     exact_help: bool,
@@ -640,6 +699,32 @@ impl BlitzServiceBuilder {
 
     pub fn with_receipt_authorizer(mut self, authorizer: ReceiptAuthorizer) -> Self {
         self.receipt_authorizer = Some(authorizer);
+        self
+    }
+
+    /// Filter every discovery path (`help`, `sdk`, `resources/read`, and
+    /// `tools/list`) per operation against the caller's live [`Grant`].
+    pub fn with_discovery_authorizer(mut self, authorizer: DiscoveryAuthorizer) -> Self {
+        self.discovery_authorizer = Some(authorizer);
+        self
+    }
+
+    /// Explicitly mark manifest topics as public so shared multi-tenant
+    /// handshake instructions may list them safely without tenant leakage.
+    pub fn with_public_topics<I, S>(mut self, topics: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.public_topics = topics.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Declare that this `BlitzService` instance is bound exclusively to one
+    /// authenticated, immutable session grant (e.g. a dedicated stdio server),
+    /// permitting grant-authorized topic hints in handshake `instructions`.
+    pub fn with_isolated_session_binding(mut self, enabled: bool) -> Self {
+        self.isolated_session_binding = enabled;
         self
     }
 
@@ -806,24 +891,13 @@ impl BlitzServiceBuilder {
             }
         }
 
-        let help = blitz_manifest::help(&self.manifest);
         #[cfg(feature = "preview")]
-        let help = if self.exact_help {
-            let mut help = help;
-            if let Some(index) = help["index"].as_array_mut() {
-                for entry in index.iter_mut().filter(|entry| entry.get("help").is_some()) {
-                    if let Some(topic) = entry["topic"].as_str() {
-                        entry["help"] = json!(format!("{topic}."));
-                    }
-                }
-            }
-            help
-        } else {
-            help
-        };
-        let sdk = blitz_manifest::sdk_document(&self.manifest);
+        let exact_help = self.exact_help;
+        #[cfg(not(feature = "preview"))]
+        let exact_help = false;
+
         let effective_instructions =
-            (self.help_hints && expose_codeact_read).then(|| self.help_instructions());
+            (self.help_hints && expose_codeact_read).then(|| self.help_instructions(exact_help));
         let receipt_resolver = self.receipt_resolver.or_else(|| {
             self.receipt_store
                 .clone()
@@ -832,8 +906,6 @@ impl BlitzServiceBuilder {
 
         Ok(BlitzService {
             manifest: self.manifest,
-            help,
-            sdk,
             #[cfg(feature = "sandbox")]
             runtime: self.runtime,
             handler: self.handler,
@@ -844,6 +916,7 @@ impl BlitzServiceBuilder {
             receipt_store: self.receipt_store,
             receipt_resolver,
             receipt_authorizer: self.receipt_authorizer,
+            discovery_authorizer: self.discovery_authorizer,
             status_extender: self.status_extender,
             surface: self.surface,
             expose_codeact_read,
@@ -852,6 +925,7 @@ impl BlitzServiceBuilder {
             expose_status,
             effective_instructions,
             direct_capacity: Arc::new(Capacity::default()),
+            catalog_cache: Arc::new(Mutex::new(BTreeMap::new())),
             #[cfg(feature = "preview")]
             exact_help: self.exact_help,
         })
@@ -862,32 +936,118 @@ impl BlitzServiceBuilder {
             .unwrap_or_else(|e| panic!("invalid BlitzService configuration: {e}"))
     }
 
-    fn help_instructions(&self) -> String {
+    fn help_instructions(&self, exact_help: bool) -> String {
         const HINT_BUDGET: usize = 512;
         let read = self.surface.tool_name("read");
-        let mut hints = format!(
-            "Use {read} with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision."
-        );
-        #[cfg(feature = "preview")]
-        let exact_hint = if self.exact_help {
-            " Use help=<namespace.operation> for one signature or action contract."
-        } else {
-            ""
-        };
-        #[cfg(not(feature = "preview"))]
-        let exact_hint = "";
-        if hints.len() + exact_hint.len() > HINT_BUDGET {
-            hints = "Use the read tool with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision.".into();
+
+        // Determine safe handshake topic selectors:
+        // - Isolated single-session binding: authorized topics for the session grant.
+        // - Shared multi-tenant service: only explicitly declared `public_topics`.
+        let mut safe_topics: Vec<String> = Vec::new();
+        if self.isolated_session_binding {
+            let grant = self.grants.current();
+            let mut seen = std::collections::BTreeSet::new();
+            for op in &self.manifest.operations {
+                let allowed = match &self.discovery_authorizer {
+                    Some(auth) => {
+                        catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name))).unwrap_or(false)
+                    }
+                    None => true,
+                };
+                if !allowed {
+                    continue;
+                }
+                let topic = op.name.split('.').next().unwrap_or_default();
+                if matches!(topic, "index" | "all" | "sdk") {
+                    if exact_help {
+                        seen.insert(format!("{topic}."));
+                    } else {
+                        seen.insert(op.name.clone());
+                    }
+                } else {
+                    seen.insert(topic.to_owned());
+                }
+            }
+            safe_topics.extend(seen);
+        } else if !self.public_topics.is_empty() {
+            let manifest_topics: std::collections::BTreeSet<&str> = self
+                .manifest
+                .operations
+                .iter()
+                .map(|op| op.name.split('.').next().unwrap_or_default())
+                .collect();
+            let mut seen = std::collections::BTreeSet::new();
+            for t in &self.public_topics {
+                if manifest_topics.contains(t.as_str()) {
+                    if matches!(t.as_str(), "index" | "all" | "sdk") {
+                        if exact_help {
+                            seen.insert(format!("{t}."));
+                        }
+                    } else {
+                        seen.insert(t.clone());
+                    }
+                }
+            }
+            safe_topics.extend(seen);
         }
-        hints.push_str(exact_hint);
-        if self.surface.expose_direct_tools {
+
+        let mut hints = if safe_topics.len() == 1 {
+            let only = &safe_topics[0];
+            format!(
+                "Call {read} with help={only} once for TypeScript signatures and action contracts. Reuse help by revision."
+            )
+        } else if !safe_topics.is_empty() {
+            let list = safe_topics.join(", ");
+            let base = if exact_help {
+                format!(
+                    "Topics: {list}. Call {read} with help=<topic>, help=a,b (batch), help=<namespace.operation>, or help=search:<term>. Reuse help by revision."
+                )
+            } else {
+                format!(
+                    "Topics: {list}. Call {read} with help=<topic> for TypeScript signatures. Reuse help by revision."
+                )
+            };
+            if base.len() <= HINT_BUDGET {
+                base
+            } else {
+                format!(
+                    "Use {read} with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision."
+                )
+            }
+        } else {
+            let mut base = format!(
+                "Use {read} with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision."
+            );
+            let exact_hint = if exact_help {
+                " Use help=<namespace.operation> for one signature or action contract."
+            } else {
+                ""
+            };
+            if base.len() + exact_hint.len() > HINT_BUDGET {
+                base = "Use the read tool with help=index for topic names, then help=<topic> for TypeScript signatures. Reuse help by revision.".into();
+            }
+            base.push_str(exact_hint);
+            base
+        };
+
+        // Only include direct-shortcut pointers in handshake hints when no
+        // per-tenant discovery filter is active, or on an isolated binding.
+        if self.surface.expose_direct_tools
+            && (self.isolated_session_binding || self.discovery_authorizer.is_none())
+        {
+            let grant = self.grants.current();
             let mut shortcuts: Vec<_> = self
                 .manifest
                 .operations
                 .iter()
                 .filter_map(|op| {
                     let tool = op.direct_tool.as_ref()?;
-                    (op.kind == Kind::Read || self.action_executor.is_some())
+                    let allowed = match &self.discovery_authorizer {
+                        Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name)))
+                            .unwrap_or(false),
+                        None => true,
+                    };
+                    (allowed && (op.kind == Kind::Read || self.action_executor.is_some()))
                         .then_some((&tool.name, &op.name))
                 })
                 .collect();
@@ -912,8 +1072,6 @@ impl BlitzServiceBuilder {
 #[derive(Clone)]
 pub struct BlitzService {
     manifest: Manifest,
-    help: Value,
-    sdk: String,
     #[cfg(feature = "sandbox")]
     runtime: Option<RuntimeBackend>,
     handler: Arc<dyn Handler>,
@@ -924,6 +1082,7 @@ pub struct BlitzService {
     receipt_store: Option<Arc<dyn ReceiptStore>>,
     receipt_resolver: Option<Arc<dyn ReceiptResolver>>,
     receipt_authorizer: Option<ReceiptAuthorizer>,
+    discovery_authorizer: Option<DiscoveryAuthorizer>,
     status_extender: Option<StatusExtender>,
     surface: SurfaceConfig,
     expose_codeact_read: bool,
@@ -932,6 +1091,7 @@ pub struct BlitzService {
     expose_status: bool,
     effective_instructions: Option<String>,
     direct_capacity: Arc<Capacity>,
+    catalog_cache: Arc<Mutex<BTreeMap<String, Arc<CachedCatalog>>>>,
     #[cfg(feature = "preview")]
     exact_help: bool,
 }
@@ -957,6 +1117,7 @@ impl BlitzService {
             receipt_store: None,
             receipt_resolver: None,
             receipt_authorizer: None,
+            discovery_authorizer: None,
             status_extender: None,
             surface: SurfaceConfig::default(),
             preset: None,
@@ -964,6 +1125,8 @@ impl BlitzService {
             expose_execute: None,
             expose_receipt: None,
             expose_status: None,
+            public_topics: Vec::new(),
+            isolated_session_binding: false,
             help_hints: false,
             #[cfg(feature = "preview")]
             exact_help: false,
@@ -991,6 +1154,7 @@ impl BlitzService {
             receipt_store: None,
             receipt_resolver: None,
             receipt_authorizer: None,
+            discovery_authorizer: None,
             status_extender: None,
             surface: SurfaceConfig {
                 expose_direct_tools: true,
@@ -1002,6 +1166,8 @@ impl BlitzService {
             expose_execute: Some(false),
             expose_receipt: None,
             expose_status: None,
+            public_topics: Vec::new(),
+            isolated_session_binding: false,
             help_hints: false,
             #[cfg(feature = "preview")]
             exact_help: false,
@@ -1019,6 +1185,93 @@ impl BlitzService {
         }
     }
 
+    fn exact_help_enabled(&self) -> bool {
+        #[cfg(feature = "preview")]
+        {
+            self.exact_help
+        }
+        #[cfg(not(feature = "preview"))]
+        {
+            false
+        }
+    }
+
+    fn is_operation_discoverable(&self, grant: &Grant, op_name: &str) -> bool {
+        match &self.discovery_authorizer {
+            Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(grant, op_name))).unwrap_or(false),
+            None => true,
+        }
+    }
+
+    fn authorized_catalog(&self, grant: &Grant) -> Arc<CachedCatalog> {
+        let exact_help = self.exact_help_enabled();
+        let (view_key, allowed_indices) = if self.discovery_authorizer.is_none() {
+            (
+                format!(
+                    "{}:{}:{}:all",
+                    self.manifest.revision, HELP_RENDERER_VERSION, exact_help
+                ),
+                None,
+            )
+        } else {
+            let mut indices = Vec::new();
+            let mut sig = String::new();
+            for (i, op) in self.manifest.operations.iter().enumerate() {
+                if self.is_operation_discoverable(grant, &op.name) {
+                    if !sig.is_empty() {
+                        sig.push(',');
+                    }
+                    sig.push_str(&i.to_string());
+                    indices.push(i);
+                }
+            }
+            (
+                format!(
+                    "{}:{}:{}:{}",
+                    self.manifest.revision, HELP_RENDERER_VERSION, exact_help, sig
+                ),
+                Some(indices),
+            )
+        };
+
+        if let Ok(cache) = self.catalog_cache.lock()
+            && let Some(hit) = cache.get(&view_key)
+        {
+            return hit.clone();
+        }
+
+        let filtered_manifest = match allowed_indices {
+            None => self.manifest.clone(),
+            Some(indices) => {
+                let mut m = self.manifest.clone();
+                let view_digest = operation_fingerprint(
+                    "catalog",
+                    None,
+                    HELP_RENDERER_VERSION,
+                    &self.manifest.revision,
+                    view_key.as_bytes(),
+                );
+                m.revision = format!("{}:{}", self.manifest.revision, &view_digest[..12]);
+                m.operations = indices
+                    .into_iter()
+                    .map(|i| self.manifest.operations[i].clone())
+                    .collect();
+                m
+            }
+        };
+        let built = Arc::new(build_catalog(filtered_manifest, exact_help));
+        if let Ok(mut cache) = self.catalog_cache.lock() {
+            if cache.len() >= MAX_CATALOG_CACHE_ENTRIES
+                && !cache.contains_key(&view_key)
+                && let Some(first_key) = cache.keys().next().cloned()
+            {
+                cache.remove(&first_key);
+            }
+            cache.insert(view_key, built.clone());
+        }
+        built
+    }
+
     /// Single capability table used consistently for listing, status, and dispatch.
     fn capabilities_for_grant(&self, grant: &Grant) -> ServiceCapabilities {
         let has_scope = !grant.scopes.is_empty();
@@ -1027,6 +1280,9 @@ impl BlitzService {
         if self.surface.expose_direct_tools {
             for (idx, op) in self.manifest.operations.iter().enumerate() {
                 if op.direct_tool.is_none() {
+                    continue;
+                }
+                if !self.is_operation_discoverable(grant, &op.name) {
                     continue;
                 }
                 if op.kind == Kind::Action && (self.action_executor.is_none() || !has_scope) {
@@ -1147,18 +1403,22 @@ impl BlitzService {
             } else {
                 (op.output.clone(), dt.idempotent)
             };
-            out.push(json!({
+            let mut tool_def = json!({
                 "name": dt.name,
                 "description": desc,
                 "inputSchema": schema,
-                "outputSchema": output_schema,
                 "annotations": {
                     "readOnlyHint": op.kind == Kind::Read,
                     "destructiveHint": dt.destructive,
                     "idempotentHint": idempotent_hint,
                     "openWorldHint": op.action.as_ref().is_some_and(|a| a.external_effects),
                 },
-            }));
+            });
+            // MCP 2025-11-25 requires outputSchema root type to be "object" when present.
+            if output_schema.get("type").and_then(Value::as_str) == Some("object") {
+                tool_def["outputSchema"] = output_schema;
+            }
+            out.push(tool_def);
         }
 
         if caps.status {
@@ -1170,15 +1430,54 @@ impl BlitzService {
         if caps.codeact_read {
             let mut read: Value = serde_json::from_str(READ_TOOL).expect("read.json parses");
             read["name"] = json!(self.surface.tool_name("read"));
+            let exact_help = self.exact_help_enabled();
+            let max_help_len = if exact_help { 256 } else { MAX_HELP_TOPIC };
+            let mut prog_props = Map::new();
+            prog_props.insert(
+                "program".into(),
+                json!({"type": "string", "maxLength": MAX_PROGRAM}),
+            );
             if self.surface.accept_code_alias {
-                let mut prog = read["inputSchema"]["oneOf"][0].clone();
-                if let Some(props) = prog["properties"].as_object_mut() {
-                    props.insert("code".into(), json!({"type": "string", "maxLength": 32768}));
+                prog_props.insert(
+                    "code".into(),
+                    json!({"type": "string", "maxLength": MAX_PROGRAM}),
+                );
+            }
+            prog_props.insert("language".into(), json!({"enum": ["ts", "js"]}));
+            prog_props.insert("format".into(), json!({"enum": ["body", "module"]}));
+            prog_props.insert(
+                "timeout_ms".into(),
+                json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": self.surface.max_timeout_ms.min(60_000),
+                }),
+            );
+            let mut prog_branch = json!({
+                "properties": Value::Object(prog_props),
+                "additionalProperties": false,
+            });
+            if !self.surface.accept_code_alias {
+                prog_branch["required"] = json!(["program"]);
+            }
+            let help_branch = json!({
+                "required": ["help"],
+                "properties": {
+                    "help": {"type": "string", "maxLength": max_help_len}
+                },
+                "additionalProperties": false,
+            });
+            read["inputSchema"] = json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "oneOf": [prog_branch, help_branch],
+            });
+            if exact_help && let Some(branches) = read["outputSchema"]["oneOf"].as_array_mut() {
+                for branch in branches {
+                    if let Some(matched) = branch.pointer_mut("/properties/matched") {
+                        *matched = json!({"enum": ["topic", "operation", "batch", "search"]});
+                    }
                 }
-                if let Some(obj) = prog.as_object_mut() {
-                    obj.remove("required");
-                }
-                read["inputSchema"]["oneOf"][0] = prog;
             }
             out.push(read);
         }
@@ -1188,17 +1487,52 @@ impl BlitzService {
             exec["name"] = json!(self.surface.tool_name("execute"));
             let mut branches = Vec::new();
             if caps.execute_action {
-                branches.push(exec["inputSchema"]["oneOf"][0].clone());
+                branches.push(json!({
+                    "required": ["action", "arguments"],
+                    "properties": {
+                        "action": {"type": "string", "pattern": "^[a-z][a-z0-9_.]{0,63}$"},
+                        "arguments": {"type": "object"},
+                        "operation": {"type": "string", "minLength": 1, "maxLength": 128}
+                    },
+                    "additionalProperties": false,
+                }));
             }
             if caps.execute_program {
-                let mut prog = exec["inputSchema"]["oneOf"][1].clone();
+                let mut prog_props = Map::new();
+                prog_props.insert(
+                    "program".into(),
+                    json!({"type": "string", "maxLength": MAX_PROGRAM}),
+                );
                 if self.surface.accept_code_alias {
-                    if let Some(props) = prog["properties"].as_object_mut() {
-                        props.insert("code".into(), json!({"type": "string", "maxLength": 32768}));
-                    }
-                    prog["required"] = json!(["operation"]);
+                    prog_props.insert(
+                        "code".into(),
+                        json!({"type": "string", "maxLength": MAX_PROGRAM}),
+                    );
                 }
-                branches.push(prog);
+                prog_props.insert(
+                    "operation".into(),
+                    json!({"type": "string", "minLength": 1, "maxLength": 128}),
+                );
+                prog_props.insert("language".into(), json!({"enum": ["ts", "js"]}));
+                prog_props.insert("format".into(), json!({"enum": ["body", "module"]}));
+                prog_props.insert(
+                    "timeout_ms".into(),
+                    json!({
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": self.surface.max_timeout_ms.min(60_000),
+                    }),
+                );
+                let required = if self.surface.accept_code_alias {
+                    json!(["operation"])
+                } else {
+                    json!(["program", "operation"])
+                };
+                branches.push(json!({
+                    "required": required,
+                    "properties": Value::Object(prog_props),
+                    "additionalProperties": false,
+                }));
             }
             if branches.len() == 1 {
                 let mut single = branches.remove(0);
@@ -1206,7 +1540,11 @@ impl BlitzService {
                 single["type"] = json!("object");
                 exec["inputSchema"] = single;
             } else {
-                exec["inputSchema"]["oneOf"] = Value::Array(branches);
+                exec["inputSchema"] = json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "oneOf": branches,
+                });
             }
             out.push(exec);
         }
@@ -1233,17 +1571,25 @@ impl BlitzService {
         })]
     }
 
-    /// Read one resource via `resources/read`.
+    /// Read one resource via `resources/read` under the current grant.
     pub fn read_resource(&self, uri: &str) -> Option<Value> {
+        let grant = self.grants.current();
+        self.read_resource_with_grant(&grant, uri)
+    }
+
+    /// Read one resource via `resources/read`, filtered to operations
+    /// authorized for `grant`.
+    pub fn read_resource_with_grant(&self, grant: &Grant, uri: &str) -> Option<Value> {
         let expected = self.surface.sdk_resource_uri.as_deref()?;
         if uri != expected {
             return None;
         }
+        let catalog = self.authorized_catalog(grant);
         Some(json!({
             "contents": [{
                 "uri": uri,
                 "mimeType": "text/typescript",
-                "text": self.sdk,
+                "text": catalog.sdk,
             }]
         }))
     }
@@ -1266,6 +1612,10 @@ impl BlitzService {
             caps.execute_program,
             caps.receipt,
         );
+        if self.discovery_authorizer.is_some() {
+            let catalog = self.authorized_catalog(grant);
+            base["help_revision"] = catalog.help["revision"].clone();
+        }
         if let Some(features) = base.get_mut("features").and_then(Value::as_object_mut) {
             features.insert("read".into(), json!(caps.codeact_read));
             if !caps.direct_tool_indices.is_empty() {
@@ -1284,30 +1634,187 @@ impl BlitzService {
         base
     }
 
+    fn invalid_help_for_catalog(catalog: &CachedCatalog) -> Value {
+        let mut error = error_payload("invalid_help", None);
+        if let Some(index) = catalog.help["index"].as_array() {
+            let mut topics: Vec<&str> = index
+                .iter()
+                .filter_map(|e| {
+                    e.get("help")
+                        .or_else(|| e.get("topic"))
+                        .and_then(Value::as_str)
+                })
+                .collect();
+            topics.sort_unstable();
+            topics.dedup();
+            if !topics.is_empty() {
+                let mut hint = String::from("Use help:'index' to list topics. Try");
+                let mut sep = " ";
+                for t in topics.into_iter().take(3) {
+                    if hint.len() + sep.len() + t.len() > 299 {
+                        break;
+                    }
+                    hint.push_str(sep);
+                    hint.push_str(t);
+                    sep = ", ";
+                }
+                hint.push('.');
+                error["error"]["hint"] = json!(hint);
+            }
+        }
+        error
+    }
+
     pub fn help(&self, topic: &str) -> Value {
+        let grant = self.grants.current();
+        self.help_with_grant(&grant, topic)
+    }
+
+    /// Resolve a `help` selector strictly within the operations authorized for `grant`.
+    pub fn help_with_grant(&self, grant: &Grant, topic: &str) -> Value {
+        let catalog = self.authorized_catalog(grant);
         if topic == "index" {
             return json!({
-                "revision": self.help["revision"],
-                "index": self.help["index"],
+                "revision": catalog.help["revision"],
+                "index": catalog.help["index"],
             });
         }
         if topic == "all" || topic == "sdk" {
             return json!({
-                "revision": self.help["revision"],
-                "sdk": self.sdk,
+                "revision": catalog.help["revision"],
+                "sdk": catalog.sdk,
             });
         }
+
+        #[cfg(feature = "preview")]
+        if self.exact_help {
+            // Budget for one JSON payload copy (halved so text + structuredContent stay <= MAX_HELP_RESPONSE_BYTES).
+            let payload_budget = MAX_HELP_RESPONSE_BYTES / 2;
+
+            if let Some(raw_query) = topic.strip_prefix("search:") {
+                let q = raw_query.trim().to_ascii_lowercase();
+                if q.is_empty() {
+                    return Self::invalid_help_for_catalog(&catalog);
+                }
+                let mut matched_ops: Vec<&Operation> = catalog
+                    .manifest
+                    .operations
+                    .iter()
+                    .filter(|op| {
+                        op.name.to_ascii_lowercase().contains(&q)
+                            || op.summary.to_ascii_lowercase().contains(&q)
+                            || op
+                                .direct_tool
+                                .as_ref()
+                                .is_some_and(|dt| dt.name.to_ascii_lowercase().contains(&q))
+                    })
+                    .collect();
+                matched_ops.sort_by(|a, b| a.name.cmp(&b.name));
+                let total_matches = matched_ops.len();
+                let mut matches = Vec::new();
+                let mut used_bytes = 128usize;
+                for op in matched_ops.into_iter().take(MAX_SEARCH_HITS) {
+                    let mut item = json!({
+                        "operation": op.name,
+                        "kind": match op.kind {
+                            Kind::Read => "read",
+                            Kind::Action => "action",
+                        },
+                        "summary": op.summary,
+                    });
+                    if let Some(dt) = &op.direct_tool {
+                        item["direct_tool"] = json!(dt.name);
+                    }
+                    let item_bytes = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0) + 2;
+                    if !matches.is_empty() && used_bytes + item_bytes > payload_budget {
+                        break;
+                    }
+                    used_bytes += item_bytes;
+                    matches.push(item);
+                }
+                let truncated = matches.len() < total_matches;
+                return json!({
+                    "revision": catalog.help["revision"],
+                    "matched": "search",
+                    "matches": matches,
+                    "total_matches": total_matches,
+                    "truncated": truncated,
+                });
+            }
+
+            if topic.contains(',') {
+                let raw_selectors: Vec<&str> = topic.split(',').map(str::trim).collect();
+                if raw_selectors.is_empty()
+                    || raw_selectors.len() > MAX_BATCH_SELECTORS
+                    || raw_selectors.iter().any(|s| {
+                        s.is_empty()
+                            || matches!(*s, "index" | "all" | "sdk")
+                            || s.starts_with("search:")
+                    })
+                {
+                    return Self::invalid_help_for_catalog(&catalog);
+                }
+                let mut unique = Vec::new();
+                for sel in raw_selectors {
+                    if !unique.contains(&sel) {
+                        unique.push(sel);
+                    }
+                }
+                let mut resolved: Vec<(&str, Value)> = Vec::with_capacity(unique.len());
+                for sel in &unique {
+                    let sel_lookup = sel.split('.').next().unwrap_or(sel);
+                    if let Some(exact) = exact_operation_help(&catalog.manifest, sel_lookup, sel) {
+                        if exact.get("error").is_some() {
+                            return exact;
+                        }
+                        resolved.push((*sel, exact));
+                    } else if let Some(entry) = catalog.help["topics"].get(sel_lookup) {
+                        let mut result = entry.clone();
+                        result["topic"] = json!(sel_lookup);
+                        result["matched"] = json!("topic");
+                        resolved.push((*sel, result));
+                    } else {
+                        return Self::invalid_help_for_catalog(&catalog);
+                    }
+                }
+                let mut entries = Map::new();
+                let mut remaining = Vec::new();
+                let mut used_bytes = 160usize;
+                for (sel, val) in resolved {
+                    let entry_bytes =
+                        sel.len() + 6 + serde_json::to_vec(&val).map(|b| b.len()).unwrap_or(0);
+                    if !entries.is_empty() && used_bytes + entry_bytes > payload_budget {
+                        remaining.push(sel.to_owned());
+                        continue;
+                    }
+                    if !remaining.is_empty() {
+                        remaining.push(sel.to_owned());
+                        continue;
+                    }
+                    used_bytes += entry_bytes;
+                    entries.insert(sel.to_owned(), val);
+                }
+                return json!({
+                    "revision": catalog.help["revision"],
+                    "matched": "batch",
+                    "entries": Value::Object(entries),
+                    "truncated": !remaining.is_empty(),
+                    "remaining": remaining,
+                });
+            }
+        }
+
         let lookup = topic.split('.').next().unwrap_or(topic);
         #[cfg(feature = "preview")]
         if self.exact_help
-            && let Some(result) = exact_operation_help(&self.manifest, lookup, topic)
+            && let Some(result) = exact_operation_help(&catalog.manifest, lookup, topic)
         {
             return result;
         }
-        match self.help["topics"].get(lookup) {
+        match catalog.help["topics"].get(lookup) {
             Some(entry) => {
                 let mut result = entry.clone();
-                result["revision"] = self.help["revision"].clone();
+                result["revision"] = catalog.help["revision"].clone();
                 result["topic"] = json!(lookup);
                 #[cfg(feature = "preview")]
                 if self.exact_help {
@@ -1315,7 +1822,7 @@ impl BlitzService {
                 }
                 result
             }
-            None => error_payload("invalid_help", None),
+            None => Self::invalid_help_for_catalog(&catalog),
         }
     }
 
@@ -1329,13 +1836,19 @@ impl BlitzService {
         if !self.codeact_read_enabled() {
             return error_payload("unsupported_in_era", None);
         }
+        let max_help_len = if self.exact_help_enabled() {
+            256
+        } else {
+            MAX_HELP_TOPIC
+        };
         match parse_read_args(
             args,
             self.surface.accept_code_alias,
             self.surface.max_timeout_ms,
+            max_help_len,
         ) {
             ParsedRead::Error(err) => err,
-            ParsedRead::Help(topic) => self.help(topic),
+            ParsedRead::Help(topic) => self.help_with_grant(grant, topic),
             ParsedRead::Program {
                 program,
                 language,
@@ -1423,10 +1936,20 @@ impl BlitzService {
             }
             .to_json();
         }
-        let has_action = raw_args.contains_key("action");
-        let prog_key = if raw_args.contains_key("program") {
+        let is_present = |k: &str| raw_args.get(k).is_some_and(|v| !matches!(v, Raw::Null));
+        let has_action = is_present("action");
+        let has_program = is_present("program");
+        let has_code = self.surface.accept_code_alias && is_present("code");
+        if has_program && has_code {
+            return ExecuteOutcome::Rejected {
+                error: write_error_from_code("invalid_argument"),
+                receipt: None,
+            }
+            .to_json();
+        }
+        let prog_key = if has_program {
             Some("program")
-        } else if self.surface.accept_code_alias && raw_args.contains_key("code") {
+        } else if has_code {
             Some("code")
         } else {
             None
@@ -1471,8 +1994,14 @@ impl BlitzService {
                 receipt: None,
             };
         };
-        for k in args.keys() {
-            if !matches!(k.as_str(), "action" | "arguments" | "operation") {
+        for (k, v) in args {
+            if matches!(k.as_str(), "action" | "arguments" | "operation") {
+                continue;
+            }
+            let allowed_inactive =
+                matches!(k.as_str(), "program" | "language" | "format" | "timeout_ms")
+                    || (self.surface.accept_code_alias && k == "code");
+            if !allowed_inactive || !matches!(v, Raw::Null) {
                 return ExecuteOutcome::Rejected {
                     error: write_error_from_code("invalid_argument"),
                     receipt: None,
@@ -1510,7 +2039,7 @@ impl BlitzService {
             };
         }
         let operation = match args.get("operation") {
-            None => None,
+            None | Some(Raw::Null) => None,
             Some(Raw::Str(s)) => match OperationId::parse(s) {
                 Ok(id) => Some(id),
                 Err(error) => {
@@ -1737,8 +2266,8 @@ impl BlitzService {
             .to_json();
         };
         if self.surface.accept_code_alias
-            && args.contains_key("program")
-            && args.contains_key("code")
+            && args.get("program").is_some_and(|v| !v.is_null())
+            && args.get("code").is_some_and(|v| !v.is_null())
         {
             return ExecuteOutcome::Rejected {
                 error: write_error_from_code("invalid_argument"),
@@ -1746,13 +2275,18 @@ impl BlitzService {
             }
             .to_json();
         }
-        for k in args.keys() {
-            if k != prog_key
-                && !matches!(
+        for (k, v) in args {
+            if k == prog_key
+                || matches!(
                     k.as_str(),
                     "operation" | "language" | "format" | "timeout_ms"
                 )
             {
+                continue;
+            }
+            let allowed_inactive = matches!(k.as_str(), "action" | "arguments")
+                || (self.surface.accept_code_alias && (k == "program" || k == "code"));
+            if !allowed_inactive || !v.is_null() {
                 return ExecuteOutcome::Rejected {
                     error: write_error_from_code("invalid_argument"),
                     receipt: None,
@@ -1789,7 +2323,7 @@ impl BlitzService {
             }
         };
         let language = match args.get("language") {
-            None => "ts",
+            None | Some(Value::Null) => "ts",
             Some(v) => match v.as_str() {
                 Some(l @ ("ts" | "js")) => l,
                 _ => {
@@ -1802,7 +2336,7 @@ impl BlitzService {
             },
         };
         let format = match args.get("format") {
-            None => Format::Body,
+            None | Some(Value::Null) => Format::Body,
             Some(v) => match v.as_str().and_then(Format::parse) {
                 Some(f) => f,
                 None => {
@@ -1815,7 +2349,9 @@ impl BlitzService {
             },
         };
         let mut limits = self.limits.clone();
-        if let Some(v) = args.get("timeout_ms") {
+        if let Some(v) = args.get("timeout_ms")
+            && !v.is_null()
+        {
             match v.as_u64() {
                 Some(ms) if ms >= 1 && ms <= self.surface.max_timeout_ms.min(60_000) => {
                     limits.timeout = Duration::from_millis(ms);
@@ -2395,9 +2931,18 @@ fn result(v: Value) -> CallToolResponse {
             Some("rejected" | "unknown")
         );
     if is_err {
-        CallToolResult::structured_error(v).into()
-    } else {
+        if v.is_object() {
+            CallToolResult::structured_error(v).into()
+        } else {
+            let text = serde_json::to_string(&v).unwrap_or_else(|_| "{}".into());
+            CallToolResult::error(vec![ContentBlock::text(text)]).into()
+        }
+    } else if v.is_object() {
         CallToolResult::structured(v).into()
+    } else {
+        // MCP 2025-11-25 requires structuredContent to be a JSON object when present.
+        let text = serde_json::to_string(&v).unwrap_or_else(|_| "null".into());
+        CallToolResult::success(vec![ContentBlock::text(text)]).into()
     }
 }
 
@@ -2469,7 +3014,8 @@ impl ServerHandler for BlitzServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let Some(v) = self.service.read_resource(&request.uri) else {
+        let grant = self.service.grants.current();
+        let Some(v) = self.service.read_resource_with_grant(&grant, &request.uri) else {
             return Err(ErrorData::invalid_params("unknown resource", None));
         };
         let text = v["contents"][0]["text"].as_str().unwrap_or("").to_owned();
@@ -2541,7 +3087,7 @@ mod tests {
         let name = [segment.as_str(); 4].join(".");
         let args = json!({"help": name});
         assert!(matches!(
-            parse_read_args(args.as_object().unwrap(), false, 60000),
+            parse_read_args(args.as_object().unwrap(), false, 60000, MAX_HELP_TOPIC),
             ParsedRead::Help(topic) if topic == name
         ));
     }
@@ -2584,7 +3130,7 @@ mod tests {
         m.insert("format".into(), json!("module"));
         m.insert("timeout_ms".into(), json!(5000));
         assert!(matches!(
-            parse_read_args(&m, false, 60_000),
+            parse_read_args(&m, false, 60_000, MAX_HELP_TOPIC),
             ParsedRead::Program {
                 format: Format::Module,
                 timeout_ms: Some(5000),
@@ -2595,20 +3141,160 @@ mod tests {
         let mut code_alias = Map::new();
         code_alias.insert("code".into(), json!("return 1;"));
         assert!(matches!(
-            parse_read_args(&code_alias, false, 60_000),
+            parse_read_args(&code_alias, false, 60_000, MAX_HELP_TOPIC),
             ParsedRead::Error(_)
         ));
         assert!(matches!(
-            parse_read_args(&code_alias, true, 60_000),
+            parse_read_args(&code_alias, true, 60_000, MAX_HELP_TOPIC),
             ParsedRead::Program { .. }
+        ));
+
+        // Strict-mode explicit nulls on inactive fields are accepted cleanly.
+        let strict_help = json!({
+            "help": "index",
+            "program": null,
+            "language": null,
+            "format": null,
+            "timeout_ms": null
+        });
+        assert!(matches!(
+            parse_read_args(
+                strict_help.as_object().unwrap(),
+                false,
+                60_000,
+                MAX_HELP_TOPIC
+            ),
+            ParsedRead::Help("index")
+        ));
+        let strict_prog = json!({
+            "help": null,
+            "program": "return 1;",
+            "language": null,
+            "format": null,
+            "timeout_ms": null
+        });
+        assert!(matches!(
+            parse_read_args(
+                strict_prog.as_object().unwrap(),
+                false,
+                60_000,
+                MAX_HELP_TOPIC
+            ),
+            ParsedRead::Program {
+                program: "return 1;",
+                language: "ts",
+                format: Format::Body,
+                timeout_ms: None
+            }
+        ));
+        // All-null or unknown keys remain rejected.
+        let all_null = json!({"help": null, "program": null});
+        assert!(matches!(
+            parse_read_args(all_null.as_object().unwrap(), false, 60_000, MAX_HELP_TOPIC),
+            ParsedRead::Error(_)
+        ));
+        let unknown_null = json!({"help": "index", "bogus": null});
+        assert!(matches!(
+            parse_read_args(
+                unknown_null.as_object().unwrap(),
+                false,
+                60_000,
+                MAX_HELP_TOPIC
+            ),
+            ParsedRead::Error(_)
         ));
 
         let mut bad = Map::new();
         bad.insert("help".into(), json!("index"));
         bad.insert("program".into(), json!("return 1;"));
         assert!(matches!(
-            parse_read_args(&bad, false, 60_000),
+            parse_read_args(&bad, false, 60_000, MAX_HELP_TOPIC),
             ParsedRead::Error(_)
         ));
+    }
+
+    #[test]
+    fn handshake_hints_are_multi_tenant_safe_and_feature_gated() {
+        struct NoopHandler;
+        impl Handler for NoopHandler {
+            fn authorize(
+                &self,
+                _: &Grant,
+                _: &str,
+                _: &Canon,
+                _: Instant,
+            ) -> Result<Scope, Refusal> {
+                Ok(Scope { scopes: vec![] })
+            }
+            fn call(&self, _: &str, _: &Canon, _: &CallContext) -> Result<Output, HandlerError> {
+                Ok(Output {
+                    value: json!({}),
+                    rows: 0,
+                    bytes_read: 0,
+                })
+            }
+        }
+
+        let manifest = blitz_manifest::parse(
+            br#"{
+            "manifest_version": "1",
+            "server": {"name": "mt", "revision": "1"},
+            "operations": [
+                {
+                    "name": "health.ping", "kind": "read", "summary": "Ping.",
+                    "input": {"type": "object"}, "output": {"type": "object"},
+                    "numeric": {}, "scope": {"resource": "health"},
+                    "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 100}
+                },
+                {
+                    "name": "secret.audit", "kind": "read", "summary": "Secret.",
+                    "input": {"type": "object"}, "output": {"type": "object"},
+                    "numeric": {}, "scope": {"resource": "secret"},
+                    "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 100}
+                }
+            ]
+        }"#,
+        )
+        .unwrap();
+
+        let g = Arc::new(grant("1", &["role:user"]));
+        let h = Arc::new(NoopHandler);
+
+        // Shared multi-tenant builder without public_topics must NOT leak `secret` or `health`.
+        let shared = BlitzService::direct_builder(
+            manifest.clone(),
+            h.clone(),
+            RunLimits::default(),
+            g.clone(),
+        );
+        let hint_shared_stable = shared.help_instructions(false);
+        assert!(!hint_shared_stable.contains("secret"));
+        assert!(!hint_shared_stable.contains("search:"));
+        assert!(!hint_shared_stable.contains("help=a,b"));
+
+        // Shared builder WITH explicit public_topics lists only `health`, never `secret`.
+        let shared_pub = BlitzService::direct_builder(
+            manifest.clone(),
+            h.clone(),
+            RunLimits::default(),
+            g.clone(),
+        )
+        .with_public_topics(["health"]);
+        let hint_pub = shared_pub.help_instructions(false);
+        assert!(hint_pub.contains("health"));
+        assert!(!hint_pub.contains("secret"));
+
+        // Isolated session binding with discovery authorizer lists only authorized topics.
+        let auth: DiscoveryAuthorizer = Arc::new(|_, op| !op.starts_with("secret."));
+        let isolated = BlitzService::direct_builder(manifest, h, RunLimits::default(), g)
+            .with_isolated_session_binding(true)
+            .with_discovery_authorizer(auth);
+        let hint_iso = isolated.help_instructions(false);
+        assert!(hint_iso.contains("health"));
+        assert!(!hint_iso.contains("secret"));
+
+        // Exact-help mode advertises batch/search syntax only when exact_help is true.
+        let hint_exact = shared_pub.help_instructions(true);
+        assert!(hint_exact.contains("health"));
     }
 }

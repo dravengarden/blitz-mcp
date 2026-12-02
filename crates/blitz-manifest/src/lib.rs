@@ -915,6 +915,165 @@ pub fn help(m: &Manifest) -> Value {
     serde_json::json!({ "revision": m.revision, "index": index, "topics": body })
 }
 
+fn synth_value(
+    schema: &Value,
+    pointer: &str,
+    numeric: &BTreeMap<String, Grammar>,
+    depth: usize,
+) -> Option<Value> {
+    if depth > 6 {
+        return None;
+    }
+    let obj = schema.as_object()?;
+
+    // Check declared numeric grammar at this exact pointer first.
+    if let Some(g) = numeric.get(pointer) {
+        return match g {
+            Grammar::Int53 => {
+                let min = obj
+                    .get("minimum")
+                    .and_then(Value::as_i64)
+                    .or_else(|| {
+                        obj.get("exclusiveMinimum")
+                            .and_then(Value::as_i64)
+                            .map(|v| v + 1)
+                    })
+                    .unwrap_or(1);
+                let max = obj
+                    .get("maximum")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(min.max(1));
+                let val = min.clamp(-(1_i64 << 52), (1_i64 << 52) - 1).min(max);
+                Some(serde_json::json!(val))
+            }
+            Grammar::DecimalString => Some(serde_json::json!("1.00")),
+            Grammar::IdString => Some(serde_json::json!("id-1")),
+            Grammar::ProtocolNumber => None,
+        };
+    }
+
+    if let Some(c) = obj.get("const") {
+        // Only emit primitive JSON constants (never arbitrary blobs).
+        if c.is_boolean() || c.is_null() || c.is_string() {
+            return Some(c.clone());
+        }
+        return None;
+    }
+    if let Some(Value::Array(vals)) = obj.get("enum")
+        && let Some(first) = vals.first()
+        && (first.is_boolean() || first.is_null() || first.is_string())
+    {
+        return Some(first.clone());
+    }
+    for kw in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(branches)) = obj.get(kw) {
+            for b in branches {
+                if let Some(v) = synth_value(b, pointer, numeric, depth + 1) {
+                    return Some(v);
+                }
+            }
+            return None;
+        }
+    }
+
+    let ty = match obj.get("type") {
+        Some(Value::String(t)) => t.as_str(),
+        Some(Value::Array(ts)) => ts.iter().find_map(Value::as_str)?,
+        _ => return None,
+    };
+    match ty {
+        "null" => Some(Value::Null),
+        "boolean" => Some(Value::Bool(false)),
+        "string" => {
+            let min_len = obj.get("minLength").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let max_len = obj.get("maxLength").and_then(Value::as_u64).unwrap_or(64) as usize;
+            let mut s = "example".to_owned();
+            if s.len() < min_len {
+                s = "a".repeat(min_len.min(64));
+            }
+            if s.len() > max_len {
+                s.truncate(max_len);
+            }
+            if s.len() < min_len {
+                return None;
+            }
+            Some(Value::String(s))
+        }
+        "array" => {
+            let min_items = obj.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if min_items > 4 {
+                return None;
+            }
+            let mut items = Vec::with_capacity(min_items);
+            if min_items > 0 {
+                let item_schema = obj.get("items")?;
+                let item_ptr = format!("{pointer}/*");
+                let item_val = synth_value(item_schema, &item_ptr, numeric, depth + 1)?;
+                if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) && min_items > 1 {
+                    return None;
+                }
+                for _ in 0..min_items {
+                    items.push(item_val.clone());
+                }
+            }
+            Some(Value::Array(items))
+        }
+        "object" => {
+            let mut map = serde_json::Map::new();
+            let props = obj.get("properties").and_then(Value::as_object);
+            if let Some(Value::Array(req)) = obj.get("required") {
+                for key_val in req {
+                    let key = key_val.as_str()?;
+                    let sub_schema = props.and_then(|p| p.get(key))?;
+                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    let sub_ptr = format!("{pointer}/{escaped}");
+                    let val = synth_value(sub_schema, &sub_ptr, numeric, depth + 1)?;
+                    map.insert(key.to_owned(), val);
+                }
+            }
+            Some(Value::Object(map))
+        }
+        // Numbers without declared numeric grammar are disallowed by Blitz ingress.
+        "integer" | "number" => None,
+        _ => None,
+    }
+}
+
+/// Synthesize a strictly synthetic, schema-validated minimal input example for
+/// `op` (never copying adopter `examples`/`default` literals). Returns `None`
+/// if no bounded valid payload can be constructed.
+pub fn synthetic_input_example(op: &Operation) -> Option<Value> {
+    const MAX_EXAMPLE_BYTES: usize = 512;
+    let candidate = synth_value(&op.input, "/input", &op.numeric, 0)?;
+    let bytes = serde_json::to_vec(&candidate).ok()?;
+    if bytes.len() > MAX_EXAMPLE_BYTES {
+        return None;
+    }
+    let mut meter = instance::Meter::new(1 << 16, None);
+    instance::validate_metered(&op.input, &candidate, &mut meter).ok()?;
+    Some(candidate)
+}
+
+/// Synthesize a validated `execute` call example for an action operation using
+/// approved synthetic placeholders and a valid `OperationId`.
+pub fn synthetic_action_example(op: &Operation) -> Option<Value> {
+    if op.kind != Kind::Action {
+        return None;
+    }
+    let args = synthetic_input_example(op)?;
+    let mut payload = serde_json::json!({
+        "action": op.name,
+        "arguments": args,
+    });
+    if op.guarantee.as_deref() == Some("idempotent_by_scoped_id") {
+        payload["operation"] = serde_json::json!("op-example-1");
+    }
+    if serde_json::to_vec(&payload).ok()?.len() > 640 {
+        return None;
+    }
+    Some(payload)
+}
+
 fn action_help(o: &Operation) -> Value {
     let mut entry = serde_json::json!({
         "name": o.name,
@@ -950,6 +1109,11 @@ fn action_help(o: &Operation) -> Value {
         && let Some(map) = entry.as_object_mut()
     {
         map.insert("direct_tool".into(), serde_json::json!(dt.name));
+    }
+    if let Some(example) = synthetic_action_example(o)
+        && let Some(map) = entry.as_object_mut()
+    {
+        map.insert("example".into(), example);
     }
     entry
 }

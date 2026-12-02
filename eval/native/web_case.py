@@ -43,6 +43,8 @@ def command(arm, root, blitz):
     ]
     if arm == "native":
         return upstream
+    if arm == "direct-only":
+        return [str(blitz), "--browser", "direct-only", *upstream]
     return [str(blitz), "--browser", arm, str(root / "runtime"), *upstream]
 
 
@@ -65,7 +67,7 @@ def verify(client, arm, root, *, timing_only=False):
     def read(path):
         if arm == "native":
             result = tool("browser_navigate", {"url": ORIGIN + path})
-        elif arm in {"direct", "direct-hint"}:
+        elif arm in {"direct", "direct-hint", "direct-only"}:
             result = tool("queue_open", {"path": path})
         else:
             result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})
@@ -73,7 +75,7 @@ def verify(client, arm, root, *, timing_only=False):
             raise ValueError(f"{arm} browser navigation failed")
         if arm == "native":
             return text_result(result)
-        if arm in {"direct", "direct-hint"}:
+        if arm in {"direct", "direct-hint", "direct-only"}:
             return result["structuredContent"]["snapshot"]
         return result["structuredContent"]["value"]
 
@@ -86,6 +88,11 @@ def verify(client, arm, root, *, timing_only=False):
                 raise ValueError(f"Could not locate the record button: {snapshot}")
             ref = match[1]
             return tool("browser_click", {"target": ref, "element": f"Resolve {record}"})
+        if arm == "direct-only":
+            args = {"id": record}
+            if operation:
+                args["operation"] = f"resolve-{record.lower()}"
+            return tool("queue_resolve", args)
         args = {"action": "queue.resolve", "arguments": {"id": record}}
         if operation:
             args["operation"] = f"resolve-{record.lower()}"
@@ -95,7 +102,7 @@ def verify(client, arm, root, *, timing_only=False):
     for path in negatives:
         if arm == "native":
             result = tool("browser_navigate", {"url": path})
-        elif arm in {"direct", "direct-hint"}:
+        elif arm in {"direct", "direct-hint", "direct-only"}:
             result = tool("queue_open", {"path": path})
         else:
             result = tool("read", {"program": f"return await api.queue.open({json.dumps({'path': path})});"})

@@ -1,0 +1,98 @@
+{
+  "manifest_version": "1",
+  "server": {
+    "name": "filesystem-benchmark",
+    "revision": "direct-1"
+  },
+  "operations": [
+    {
+      "name": "fixture.list",
+      "kind": "read",
+      "summary": "List all files under /fixture as absolute paths.",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 32
+      },
+      "numeric": {},
+      "scope": {
+        "resource": "fixture"
+      },
+      "budgets": {
+        "max_rows": 32,
+        "max_bytes": 32768,
+        "timeout_ms": 2000
+      },
+      "direct_tool": {
+        "name": "fixture_list",
+        "description": "List all files under /fixture as absolute paths.",
+        "destructive": false,
+        "idempotent": true
+      }
+    },
+    {
+      "name": "fixture.read",
+      "kind": "read",
+      "summary": "Read UTF-8 text from fixture paths returned by fixture_list.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 32
+      },
+      "numeric": {},
+      "scope": {
+        "resource": "fixture"
+      },
+      "budgets": {
+        "max_rows": 32,
+        "max_bytes": 32768,
+        "timeout_ms": 2000
+      },
+      "direct_tool": {
+        "name": "fixture_read",
+        "description": "Read UTF-8 text from fixture paths returned by fixture_list.",
+        "destructive": false,
+        "idempotent": true
+      }
+    }
+  ]
+}

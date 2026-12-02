@@ -1,6 +1,6 @@
 {
   "name": "read",
-  "description": "Run a read-only TS/JS program, or pass help:\"index\" for topics and help:<topic> for TypeScript signatures. Reuse help by revision.",
+  "description": "Run read-only TS/JS async body with global api (await calls, return JSON), or pass help:\"index\"|\"<topic>\" for TS signatures. Reuse help by revision.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",

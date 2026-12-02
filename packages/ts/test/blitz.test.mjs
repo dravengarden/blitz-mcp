@@ -20,6 +20,7 @@ import {
   WriteError,
   BlitzClient,
   MCP_LATEST,
+  MCP_LEGACY,
 } from "../src/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -162,6 +163,76 @@ test("BlitzClient sends MCP 2026-07-28 headers and parses structuredContent", as
     assert.equal(seen[0].headers["mcp-protocol-version"], MCP_LATEST);
     assert.equal(seen[0].headers["mcp-method"], "tools/call");
     assert.equal(seen[0].headers["mcp-name"], "status");
+  } finally {
+    server.close();
+  }
+});
+
+test("BlitzClient exact direct tools, execute wire schema, and non-object replies across eras", async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const msg = JSON.parse(body);
+      seen.push({ headers: req.headers, msg });
+      const tool = msg.params?.name;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (tool === "items_list") {
+        // Bare array result: structuredContent omitted per MCP 2025-11-25.
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              isError: false,
+              content: [{ type: "text", text: '["a","b"]' }],
+            },
+          }),
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              isError: false,
+              structuredContent: { outcome: "done", tool, args: msg.params?.arguments },
+            },
+          }),
+        );
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address();
+    for (const version of [MCP_LATEST, MCP_LEGACY]) {
+      const client = new BlitzClient({
+        endpoint: `http://127.0.0.1:${port}/mcp/blitz`,
+        protocolVersion: version,
+        toolPrefix: "kv_",
+      });
+      const direct = await client.callExactTool("items_list", { limit: 2 });
+      assert.deepEqual(direct.structuredContent, ["a", "b"]);
+      const execAct = await client.executeAction({
+        action: "items.write",
+        arguments: { key: "k" },
+        operation: "op-1",
+      });
+      assert.equal(execAct.structuredContent.tool, "kv_execute");
+      assert.equal("domain" in execAct.structuredContent.args, false);
+      const execProg = await client.executeProgram({
+        program: "return 1;",
+        operation: "op-2",
+      });
+      assert.equal(execProg.structuredContent.tool, "kv_execute");
+      assert.equal("domain" in execProg.structuredContent.args, false);
+    }
+    assert.equal(seen[0].msg.params.name, "items_list");
+    assert.equal(seen[0].headers["mcp-protocol-version"], MCP_LATEST);
+    assert.equal(seen[3].headers["mcp-protocol-version"], MCP_LEGACY);
+    assert.equal(seen[3].headers["mcp-method"], undefined);
   } finally {
     server.close();
   }

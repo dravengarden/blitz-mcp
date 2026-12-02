@@ -53,6 +53,15 @@
       "actions": [
         {
           "arguments": "{ note_id: string; text: string; ticket_id: string }",
+          "example": {
+            "action": "tickets.note",
+            "arguments": {
+              "note_id": "example",
+              "text": "example",
+              "ticket_id": "example"
+            },
+            "operation": "op-example-1"
+          },
           "guarantee": "idempotent_by_scoped_id",
           "name": "tickets.note",
           "retry": "replay allowed with the same scoped id",

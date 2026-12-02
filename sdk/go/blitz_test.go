@@ -194,3 +194,90 @@ func TestClientHTTP(t *testing.T) {
 		t.Fatalf("unexpected headers: proto=%q method=%q name=%q", gotProto, gotMethod, gotName)
 	}
 }
+
+func TestClientExactToolExecuteSchemaAndNonObjectAcrossEras(t *testing.T) {
+	type reqLog struct {
+		proto  string
+		method string
+		name   string
+		args   map[string]any
+	}
+	var logs []reqLog
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		params, _ := msg["params"].(map[string]any)
+		toolName, _ := params["name"].(string)
+		toolArgs, _ := params["arguments"].(map[string]any)
+		logs = append(logs, reqLog{
+			proto:  r.Header.Get("MCP-Protocol-Version"),
+			method: r.Header.Get("Mcp-Method"),
+			name:   toolName,
+			args:   toolArgs,
+		})
+		w.Header().Set("Content-Type", "application/json")
+		var result map[string]any
+		if toolName == "items_list" {
+			// Bare array result: structuredContent omitted per MCP 2025-11-25.
+			result = map[string]any{
+				"isError": false,
+				"content": []any{map[string]any{"type": "text", "text": `["a","b"]`}},
+			}
+		} else {
+			result = map[string]any{
+				"isError": false,
+				"structuredContent": map[string]any{
+					"outcome": "done",
+					"tool":    toolName,
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg["id"],
+			"result":  result,
+		})
+	}))
+	defer srv.Close()
+
+	for _, ver := range []string{client.MCPLatest, client.MCPLegacy} {
+		c := client.New(
+			srv.URL+"/mcp/blitz",
+			client.WithProtocolVersion(ver),
+			client.WithToolPrefix("kv_"),
+		)
+		direct, err := c.CallExactTool(context.Background(), "items_list", map[string]any{"limit": 2})
+		if err != nil {
+			t.Fatalf("CallExactTool (%s): %v", ver, err)
+		}
+		arr, ok := direct.Value.([]any)
+		if !ok || len(arr) != 2 || arr[0] != "a" || arr[1] != "b" {
+			t.Fatalf("expected bare array Value [a b], got %#v", direct.Value)
+		}
+		if direct.StructuredContent != nil {
+			t.Fatalf("expected nil StructuredContent for bare array, got %#v", direct.StructuredContent)
+		}
+
+		ea, err := c.ExecuteAction(context.Background(), "items.write", map[string]any{"key": "k"}, "op-1")
+		if err != nil || ea.StructuredContent["tool"] != "kv_execute" {
+			t.Fatalf("ExecuteAction (%s) failed: %v %+v", ver, err, ea)
+		}
+		ep, err := c.ExecuteProgram(context.Background(), "return 1;", "op-2", "ts", 5000)
+		if err != nil || ep.StructuredContent["tool"] != "kv_execute" {
+			t.Fatalf("ExecuteProgram (%s) failed: %v %+v", ver, err, ep)
+		}
+	}
+
+	if logs[0].name != "items_list" || logs[0].proto != client.MCPLatest {
+		t.Fatalf("unexpected first call: %+v", logs[0])
+	}
+	if _, hasDomain := logs[1].args["domain"]; hasDomain {
+		t.Fatalf("execute action must not send domain field: %+v", logs[1].args)
+	}
+	if _, hasDomain := logs[2].args["domain"]; hasDomain {
+		t.Fatalf("execute program must not send domain field: %+v", logs[2].args)
+	}
+	if logs[3].proto != client.MCPLegacy || logs[3].method != "" {
+		t.Fatalf("expected legacy era without Mcp-Method header: %+v", logs[3])
+	}
+}

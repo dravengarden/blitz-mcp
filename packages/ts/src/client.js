@@ -70,17 +70,30 @@ export class BlitzClient {
     return parsed.result;
   }
 
-  async callTool(name, args = {}) {
-    const fullName = `${this.toolPrefix}${name}`;
-    const result = await this.rpc("tools/call", { name: fullName, arguments: args });
-    const structured =
-      result?.structuredContent ??
-      (result?.content?.[0]?.text ? JSON.parse(result.content[0].text) : result);
+  async callExactTool(name, args = {}) {
+    const result = await this.rpc("tools/call", { name, arguments: args });
+    let structured = result?.structuredContent;
+    if (structured === undefined) {
+      const text = result?.content?.[0]?.text;
+      if (typeof text === "string") {
+        try {
+          structured = JSON.parse(text);
+        } catch {
+          structured = text;
+        }
+      } else {
+        structured = result;
+      }
+    }
     return {
       isError: Boolean(result?.isError),
       structuredContent: structured,
       raw: result,
     };
+  }
+
+  callTool(name, args = {}) {
+    return this.callExactTool(`${this.toolPrefix}${name}`, args);
   }
 
   listTools() {
@@ -109,15 +122,14 @@ export class BlitzClient {
     return this.callTool("read", args);
   }
 
-  executeAction({ action, arguments: actionArgs = {}, operation, domain = undefined }) {
-    const args = { action, arguments: actionArgs, operation };
-    if (domain !== undefined) args.domain = domain;
+  executeAction({ action, arguments: actionArgs = {}, operation = undefined }) {
+    const args = { action, arguments: actionArgs };
+    if (operation !== undefined) args.operation = operation;
     return this.callTool("execute", args);
   }
 
-  executeProgram({ program, operation, domain = undefined, language = "ts", timeoutMs = undefined }) {
+  executeProgram({ program, operation, language = "ts", timeoutMs = undefined }) {
     const args = { program, operation, language };
-    if (domain !== undefined) args.domain = domain;
     if (timeoutMs !== undefined) args.timeout_ms = timeoutMs;
     return this.callTool("execute", args);
   }

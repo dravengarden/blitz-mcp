@@ -66,6 +66,8 @@ def check_packaged_spec() -> None:
     pairs = [
         ("spec/tools/status.json", "crates/blitz-server/spec/status.json"),
         ("spec/tools/read.json", "crates/blitz-server/spec/read.json"),
+        ("spec/tools/execute.json", "crates/blitz-server/spec/execute.json"),
+        ("spec/tools/receipt.json", "crates/blitz-server/spec/receipt.json"),
         ("spec/errors.json", "crates/blitz-server/spec/errors.json"),
     ]
     for canonical, packaged in pairs:

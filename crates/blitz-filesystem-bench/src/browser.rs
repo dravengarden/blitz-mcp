@@ -188,6 +188,21 @@ fn done(id: &str) -> ExecuteOutcome {
 }
 
 impl ActionExecutor for Browser {
+    fn authorize(
+        &self,
+        action: &str,
+        _arguments: &Canon,
+        grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<Scope, Refusal> {
+        if action != "queue.resolve" || !grant.scopes.iter().any(|scope| scope == SCOPE) {
+            return Err(Refusal::PermissionDenied);
+        }
+        Ok(Scope {
+            scopes: vec![SCOPE.into()],
+        })
+    }
+
     fn execute(
         &self,
         action: &str,

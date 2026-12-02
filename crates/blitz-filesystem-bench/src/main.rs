@@ -117,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().ok_or("fixture snapshot is required")?;
     let mut action = None;
+    let mut direct_only = false;
     #[cfg(feature = "preview")]
     let mut structured_page = false;
     #[cfg(feature = "preview")]
@@ -126,84 +127,124 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         expose_direct_tools: false,
         ..SurfaceConfig::default()
     };
-    let (root, manifest, handler): (_, &[u8], Arc<dyn Handler>) = if first == "--github" {
-        let variant = args.next().ok_or("GitHub variant is required")?;
-        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
-        let mut upstream = Command::new(args.next().ok_or("GitHub server is required")?);
-        upstream.args(args);
-        let manifest = match variant.to_str() {
-            Some("blitz") => include_bytes!("../github.json").as_slice(),
-            Some("compact") => include_bytes!("../github-compact.json").as_slice(),
-            _ => return Err("invalid GitHub variant".into()),
-        };
-        (root, manifest, Arc::new(github::GitHub::connect(upstream)?))
-    } else if first == "--browser" {
-        let variant = args.next().ok_or("browser variant is required")?;
-        let manifest = match variant.to_str() {
-            Some("direct" | "direct-hint") => {
-                if variant == "direct-hint" {
+    let (root, manifest, handler): (Option<PathBuf>, &[u8], Arc<dyn Handler>) =
+        if first == "--github" {
+            let variant = args.next().ok_or("GitHub variant is required")?;
+            let (root, manifest) = match variant.to_str() {
+                Some("direct-only") => {
+                    direct_only = true;
+                    (None, include_bytes!("../github-direct.json").as_slice())
+                }
+                Some("blitz") => (
+                    Some(PathBuf::from(
+                        args.next().ok_or("runtime root is required")?,
+                    )),
+                    include_bytes!("../github.json").as_slice(),
+                ),
+                Some("compact") => (
+                    Some(PathBuf::from(
+                        args.next().ok_or("runtime root is required")?,
+                    )),
+                    include_bytes!("../github-compact.json").as_slice(),
+                ),
+                _ => return Err("invalid GitHub variant".into()),
+            };
+            let mut upstream = Command::new(args.next().ok_or("GitHub server is required")?);
+            upstream.args(args);
+            (root, manifest, Arc::new(github::GitHub::connect(upstream)?))
+        } else if first == "--browser" {
+            let variant = args.next().ok_or("browser variant is required")?;
+            let manifest = match variant.to_str() {
+                Some("direct-only") => {
+                    direct_only = true;
+                    browser_surface.expose_direct_tools = true;
+                    browser_surface.expose_status = false;
+                    include_bytes!("../browser-direct-only.json").as_slice()
+                }
+                Some("direct" | "direct-hint") => {
+                    if variant == "direct-hint" {
+                        browser_surface.instructions = Some(
+                            include_str!("../../../eval/native/cases/web01/write-hint.txt")
+                                .trim()
+                                .into(),
+                        );
+                    }
+                    browser_surface.expose_direct_tools = true;
+                    include_bytes!("../browser-direct.json").as_slice()
+                }
+                Some("hint") => {
                     browser_surface.instructions = Some(
-                        include_str!("../../../eval/native/cases/web01/write-hint.txt")
+                        include_str!("../../../eval/native/cases/web01/help-hint.txt")
                             .trim()
                             .into(),
                     );
+                    include_bytes!("../browser.json").as_slice()
                 }
-                browser_surface.expose_direct_tools = true;
-                include_bytes!("../browser-direct.json").as_slice()
+                #[cfg(feature = "preview")]
+                Some("exact-help" | "batch-guided" | "structured-guided") => {
+                    exact_help = true;
+                    structured_page = variant == "structured-guided";
+                    include_bytes!("../browser.json").as_slice()
+                }
+                Some("blitz" | "batch") => include_bytes!("../browser.json").as_slice(),
+                _ => return Err("invalid browser variant".into()),
+            };
+            let root = if direct_only {
+                None
+            } else {
+                Some(PathBuf::from(
+                    args.next().ok_or("runtime root is required")?,
+                ))
+            };
+            let mut server = Command::new(args.next().ok_or("Playwright server is required")?);
+            server.args(args);
+            let browser = Arc::new(browser::Browser(Mutex::new(upstream::Client::connect(
+                server,
+            )?)));
+            action = Some(browser.clone());
+            (root, manifest, browser)
+        } else {
+            let (snapshot, root, manifest) = if first == "--direct-only" {
+                direct_only = true;
+                let snapshot = PathBuf::from(args.next().ok_or("fixture snapshot is required")?);
+                if args.next().is_some() {
+                    return Err("unexpected argument".into());
+                }
+                (
+                    snapshot,
+                    None,
+                    include_bytes!("../manifest-direct.json").as_slice(),
+                )
+            } else {
+                let snapshot = PathBuf::from(first);
+                let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
+                if args.next().is_some() {
+                    return Err("unexpected argument".into());
+                }
+                (
+                    snapshot,
+                    Some(root),
+                    include_bytes!("../manifest.json").as_slice(),
+                )
+            };
+            let raw = std::fs::read(snapshot)?;
+            if raw.len() > 16_384 {
+                return Err("fixture snapshot exceeds 16 KiB".into());
             }
-            Some("hint") => {
-                browser_surface.instructions = Some(
-                    include_str!("../../../eval/native/cases/web01/help-hint.txt")
-                        .trim()
-                        .into(),
-                );
-                include_bytes!("../browser.json").as_slice()
-            }
-            #[cfg(feature = "preview")]
-            Some("exact-help" | "batch-guided" | "structured-guided") => {
-                exact_help = true;
-                structured_page = variant == "structured-guided";
-                include_bytes!("../browser.json").as_slice()
-            }
-            Some("blitz" | "batch") => include_bytes!("../browser.json").as_slice(),
-            _ => return Err("invalid browser variant".into()),
-        };
-        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
-        let mut server = Command::new(args.next().ok_or("Playwright server is required")?);
-        server.args(args);
-        let browser = Arc::new(browser::Browser(Mutex::new(upstream::Client::connect(
-            server,
-        )?)));
-        action = Some(browser.clone());
-        (root, manifest, browser)
-    } else {
-        let snapshot = PathBuf::from(first);
-        let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
-        if args.next().is_some() {
-            return Err("unexpected argument".into());
-        }
-        let raw = std::fs::read(snapshot)?;
-        if raw.len() > 16_384 {
-            return Err("fixture snapshot exceeds 16 KiB".into());
-        }
-        let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
-        if files.len() > 32
-            || files.keys().any(|path| {
-                path.strip_prefix(PREFIX).is_none_or(|relative| {
-                    relative
-                        .split('/')
-                        .any(|part| matches!(part, "" | "." | ".."))
+            let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
+            if files.len() > 32
+                || files.keys().any(|path| {
+                    path.strip_prefix(PREFIX).is_none_or(|relative| {
+                        relative
+                            .split('/')
+                            .any(|part| matches!(part, "" | "." | ".."))
+                    })
                 })
-            })
-        {
-            return Err("invalid fixture snapshot paths".into());
-        }
-        (
-            root,
-            include_bytes!("../manifest.json").as_slice(),
-            Arc::new(Fixture { files }),
-        )
-    };
+            {
+                return Err("invalid fixture snapshot paths".into());
+            }
+            (root, manifest, Arc::new(Fixture { files }))
+        };
     #[cfg(feature = "preview")]
     let structured_manifest;
     #[cfg(feature = "preview")]
@@ -222,13 +263,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let manifest =
         blitz_manifest::parse(manifest).map_err(|error| format!("invalid manifest: {error:?}"))?;
-    let mut tools = Tools::from_env().ok_or("Blitz runtime tools are required")?;
-    let supervisor = std::env::current_exe()?.with_file_name("blitz-supervisor");
-    if supervisor.is_file() {
-        tools.supervisor = supervisor;
-    }
-    let runtime =
-        tokio::task::spawn_blocking(move || Runtime::start(tools, &root, Mode::Dev)).await??;
     let limits = if action.is_some() {
         RunLimits {
             timeout: Duration::from_secs(10),
@@ -238,17 +272,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         RunLimits::default()
     };
-    let mut builder = BlitzService::builder(
-        manifest,
-        RuntimeBackend::single(runtime),
-        Arc::new(Dispatch(handler)),
-        limits,
-        Arc::new(Grant {
-            session: "benchmark-stdio".into(),
-            revision: "1".into(),
-            scopes: vec![SCOPE.into()],
-        }),
-    );
+    let grant = Arc::new(Grant {
+        session: "benchmark-stdio".into(),
+        revision: "1".into(),
+        scopes: vec![SCOPE.into()],
+    });
+    let mut builder = if direct_only {
+        BlitzService::direct_builder(manifest, Arc::new(Dispatch(handler)), limits, grant)
+    } else {
+        let root = root.ok_or("runtime root is required")?;
+        let mut tools = Tools::from_env().ok_or("Blitz runtime tools are required")?;
+        let supervisor = std::env::current_exe()?.with_file_name("blitz-supervisor");
+        if supervisor.is_file() {
+            tools.supervisor = supervisor;
+        }
+        let runtime =
+            tokio::task::spawn_blocking(move || Runtime::start(tools, &root, Mode::Dev)).await??;
+        BlitzService::builder(
+            manifest,
+            RuntimeBackend::single(runtime),
+            Arc::new(Dispatch(handler)),
+            limits,
+            grant,
+        )
+    };
     if let Some(executor) = action {
         builder = builder
             .with_action_executor(executor)
@@ -256,9 +303,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_surface(browser_surface);
     }
     #[cfg(feature = "preview")]
-    let builder = builder
-        .with_exact_help(exact_help)
-        .with_help_hints(exact_help);
+    let builder = if direct_only {
+        builder
+    } else {
+        builder
+            .with_exact_help(exact_help)
+            .with_help_hints(exact_help)
+    };
     let server = BlitzServer::from_service(builder.build());
     server
         .serve(rmcp::transport::stdio())

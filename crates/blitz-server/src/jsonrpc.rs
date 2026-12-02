@@ -318,7 +318,7 @@ fn handle_jsonrpc_inner(
             let Some(uri) = params.get("uri").and_then(Value::as_str) else {
                 return rpc_error(Some(id_val), -32602, "Expected resource uri", 400);
             };
-            match service.read_resource(uri) {
+            match service.read_resource_with_grant(grant, uri) {
                 Some(content) => rpc_ok(id_val, content),
                 None => rpc_error(Some(id_val), -32602, "Unknown resource", 400),
             }

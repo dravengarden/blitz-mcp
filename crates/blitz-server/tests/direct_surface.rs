@@ -330,6 +330,10 @@ impl ActionExecutor for RecordingExecutor {
                 value: json!({"purged": key}),
                 receipt: None,
             },
+            "billing.charge" => ExecuteOutcome::Done {
+                value: json!({"charged": true}),
+                receipt: None,
+            },
             _ => ExecuteOutcome::Rejected {
                 error: WriteError::non_retryable("not_found", "unknown action"),
                 receipt: None,
@@ -1318,4 +1322,399 @@ fn confirmation_gate_fails_closed_by_default_and_admits_when_confirmed() {
     assert_eq!(confirmed["outcome"], "done");
     assert_eq!(confirmed["value"]["purged"], "k-danger");
     assert_eq!(exec.calls.load(Ordering::SeqCst), 1);
+}
+
+fn multi_tenant_manifest() -> Manifest {
+    blitz_manifest::parse(
+        json!({
+            "manifest_version": "1",
+            "server": {"name": "multi-demo", "revision": "1"},
+            "operations": [
+                {
+                    "name": "health.ping",
+                    "kind": "read",
+                    "summary": "Public health check.",
+                    "input": {"type": "object", "properties": {}, "additionalProperties": false},
+                    "output": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
+                    "numeric": {},
+                    "scope": {"resource": "health"},
+                    "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 1000},
+                    "direct_tool": {"name": "health_ping", "destructive": false, "idempotent": true}
+                },
+                {
+                    "name": "admin.secret_audit",
+                    "kind": "read",
+                    "summary": "Restricted admin audit trail.",
+                    "input": {"type": "object", "properties": {}, "additionalProperties": false},
+                    "output": {"type": "object", "properties": {"entries": {"type": "array"}}, "required": ["entries"], "additionalProperties": false},
+                    "numeric": {},
+                    "scope": {"resource": "admin"},
+                    "budgets": {"max_rows": 10, "max_bytes": 4096, "timeout_ms": 1000},
+                    "direct_tool": {"name": "admin_secret_audit", "destructive": false, "idempotent": true}
+                },
+                {
+                    "name": "billing.charge",
+                    "kind": "action",
+                    "summary": "Charge an account with decimal amount.",
+                    "input": {
+                        "type": "object",
+                        "properties": {
+                            "account_id": {"type": "string", "minLength": 1},
+                            "amount": {"type": "string"},
+                            "count": {"type": "integer", "minimum": 1},
+                            "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+                        },
+                        "required": ["account_id", "amount", "count", "tags"],
+                        "additionalProperties": false
+                    },
+                    "output": {"type": "object", "properties": {"charged": {"type": "boolean"}}, "required": ["charged"], "additionalProperties": false},
+                    "numeric": {"/input/amount": "decimal_string", "/input/count": "int53"},
+                    "scope": {"resource": "billing"},
+                    "budgets": {"max_rows": 1, "max_bytes": 1024, "timeout_ms": 2000},
+                    "action": {"guarantee": "idempotent_by_scoped_id", "id_field": "/input/account_id", "domain": "billing"},
+                    "direct_tool": {"name": "billing_charge", "destructive": false, "idempotent": true}
+                }
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn discovery_authorization_isolates_help_sdk_resources_tools_and_view_cache() {
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"ok": true}),
+        rows: 1,
+        bytes_read: 16,
+    })));
+    let exec = Arc::new(RecordingExecutor::new(false));
+    let store = Arc::new(MemoryReceiptStore::new());
+    let tenant_a = Grant {
+        session: "sess-a".into(),
+        revision: "1".into(),
+        scopes: vec!["role:public".into()],
+    };
+    let tenant_a2 = Grant {
+        session: "sess-a2".into(),
+        revision: "2".into(),
+        scopes: vec!["role:public".into()],
+    };
+    let admin = Grant {
+        session: "sess-admin".into(),
+        revision: "1".into(),
+        scopes: vec!["role:public".into(), "role:admin".into()],
+    };
+
+    let auth: blitz_server::DiscoveryAuthorizer = Arc::new(|g, op_name| {
+        if op_name.starts_with("admin.") {
+            g.scopes.iter().any(|s| s == "role:admin")
+        } else {
+            g.scopes.iter().any(|s| s == "role:public")
+        }
+    });
+
+    let svc = BlitzService::direct_builder(
+        multi_tenant_manifest(),
+        handler,
+        RunLimits::default(),
+        Arc::new(tenant_a.clone()),
+    )
+    .with_action_executor(exec)
+    .with_receipt_store(store)
+    .with_discovery_authorizer(auth)
+    .with_surface(SurfaceConfig {
+        sdk_resource_uri: Some("multi://sdk/v1".into()),
+        expose_direct_tools: true,
+        ..SurfaceConfig::default()
+    })
+    .build();
+
+    // 1. tools/list hides admin_secret_audit from tenant_a, shows it to admin.
+    let tools_a: Vec<String> = svc
+        .tools_json_for_grant(&tenant_a)
+        .into_iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tools_a.contains(&"health_ping".to_owned()));
+    assert!(!tools_a.contains(&"admin_secret_audit".to_owned()));
+
+    let tools_admin: Vec<String> = svc
+        .tools_json_for_grant(&admin)
+        .into_iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tools_admin.contains(&"admin_secret_audit".to_owned()));
+
+    // 2. help("index"), help("admin"), help("sdk"), resources/read never leak admin to tenant_a.
+    let idx_a = svc.help_with_grant(&tenant_a, "index");
+    assert!(!idx_a.to_string().contains("admin"));
+    let idx_admin = svc.help_with_grant(&admin, "index");
+    assert!(idx_admin.to_string().contains("admin"));
+
+    // View-keyed cache produces distinct revisions for different views and identical revision for same view.
+    let idx_a2 = svc.help_with_grant(&tenant_a2, "index");
+    assert_eq!(idx_a["revision"], idx_a2["revision"]);
+    assert_ne!(idx_a["revision"], idx_admin["revision"]);
+    assert_eq!(
+        svc.status_with_grant(&tenant_a)["help_revision"],
+        idx_a["revision"]
+    );
+    assert_eq!(
+        svc.status_with_grant(&admin)["help_revision"],
+        idx_admin["revision"]
+    );
+
+    let denied_topic = svc.help_with_grant(&tenant_a, "admin");
+    assert_eq!(denied_topic["error"]["code"], "invalid_help");
+    assert!(!denied_topic.to_string().contains("admin"));
+
+    let sdk_a = svc.help_with_grant(&tenant_a, "sdk");
+    assert!(!sdk_a["sdk"].as_str().unwrap().contains("secret_audit"));
+    let sdk_admin = svc.help_with_grant(&admin, "sdk");
+    assert!(sdk_admin["sdk"].as_str().unwrap().contains("secret_audit"));
+
+    // JSON-RPC resources/read respects caller's grant.
+    let read_res_req =
+        br#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"multi://sdk/v1"}}"#;
+    let res_a = handle_jsonrpc_bytes(&svc, &tenant_a, read_res_req, None, None)
+        .body
+        .unwrap();
+    assert!(
+        !res_a["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("secret_audit")
+    );
+    let res_admin = handle_jsonrpc_bytes(&svc, &admin, read_res_req, None, None)
+        .body
+        .unwrap();
+    assert!(
+        res_admin["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("secret_audit")
+    );
+}
+
+#[test]
+fn strict_mode_execute_schema_and_explicit_null_matrix() {
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"items": [], "count": 0}),
+        rows: 0,
+        bytes_read: 22,
+    })));
+    let exec = Arc::new(RecordingExecutor::new(false));
+    let store = Arc::new(MemoryReceiptStore::new());
+    let g = grant("1", &["tenant:A"]);
+    let svc = BlitzService::direct_builder(
+        direct_manifest(),
+        handler,
+        RunLimits::default(),
+        Arc::new(g.clone()),
+    )
+    .with_action_executor(exec.clone())
+    .with_receipt_store(store)
+    .with_execute(true)
+    .build();
+
+    // Action-only execute emits a flat object schema without oneOf.
+    let tools = svc.tools_json_for_grant(&g);
+    let execute_tool = tools
+        .iter()
+        .find(|t| t["name"] == "execute")
+        .expect("execute tool advertised");
+    assert_eq!(execute_tool["inputSchema"]["type"], "object");
+    assert!(execute_tool["inputSchema"].get("oneOf").is_none());
+    assert_eq!(
+        execute_tool["inputSchema"]["required"],
+        json!(["action", "arguments"])
+    );
+
+    // Explicit `null` on inactive program fields is accepted cleanly.
+    let strict_action = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"action":"items.write","arguments":{"key":"strict-k","amount":"1.50"},"operation":"op-strict-1","program":null,"language":null,"format":null,"timeout_ms":null}}}"#;
+    let ok = handle_jsonrpc_bytes(&svc, &g, strict_action, None, None)
+        .body
+        .unwrap();
+    assert_eq!(ok["result"]["isError"], false);
+    assert_eq!(ok["result"]["structuredContent"]["outcome"], "done");
+
+    // Non-null inactive field or unknown key (even null) or all-null is rejected.
+    let both_modes = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":{"action":"items.write","arguments":{"key":"k"},"program":"return 1;","operation":"op-strict-2"}}}"#;
+    let r1 = handle_jsonrpc_bytes(&svc, &g, both_modes, None, None)
+        .body
+        .unwrap();
+    assert_eq!(
+        r1["result"]["structuredContent"]["error"]["code"],
+        "invalid_argument"
+    );
+
+    let all_null = br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"execute","arguments":{"action":null,"program":null}}}"#;
+    let r2 = handle_jsonrpc_bytes(&svc, &g, all_null, None, None)
+        .body
+        .unwrap();
+    assert_eq!(
+        r2["result"]["structuredContent"]["error"]["code"],
+        "invalid_argument"
+    );
+
+    let unknown_null = br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"execute","arguments":{"action":"items.write","arguments":{"key":"k"},"operation":"op-strict-3","bogus":null}}}"#;
+    let r3 = handle_jsonrpc_bytes(&svc, &g, unknown_null, None, None)
+        .body
+        .unwrap();
+    assert_eq!(
+        r3["result"]["structuredContent"]["error"]["code"],
+        "invalid_argument"
+    );
+}
+
+#[test]
+fn synthetic_action_examples_execute_end_to_end() {
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"ok": true}),
+        rows: 1,
+        bytes_read: 16,
+    })));
+    let exec = Arc::new(RecordingExecutor::new(false));
+    let store = Arc::new(MemoryReceiptStore::new());
+    let g = Grant {
+        session: "sess-ex".into(),
+        revision: "1".into(),
+        scopes: vec!["tenant:A".into(), "role:public".into()],
+    };
+    let svc = BlitzService::direct_builder(
+        multi_tenant_manifest(),
+        handler,
+        RunLimits::default(),
+        Arc::new(g.clone()),
+    )
+    .with_action_executor(exec)
+    .with_receipt_store(store)
+    .with_execute(true)
+    .build();
+
+    let billing_help = svc.help_with_grant(&g, "billing");
+    let example = billing_help["actions"][0]["example"]
+        .as_object()
+        .expect("billing.charge should include a validated synthetic example");
+    assert_eq!(example["action"], "billing.charge");
+    assert_eq!(example["operation"], "op-example-1");
+    assert_eq!(example["arguments"]["amount"], "1.00");
+    assert_eq!(example["arguments"]["count"], 1);
+    assert!(example["arguments"]["tags"].as_array().unwrap().len() == 1);
+
+    // Feed the generated example directly into `execute`!
+    let exec_res = svc.execute_with_grant(&g, example, None);
+    assert_eq!(exec_res["outcome"], "done");
+}
+
+#[cfg(feature = "preview")]
+#[test]
+fn preview_batch_and_search_help_enforce_auth_and_byte_budget() {
+    // Construct a manifest with 10 topics (2 restricted) to test batch truncation & search filtering.
+    let mut ops = Vec::new();
+    for i in 0..8 {
+        ops.push(json!({
+            "name": format!("topic{i}.inspect"),
+            "kind": "read",
+            "summary": format!("Inspect resource group {i} with detailed metadata {}.", "x".repeat(120)),
+            "input": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "a".repeat(200)},
+                    "filter": {"type": "string", "description": "b".repeat(200)},
+                    "cursor": {"type": "string", "description": "c".repeat(200)}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "output": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
+            "numeric": {},
+            "scope": {"resource": "public"},
+            "budgets": {"max_rows": 10, "max_bytes": 1024, "timeout_ms": 1000}
+        }));
+    }
+    ops.push(json!({
+        "name": "secret.inspect",
+        "kind": "read",
+        "summary": "Restricted secret inspect operation.",
+        "input": {"type": "object", "properties": {}, "additionalProperties": false},
+        "output": {"type": "object", "properties": {}, "additionalProperties": false},
+        "numeric": {},
+        "scope": {"resource": "secret"},
+        "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 1000}
+    }));
+
+    let manifest = blitz_manifest::parse(
+        json!({
+            "manifest_version": "1",
+            "server": {"name": "preview-demo", "revision": "1"},
+            "operations": ops
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"ok": true}),
+        rows: 1,
+        bytes_read: 16,
+    })));
+    let g_user = Grant {
+        session: "sess-u".into(),
+        revision: "1".into(),
+        scopes: vec!["role:user".into()],
+    };
+    let auth: blitz_server::DiscoveryAuthorizer = Arc::new(|g, op_name| {
+        if op_name.starts_with("secret.") {
+            g.scopes.iter().any(|s| s == "role:admin")
+        } else {
+            true
+        }
+    });
+
+    let svc = BlitzService::direct_builder(
+        manifest,
+        handler,
+        RunLimits::default(),
+        Arc::new(g_user.clone()),
+    )
+    .with_discovery_authorizer(auth)
+    .with_exact_help(true)
+    .build();
+
+    // 1. search:inspect returns only authorized matches (never secret.inspect).
+    let search = svc.help_with_grant(&g_user, "search:inspect");
+    assert_eq!(search["matched"], "search");
+    assert!(!search.to_string().contains("secret.inspect"));
+    assert_eq!(search["total_matches"], 8);
+
+    // 2. Comma batch across 8 topics stays under byte budget and emits continuation `remaining`.
+    let batch = svc.help_with_grant(
+        &g_user,
+        "topic0,topic1,topic2,topic3,topic4,topic5,topic6,topic7",
+    );
+    assert_eq!(batch["matched"], "batch");
+    let batch_bytes = serde_json::to_vec(&batch).unwrap().len();
+    assert!(
+        batch_bytes <= 6 * 1024 + 512,
+        "batch payload should stay bounded: {batch_bytes}"
+    );
+    let entries = batch["entries"].as_object().unwrap();
+    assert!(!entries.is_empty());
+    let remaining = batch["remaining"].as_array().unwrap();
+    assert_eq!(entries.len() + remaining.len(), 8);
+
+    // 3. Batch requesting an unauthorized selector fails closed without leaking it.
+    let bad_batch = svc.help_with_grant(&g_user, "topic0,secret");
+    assert_eq!(bad_batch["error"]["code"], "invalid_help");
+    assert!(!bad_batch.to_string().contains("secret"));
+
+    // 4. Exceeding MAX_BATCH_SELECTORS (9 selectors) is rejected.
+    let too_many = svc.help_with_grant(
+        &g_user,
+        "topic0,topic1,topic2,topic3,topic4,topic5,topic6,topic7,topic0",
+    );
+    assert_eq!(too_many["error"]["code"], "invalid_help");
 }

@@ -28,7 +28,12 @@ func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.httpCli
 type ToolCallReply struct {
 	IsError           bool
 	StructuredContent map[string]any
-	Raw               map[string]any
+	// Value holds the decoded JSON result regardless of shape (object, array,
+	// string, number, bool). When structuredContent is omitted under MCP
+	// 2025-11-25 (e.g. for non-object direct-read results), Value decodes the
+	// JSON text block from content[0].text.
+	Value any
+	Raw   map[string]any
 }
 
 type Client struct {
@@ -129,20 +134,51 @@ func (c *Client) RPC(ctx context.Context, method string, params map[string]any) 
 	return env.Result, nil
 }
 
-func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (*ToolCallReply, error) {
+func (c *Client) CallExactTool(ctx context.Context, name string, args map[string]any) (*ToolCallReply, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
 	res, err := c.RPC(ctx, "tools/call", map[string]any{
-		"name":      c.toolPrefix + name,
+		"name":      name,
 		"arguments": args,
 	})
 	if err != nil {
 		return nil, err
 	}
 	isErr, _ := res["isError"].(bool)
-	sc, _ := res["structuredContent"].(map[string]any)
-	return &ToolCallReply{IsError: isErr, StructuredContent: sc, Raw: res}, nil
+	var val any
+	if scRaw, ok := res["structuredContent"]; ok && scRaw != nil {
+		val = scRaw
+	} else if content, ok := res["content"].([]any); ok && len(content) > 0 {
+		if first, ok := content[0].(map[string]any); ok {
+			if text, ok := first["text"].(string); ok {
+				var decoded any
+				if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+					val = decoded
+				} else {
+					val = text
+				}
+			}
+		}
+	}
+	sc, _ := val.(map[string]any)
+	return &ToolCallReply{IsError: isErr, StructuredContent: sc, Value: val, Raw: res}, nil
+}
+
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (*ToolCallReply, error) {
+	return c.CallExactTool(ctx, c.toolPrefix+name, args)
+}
+
+func (c *Client) ListTools(ctx context.Context) (map[string]any, error) {
+	return c.RPC(ctx, "tools/list", nil)
+}
+
+func (c *Client) ListResources(ctx context.Context) (map[string]any, error) {
+	return c.RPC(ctx, "resources/list", nil)
+}
+
+func (c *Client) ReadResource(ctx context.Context, uri string) (map[string]any, error) {
+	return c.RPC(ctx, "resources/read", map[string]any{"uri": uri})
 }
 
 func (c *Client) Status(ctx context.Context) (*ToolCallReply, error) {
@@ -161,6 +197,35 @@ func (c *Client) Read(ctx context.Context, program, language string) (*ToolCallR
 		language = "ts"
 	}
 	return c.CallTool(ctx, "read", map[string]any{"program": program, "language": language})
+}
+
+func (c *Client) ExecuteAction(ctx context.Context, action string, arguments map[string]any, operation string) (*ToolCallReply, error) {
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	args := map[string]any{
+		"action":    action,
+		"arguments": arguments,
+	}
+	if operation != "" {
+		args["operation"] = operation
+	}
+	return c.CallTool(ctx, "execute", args)
+}
+
+func (c *Client) ExecuteProgram(ctx context.Context, program, operation, language string, timeoutMs int) (*ToolCallReply, error) {
+	if language == "" {
+		language = "ts"
+	}
+	args := map[string]any{
+		"program":   program,
+		"operation": operation,
+		"language":  language,
+	}
+	if timeoutMs > 0 {
+		args["timeout_ms"] = timeoutMs
+	}
+	return c.CallTool(ctx, "execute", args)
 }
 
 func (c *Client) Receipt(ctx context.Context, operation, domain string) (*ToolCallReply, error) {

@@ -78,12 +78,20 @@ class BlitzClient:
             raise RuntimeError(f"JSON-RPC error {parsed['error']}")
         return parsed["result"]
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolCallReply:
-        res = self.rpc("tools/call", {"name": f"{self.tool_prefix}{name}", "arguments": arguments or {}})
+    def call_exact_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolCallReply:
+        res = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})
         sc = res.get("structuredContent")
         if sc is None and res.get("content"):
-            sc = json.loads(res["content"][0]["text"])
+            text = res["content"][0].get("text")
+            if isinstance(text, str):
+                try:
+                    sc = json.loads(text)
+                except json.JSONDecodeError:
+                    sc = text
         return ToolCallReply(is_error=bool(res.get("isError")), structured_content=sc, raw=res)
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolCallReply:
+        return self.call_exact_tool(f"{self.tool_prefix}{name}", arguments)
 
     def list_tools(self) -> dict[str, Any]:
         return self.rpc("tools/list")
@@ -111,16 +119,14 @@ class BlitzClient:
         *,
         action: str,
         arguments: dict[str, Any] | None = None,
-        operation: str,
-        domain: str | None = None,
+        operation: str | None = None,
     ) -> ToolCallReply:
         args: dict[str, Any] = {
             "action": action,
             "arguments": arguments or {},
-            "operation": operation,
         }
-        if domain is not None:
-            args["domain"] = domain
+        if operation is not None:
+            args["operation"] = operation
         return self.call_tool("execute", args)
 
     def execute_program(
@@ -128,7 +134,6 @@ class BlitzClient:
         *,
         program: str,
         operation: str,
-        domain: str | None = None,
         language: str = "ts",
         timeout_ms: int | None = None,
     ) -> ToolCallReply:
@@ -137,8 +142,6 @@ class BlitzClient:
             "operation": operation,
             "language": language,
         }
-        if domain is not None:
-            args["domain"] = domain
         if timeout_ms is not None:
             args["timeout_ms"] = timeout_ms
         return self.call_tool("execute", args)

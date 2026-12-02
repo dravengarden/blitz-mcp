@@ -22,6 +22,7 @@ export declare class BlitzClient {
   toolPrefix: string;
   constructor(opts: BlitzClientOptions);
   rpc(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  callExactTool<T = unknown>(name: string, args?: Record<string, unknown>): Promise<ToolCallReply<T>>;
   callTool<T = unknown>(name: string, args?: Record<string, unknown>): Promise<ToolCallReply<T>>;
   listTools(): Promise<Record<string, unknown>>;
   listResources(): Promise<Record<string, unknown>>;
@@ -32,13 +33,11 @@ export declare class BlitzClient {
   executeAction(opts: {
     action: string;
     arguments?: Record<string, unknown>;
-    operation: string;
-    domain?: string;
+    operation?: string;
   }): Promise<ToolCallReply>;
   executeProgram(opts: {
     program: string;
     operation: string;
-    domain?: string;
     language?: "ts" | "js";
     timeoutMs?: number;
   }): Promise<ToolCallReply>;

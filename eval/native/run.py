@@ -60,13 +60,18 @@ class Case:
     write_discovery: bool = False
     help_discovery: bool = False
     batch_filter: bool = False
+    direct_only: bool = False
 
     @property
     def tools(self):
         if self.name == "GH-01":
+            if self.direct_only:
+                return {BLITZ: {"read"}, "direct-only": github_case.TOOLS}
             return {NATIVE: github_case.TOOLS, BLITZ: {"read"}, "compact": {"read"}}
         if self.name == "WEB-01":
             base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
+            if self.direct_only:
+                return {BLITZ: base[BLITZ], "direct-only": {"queue_open", "queue_resolve", "receipt"}}
             if self.batch_filter:
                 return {arm: base[BLITZ] for arm in ("exact-help", "batch-guided", "structured-guided")}
             if self.help_discovery:
@@ -79,6 +84,8 @@ class Case:
                 base.update(direct={"queue_open", "execute", "receipt"},
                             batch=base[BLITZ], hint=base[BLITZ])
             return base
+        if self.direct_only:
+            return {BLITZ: {"read"}, "direct-only": {"fixture_list", "fixture_read"}}
         return TOOLS
 
 
@@ -128,6 +135,8 @@ def command(arm, root, binary, case):
         return github_case.command(arm, root, binary)
     if case.name == "WEB-01":
         return web_case.command(arm, root, binary)
+    if arm == "direct-only":
+        return [str(binary), "--direct-only", str(root / "snapshot.json")]
     if arm == BLITZ:
         return [str(binary), str(root / "snapshot.json"), str(root / "runtime")]
     node = Path(shutil.which("node")).resolve()
@@ -199,7 +208,14 @@ def verify(arm, root, binary, files, case):
             raise ValueError("unexpected protocol")
         client.send("notifications/initialized")
         names = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
-        if not case.tools[arm] <= names or "write_file" in names:
+        if arm == "direct-only":
+            if names != case.tools[arm]:
+                raise ValueError(f"direct-only tool inventory mismatch: got {sorted(names)} want {sorted(case.tools[arm])}")
+            for disabled in ("read", "execute", "status"):
+                disabled_res = client.request("tools/call", {"name": disabled, "arguments": {}}, allow_error=True)
+                if not disabled_res.get("isError") and "code" not in disabled_res:
+                    raise ValueError(f"direct-only failed to reject disabled tool {disabled}")
+        elif not case.tools[arm] <= names or "write_file" in names:
             raise ValueError("unexpected tool surface")
         if case.name == "GH-01":
             return github_case.verify(client, arm)
@@ -218,6 +234,10 @@ def verify(arm, root, binary, files, case):
             listing = client.request("tools/call", {"name": "directory_tree", "arguments": {"path": "/fixture"}})
             read = {"name": "read_multiple_files", "arguments": {"paths": paths}}
             denied = {"name": "read_text_file", "arguments": {"path": "/fixture/../grader.py"}}
+        elif arm == "direct-only":
+            listing = client.request("tools/call", {"name": "fixture_list", "arguments": {}})
+            read = {"name": "fixture_read", "arguments": {"paths": paths}}
+            denied = {"name": "fixture_read", "arguments": {"paths": ["/fixture/../grader.py"]}}
         else:
             listing = client.request("tools/call", {
                 "name": "read", "arguments": {"program": "return await api.fixture.list({});"}
@@ -235,6 +255,11 @@ def verify(arm, root, binary, files, case):
         if arm == NATIVE:
             text = payload.get("content", "")
             same_files = all(f"{path}:\n{content}" in text for path, content in files.items())
+        elif arm == "direct-only":
+            if "structuredContent" in got:
+                raise ValueError("direct-only array result must omit structuredContent under MCP 2025-11-25")
+            decoded = json.loads(got["content"][0]["text"])
+            same_files = decoded == [{"path": path, "content": text} for path, text in files.items()]
         else:
             same_files = payload.get("value") == [{"path": path, "content": text}
                                                  for path, text in files.items()]
@@ -567,6 +592,7 @@ def main():
     modes.add_argument("--write-discovery", action="store_true", help="Run WEB-01 write discovery variants")
     modes.add_argument("--help-discovery", action="store_true", help="Compare grouped and exact WEB-01 help")
     modes.add_argument("--batch-filter", action="store_true", help="Compare guided WEB-01 batch filtering and typed rows")
+    modes.add_argument("--direct-only", action="store_true", help="Compare zero-sandbox DirectOnly arm against CodeAct control arm")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--max-trials", type=int, default=5)
     parser.add_argument("--max-total-tokens", type=int, default=1_300_000)
@@ -575,7 +601,8 @@ def main():
     if (args.ablation or args.write_discovery or args.help_discovery or args.batch_filter) and args.case != "WEB-01":
         parser.error("interface variants are specific to WEB-01")
     case = replace(CASES[args.case], ablation=args.ablation, write_discovery=args.write_discovery,
-                   help_discovery=args.help_discovery, batch_filter=args.batch_filter)
+                   help_discovery=args.help_discovery, batch_filter=args.batch_filter,
+                   direct_only=args.direct_only)
     order = None
     if args.order is not None:
         order = args.order.split(",")
