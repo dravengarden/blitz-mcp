@@ -184,7 +184,9 @@ detail revisits separate."""
 
 def variant(arm, prompt, repo):
     manifest = None if arm == "native" else repo / "crates/blitz-filesystem-bench" / (
-        "browser-direct.json" if arm in {"direct", "direct-hint"} else "browser.json"
+        "browser-direct-only.json" if arm == "direct-only" else
+        "browser-direct.json" if arm in {"direct", "direct-hint"} else
+        "browser.json"
     )
     hints = {"hint": "help-hint.txt", "direct-hint": "write-hint.txt"}
     hint = (HERE / hints[arm]).read_text().strip() if arm in hints else BATCH_HINT if arm == "batch" else ""

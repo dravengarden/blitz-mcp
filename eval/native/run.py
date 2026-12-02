@@ -519,7 +519,7 @@ def report(records, case=CASES["FS-01"]):
                for other in arms.values()):
             raise ValueError("inconsistent pairing")
         arms[row["arm"]] = row
-    required = (NATIVE, BLITZ) if case.name == "GH-01" else case.tools
+    required = (NATIVE, BLITZ) if (case.name == "GH-01" and not case.direct_only) else case.tools
     complete = sum(all(arm in arms and arms[arm]["started"] and arms[arm]["outcome"] != "invalid"
                        for arm in required)
                    for arms in pairs.values())
