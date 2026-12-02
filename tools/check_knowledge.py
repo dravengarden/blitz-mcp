@@ -41,16 +41,16 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("private_host_fqdn", re.compile(r"\b(?:" + "ha" + "wk|" + "fal" + "con|" + "spar" + r"row)\.[a-z0-9-]+\.[a-z]{2,}\b", re.IGNORECASE)),
 ]
 
-# Files/paths scanned for public-repo hygiene.
+# Files/paths scanned for public-repo hygiene (covers all published docs, knowledge, skills, and evals).
 SCAN_ROOTS = [
     ROOT / "knowledge",
     ROOT / "skills",
     ROOT / "docs",
-    ROOT / "eval" / "datasets",
-    ROOT / "eval" / "replay",
+    ROOT / "eval",
     ROOT / "README.md",
 ]
-SCAN_EXTS = {".md", ".json", ".py", ".txt", ".yml", ".yaml", ".toml"}
+SCAN_EXTS = {".md", ".json", ".jsonl", ".py", ".txt", ".yml", ".yaml", ".toml"}
+SCAN_SKIP_DIRS = {"node_modules", ".upstream", "__pycache__"}
 
 
 def parse_frontmatter(text: str) -> dict[str, object] | None:
@@ -170,6 +170,8 @@ def check_hygiene(failures: list[str]) -> int:
             files.append(target)
         elif target.is_dir():
             for p in sorted(target.rglob("*")):
+                if any(part in SCAN_SKIP_DIRS for part in p.parts):
+                    continue
                 if p.is_file() and p.suffix in SCAN_EXTS:
                     files.append(p)
     for path in files:
@@ -179,7 +181,9 @@ def check_hygiene(failures: list[str]) -> int:
         for label, regex in FORBIDDEN_PATTERNS:
             m = regex.search(text)
             if m:
-                failures.append(f"{rel}: hygiene violation ({label}): matched {m.group(0)!r}")
+                # Never echo matched secrets/identifiers verbatim into CI logs.
+                line_no = text.count("\n", 0, m.start()) + 1
+                failures.append(f"{rel}:{line_no}: hygiene violation ({label}) [REDACTED]")
     return scanned
 
 

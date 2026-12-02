@@ -18,6 +18,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -315,11 +317,19 @@ impl ExecuteOutcome {
     }
 }
 
-/// Pluggable durable receipt & idempotency store.
+/// Pluggable receipt & idempotency store.
 ///
-/// Backends (SQLite, PostgreSQL, Matrix's append-only journal, Cowboy's store)
-/// implement this trait to enforce atomic claim -> terminal transitions.
+/// Durable backends (SQLite, PostgreSQL, append-only journals, [`FileReceiptStore`])
+/// implement this trait and return `is_durable() == true` to enforce crash-safe
+/// atomic claim -> terminal transitions across process restarts.
 pub trait ReceiptStore: Send + Sync {
+    /// Whether claimed operations and terminal receipts survive process restarts.
+    /// Defaults to `false` (ephemeral); restart-safe idempotent writes require a
+    /// durable store unless explicitly opted into ephemeral testing/demo mode.
+    fn is_durable(&self) -> bool {
+        false
+    }
+
     fn claim_pending(
         &self,
         scope_key: &str,
@@ -487,6 +497,247 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Crash-safe file-backed [`ReceiptStore`] using atomic write-temp + fsync +
+/// rename persistence so claimed operations and receipts survive process restarts.
+#[derive(Debug)]
+pub struct FileReceiptStore {
+    path: PathBuf,
+    records: Mutex<BTreeMap<StoreKey, ReceiptRecord>>,
+}
+
+impl FileReceiptStore {
+    /// Open or create a durable receipt store at `path`, loading any persisted
+    /// records from disk.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, WriteError> {
+        let path = path.as_ref().to_path_buf();
+        let mut map = BTreeMap::new();
+        if path.exists() {
+            let bytes = std::fs::read(&path).map_err(|_| {
+                WriteError::non_retryable("backend_error", "failed to read receipt store")
+            })?;
+            if !bytes.is_empty() {
+                let raw: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                    WriteError::non_retryable("backend_error", "corrupt receipt store JSON")
+                })?;
+                let entries = raw.as_array().ok_or_else(|| {
+                    WriteError::non_retryable("backend_error", "corrupt receipt store entries")
+                })?;
+                for entry in entries {
+                    let scope_key = entry["scope_key"].as_str().unwrap_or_default().to_owned();
+                    let domain = entry["domain"].as_str().map(str::to_owned);
+                    let operation = entry["operation"].as_str().unwrap_or_default().to_owned();
+                    let fingerprint = entry["fingerprint"].as_str().map(str::to_owned);
+                    let recorded_at_ms = entry["recorded_at_ms"].as_u64().unwrap_or(0);
+                    let status = match entry["status"].as_str() {
+                        Some("pending") => ReceiptStatus::Pending,
+                        Some("committed") => ReceiptStatus::Committed {
+                            value: entry["value"].clone(),
+                        },
+                        Some("aborted") => {
+                            let err_obj = &entry["error"];
+                            ReceiptStatus::Aborted {
+                                error: WriteError {
+                                    code: err_obj["code"]
+                                        .as_str()
+                                        .unwrap_or("backend_error")
+                                        .to_owned(),
+                                    retryable: err_obj["retryable"].as_bool().unwrap_or(false),
+                                    retry_after_ms: err_obj["retry_after_ms"].as_u64(),
+                                    hint: err_obj["hint"].as_str().map(str::to_owned),
+                                },
+                            }
+                        }
+                        _ => ReceiptStatus::Unknown,
+                    };
+                    let key = (
+                        scope_key,
+                        domain.clone().unwrap_or_default(),
+                        operation.clone(),
+                    );
+                    map.insert(
+                        key,
+                        ReceiptRecord {
+                            operation,
+                            domain,
+                            fingerprint,
+                            status,
+                            recorded_at_ms,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Self {
+            path,
+            records: Mutex::new(map),
+        })
+    }
+
+    fn persist(path: &Path, map: &BTreeMap<StoreKey, ReceiptRecord>) -> Result<(), WriteError> {
+        let mut entries = Vec::with_capacity(map.len());
+        for ((scope_key, _, _), rec) in map {
+            let mut obj = rec.to_json();
+            if let Some(m) = obj.as_object_mut() {
+                m.insert("scope_key".into(), json!(scope_key));
+            }
+            entries.push(obj);
+        }
+        let bytes = serde_json::to_vec(&entries).map_err(|_| {
+            WriteError::non_retryable("backend_error", "failed to serialize receipt store")
+        })?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|_| {
+                WriteError::non_retryable("backend_error", "failed to create receipt directory")
+            })?;
+        }
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        let mut file = std::fs::File::create(&tmp).map_err(|_| {
+            WriteError::non_retryable("backend_error", "failed to create temp receipt file")
+        })?;
+        file.write_all(&bytes).map_err(|_| {
+            WriteError::non_retryable("backend_error", "failed to write temp receipt file")
+        })?;
+        file.sync_all().map_err(|_| {
+            WriteError::non_retryable("backend_error", "failed to fsync receipt file")
+        })?;
+        drop(file);
+        std::fs::rename(&tmp, path).map_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            WriteError::non_retryable("backend_error", "failed to rename receipt file")
+        })?;
+        Ok(())
+    }
+}
+
+impl ReceiptStore for FileReceiptStore {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn claim_pending(
+        &self,
+        scope_key: &str,
+        domain: Option<&str>,
+        operation: &OperationId,
+        fingerprint: &str,
+    ) -> Result<ClaimResult, WriteError> {
+        let mut guard = self
+            .records
+            .lock()
+            .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        let key = MemoryReceiptStore::key(scope_key, domain, operation);
+        if let Some(existing) = guard.get(&key) {
+            if existing.fingerprint.as_deref() != Some(fingerprint) {
+                return Ok(ClaimResult::Conflict);
+            }
+            return Ok(match &existing.status {
+                ReceiptStatus::Committed { .. } => ClaimResult::AlreadyCommitted(existing.clone()),
+                ReceiptStatus::Aborted { .. } => ClaimResult::AlreadyAborted(existing.clone()),
+                ReceiptStatus::Pending => ClaimResult::InFlight(existing.clone()),
+                ReceiptStatus::Unknown => ClaimResult::Conflict,
+            });
+        }
+        let rec = ReceiptRecord {
+            operation: operation.as_str().to_owned(),
+            domain: domain.map(str::to_owned),
+            fingerprint: Some(fingerprint.to_owned()),
+            status: ReceiptStatus::Pending,
+            recorded_at_ms: now_ms(),
+        };
+        guard.insert(key.clone(), rec.clone());
+        if let Err(err) = Self::persist(&self.path, &guard) {
+            guard.remove(&key);
+            return Err(err);
+        }
+        Ok(ClaimResult::Claimed(rec))
+    }
+
+    fn commit(
+        &self,
+        scope_key: &str,
+        domain: Option<&str>,
+        operation: &OperationId,
+        value: Value,
+    ) -> Result<ReceiptRecord, WriteError> {
+        let mut guard = self
+            .records
+            .lock()
+            .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        let key = MemoryReceiptStore::key(scope_key, domain, operation);
+        let prev = guard.get(&key).cloned().ok_or_else(|| {
+            WriteError::non_retryable("operation_conflict", "cannot commit unclaimed operation")
+        })?;
+        match &prev.status {
+            ReceiptStatus::Pending => {
+                let mut next = prev.clone();
+                next.status = ReceiptStatus::Committed { value };
+                next.recorded_at_ms = now_ms();
+                guard.insert(key.clone(), next.clone());
+                if let Err(err) = Self::persist(&self.path, &guard) {
+                    guard.insert(key, prev);
+                    return Err(err);
+                }
+                Ok(next)
+            }
+            ReceiptStatus::Committed { .. } => Ok(prev),
+            ReceiptStatus::Aborted { .. } | ReceiptStatus::Unknown => Err(
+                WriteError::non_retryable("operation_conflict", "operation already aborted"),
+            ),
+        }
+    }
+
+    fn abort(
+        &self,
+        scope_key: &str,
+        domain: Option<&str>,
+        operation: &OperationId,
+        error: WriteError,
+    ) -> Result<ReceiptRecord, WriteError> {
+        let mut guard = self
+            .records
+            .lock()
+            .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        let key = MemoryReceiptStore::key(scope_key, domain, operation);
+        let prev = guard.get(&key).cloned().ok_or_else(|| {
+            WriteError::non_retryable("operation_conflict", "cannot abort unclaimed operation")
+        })?;
+        match &prev.status {
+            ReceiptStatus::Pending => {
+                let mut next = prev.clone();
+                next.status = ReceiptStatus::Aborted { error };
+                next.recorded_at_ms = now_ms();
+                guard.insert(key.clone(), next.clone());
+                if let Err(err) = Self::persist(&self.path, &guard) {
+                    guard.insert(key, prev);
+                    return Err(err);
+                }
+                Ok(next)
+            }
+            ReceiptStatus::Aborted { .. } => Ok(prev),
+            ReceiptStatus::Committed { .. } | ReceiptStatus::Unknown => Err(
+                WriteError::non_retryable("operation_conflict", "operation already committed"),
+            ),
+        }
+    }
+
+    fn get(
+        &self,
+        scope_key: &str,
+        domain: Option<&str>,
+        operation: &OperationId,
+    ) -> Result<Option<ReceiptRecord>, WriteError> {
+        let guard = self
+            .records
+            .lock()
+            .map_err(|_| WriteError::retryable("backend_error", "receipt store lock poisoned"))?;
+        Ok(guard
+            .get(&MemoryReceiptStore::key(scope_key, domain, operation))
+            .cloned())
+    }
 }
 
 #[cfg(test)]

@@ -22,20 +22,21 @@ pub mod validate;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use blitz_core::budget::RunBudget;
 pub use blitz_core::dispatch::{
     CallContext, Capacity, Format, Grant, Handler, HandlerError, Outcome, Output, Refusal,
-    RunLimits, Scope, Settlement, WriteSession, sanitize_handler_code,
+    RunLimits, Scope, Settlement, WriteSession, drop_json_iteratively, sanitize_handler_code,
 };
 use blitz_core::ingress::{Canon, Raw, parse as parse_raw_json, to_json};
 pub use blitz_core::writes::{
-    ClaimResult, ExecuteOutcome, MemoryReceiptStore, OperationId, ReceiptRecord, ReceiptStatus,
-    ReceiptStore, WriteError, operation_fingerprint, validate_domain,
+    ClaimResult, ExecuteOutcome, FileReceiptStore, MemoryReceiptStore, OperationId, ReceiptRecord,
+    ReceiptStatus, ReceiptStore, WriteError, operation_fingerprint, validate_domain,
 };
 use blitz_manifest::{Kind, Manifest, Operation};
 #[cfg(feature = "sandbox")]
@@ -145,23 +146,18 @@ impl GrantProvider for Grant {
 /// or a manifest-declared direct action tool).
 pub trait ActionExecutor: Send + Sync {
     /// Fresh target authorization under `grant`, called before receipt claim,
-    /// replay, confirmation, or execution. The returned scope is intersected
-    /// with `grant.scopes`; an empty intersection refuses with
-    /// `permission_denied`.
+    /// replay, confirmation, or execution. Fail-closed by default: executors
+    /// MUST explicitly authorize `(action, arguments, grant)` and return the
+    /// narrowed scope, which is intersected with `grant.scopes` and carried
+    /// into confirmation and execution.
     fn authorize(
         &self,
         _action: &str,
         _arguments: &Canon,
-        grant: &Grant,
+        _grant: &Grant,
         _deadline: Instant,
     ) -> Result<Scope, Refusal> {
-        if grant.scopes.is_empty() {
-            Err(Refusal::PermissionDenied)
-        } else {
-            Ok(Scope {
-                scopes: grant.scopes.clone(),
-            })
-        }
+        Err(Refusal::PermissionDenied)
     }
 
     /// Confirmation gate for actions declaring `requires_confirmation: true`.
@@ -269,6 +265,15 @@ pub enum ConfigError {
     /// `SurfacePreset::DirectOnly` has an action lacking a `direct_tool`
     /// without explicit opt-in to generic `execute`.
     DirectOnlyUnmarkedAction { operation: String },
+    /// Replay-safe or staged writes were configured with a non-durable
+    /// [`ReceiptStore`] (e.g. `MemoryReceiptStore`) without explicit ephemeral opt-in.
+    NonDurableReceiptStore,
+    /// Writes claiming receipts were enabled while the `receipt` recovery tool
+    /// was explicitly disabled.
+    MissingReceiptRoute,
+    /// A custom [`ReceiptResolver`] was configured alongside a [`ReceiptStore`],
+    /// shadowing the store receiving commits.
+    ShadowedReceiptStore,
 }
 
 impl fmt::Display for ConfigError {
@@ -299,6 +304,24 @@ impl fmt::Display for ConfigError {
                 write!(
                     f,
                     "DirectOnly preset has action '{operation}' without a direct_tool declaration"
+                )
+            }
+            Self::NonDurableReceiptStore => {
+                write!(
+                    f,
+                    "replay-safe writes require a durable ReceiptStore (is_durable() == true) unless with_allow_ephemeral_receipts(true) is explicitly enabled"
+                )
+            }
+            Self::MissingReceiptRoute => {
+                write!(
+                    f,
+                    "writes with a ReceiptStore require the receipt recovery tool to remain enabled"
+                )
+            }
+            Self::ShadowedReceiptStore => {
+                write!(
+                    f,
+                    "custom ReceiptResolver cannot shadow an active ReceiptStore"
                 )
             }
         }
@@ -554,6 +577,7 @@ fn outcome_payload(outcome: Outcome) -> Value {
             out
         }
         Outcome::Error { code, path } => error_payload(&code, path.as_deref()),
+        Outcome::Unknown { code } => error_payload(&code, None),
     }
 }
 
@@ -624,7 +648,7 @@ impl ServiceCapabilities {
 
 /// Cached help & SDK rendering for one authorized operation subset.
 struct CachedCatalog {
-    #[cfg(feature = "preview")]
+    #[cfg(any(feature = "preview", feature = "sandbox"))]
     manifest: Manifest,
     help: Value,
     sdk: String,
@@ -641,11 +665,32 @@ fn build_catalog(manifest: Manifest, exact_help: bool) -> CachedCatalog {
     }
     let sdk = blitz_manifest::sdk_document(&manifest);
     CachedCatalog {
-        #[cfg(feature = "preview")]
+        #[cfg(any(feature = "preview", feature = "sandbox"))]
         manifest,
         help,
         sdk,
     }
+}
+
+fn schema_has_operation_property(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    if obj
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key("operation"))
+    {
+        return true;
+    }
+    for kw in ["oneOf", "anyOf", "allOf"] {
+        if let Some(Value::Array(branches)) = obj.get(kw)
+            && branches.iter().any(schema_has_operation_property)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Builder for [`BlitzService`].
@@ -671,6 +716,7 @@ pub struct BlitzServiceBuilder {
     expose_status: Option<bool>,
     public_topics: Vec<String>,
     isolated_session_binding: bool,
+    allow_ephemeral_receipts: bool,
     help_hints: bool,
     #[cfg(feature = "preview")]
     exact_help: bool,
@@ -725,6 +771,14 @@ impl BlitzServiceBuilder {
     /// permitting grant-authorized topic hints in handshake `instructions`.
     pub fn with_isolated_session_binding(mut self, enabled: bool) -> Self {
         self.isolated_session_binding = enabled;
+        self
+    }
+
+    /// Explicitly opt into a non-durable [`ReceiptStore`] (such as
+    /// `MemoryReceiptStore`) for single-process demos, benchmarks, or tests.
+    /// Production services MUST supply a durable store (`is_durable() == true`).
+    pub fn with_allow_ephemeral_receipts(mut self, enabled: bool) -> Self {
+        self.allow_ephemeral_receipts = enabled;
         self
     }
 
@@ -848,6 +902,25 @@ impl BlitzServiceBuilder {
         if self.write_sessions.is_some() && !has_runtime {
             return Err(ConfigError::StagedWritesRequireRuntime);
         }
+        if self.receipt_store.is_some() && self.receipt_resolver.is_some() {
+            return Err(ConfigError::ShadowedReceiptStore);
+        }
+
+        let has_replay_safe_action = self.manifest.operations.iter().any(|op| {
+            op.kind == Kind::Action && op.guarantee.as_deref() == Some("idempotent_by_scoped_id")
+        });
+        let writes_active = self.action_executor.is_some() || self.write_sessions.is_some();
+        if let Some(store) = &self.receipt_store {
+            if writes_active && !expose_receipt {
+                return Err(ConfigError::MissingReceiptRoute);
+            }
+            if !store.is_durable()
+                && !self.allow_ephemeral_receipts
+                && (has_replay_safe_action || self.write_sessions.is_some())
+            {
+                return Err(ConfigError::NonDurableReceiptStore);
+            }
+        }
 
         // Reserve all canonical resident tool names (both unprefixed and prefixed).
         let reserved_bases = ["status", "read", "execute", "receipt"];
@@ -868,13 +941,7 @@ impl BlitzServiceBuilder {
                         reserved: reserved.clone(),
                     });
                 }
-                if op.kind == Kind::Action
-                    && op
-                        .input
-                        .get("properties")
-                        .and_then(Value::as_object)
-                        .is_some_and(|props| props.contains_key("operation"))
-                {
+                if op.kind == Kind::Action && schema_has_operation_property(&op.input) {
                     return Err(ConfigError::DirectActionOperationCollision {
                         operation: op.name.clone(),
                         tool: dt.name.clone(),
@@ -926,6 +993,7 @@ impl BlitzServiceBuilder {
             effective_instructions,
             direct_capacity: Arc::new(Capacity::default()),
             catalog_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            claim_scopes: Arc::new(Mutex::new(BTreeMap::new())),
             #[cfg(feature = "preview")]
             exact_help: self.exact_help,
         })
@@ -1030,10 +1098,10 @@ impl BlitzServiceBuilder {
             base
         };
 
-        // Only include direct-shortcut pointers in handshake hints when no
-        // per-tenant discovery filter is active, or on an isolated binding.
+        // Only include direct-shortcut pointers in handshake hints on an isolated
+        // session binding, OR for operations whose topic is explicitly declared public.
         if self.surface.expose_direct_tools
-            && (self.isolated_session_binding || self.discovery_authorizer.is_none())
+            && (self.isolated_session_binding || !self.public_topics.is_empty())
         {
             let grant = self.grants.current();
             let mut shortcuts: Vec<_> = self
@@ -1042,10 +1110,15 @@ impl BlitzServiceBuilder {
                 .iter()
                 .filter_map(|op| {
                     let tool = op.direct_tool.as_ref()?;
-                    let allowed = match &self.discovery_authorizer {
-                        Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name)))
-                            .unwrap_or(false),
-                        None => true,
+                    let topic = op.name.split('.').next().unwrap_or_default();
+                    let allowed = if self.isolated_session_binding {
+                        match &self.discovery_authorizer {
+                            Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name)))
+                                .unwrap_or(false),
+                            None => true,
+                        }
+                    } else {
+                        self.public_topics.iter().any(|p| p == topic)
                     };
                     (allowed && (op.kind == Kind::Read || self.action_executor.is_some()))
                         .then_some((&tool.name, &op.name))
@@ -1065,6 +1138,8 @@ impl BlitzServiceBuilder {
         }
     }
 }
+
+type ClaimScopeMap = BTreeMap<(String, String, String), Vec<String>>;
 
 /// Complete transport-neutral Blitz MCP service supporting direct tools,
 /// CodeAct reads, single-action writes, composed staged-write transactions,
@@ -1092,6 +1167,10 @@ pub struct BlitzService {
     effective_instructions: Option<String>,
     direct_capacity: Arc<Capacity>,
     catalog_cache: Arc<Mutex<BTreeMap<String, Arc<CachedCatalog>>>>,
+    /// Disclosed authorization scopes recorded when a write claim is admitted,
+    /// keyed by `(session, domain, operation)` so narrowed grants cannot poll
+    /// or replay previously authorized stored values.
+    claim_scopes: Arc<Mutex<ClaimScopeMap>>,
     #[cfg(feature = "preview")]
     exact_help: bool,
 }
@@ -1127,6 +1206,7 @@ impl BlitzService {
             expose_status: None,
             public_topics: Vec::new(),
             isolated_session_binding: false,
+            allow_ephemeral_receipts: false,
             help_hints: false,
             #[cfg(feature = "preview")]
             exact_help: false,
@@ -1168,6 +1248,7 @@ impl BlitzService {
             expose_status: None,
             public_topics: Vec::new(),
             isolated_session_binding: false,
+            allow_ephemeral_receipts: false,
             help_hints: false,
             #[cfg(feature = "preview")]
             exact_help: false,
@@ -1376,7 +1457,7 @@ impl BlitzService {
             let mut desc = dt.description.as_deref().unwrap_or(&op.summary).to_owned();
             let (output_schema, idempotent_hint) = if op.kind == Kind::Action {
                 let replay_safe = op.guarantee.as_deref() == Some("idempotent_by_scoped_id")
-                    && self.receipt_store.is_some();
+                    && self.receipt_store.as_ref().is_some_and(|s| s.is_durable());
                 if let Some(obj) = schema.as_object_mut() {
                     let props = obj.entry("properties").or_insert_with(|| json!({}));
                     if let Some(pmap) = props.as_object_mut() {
@@ -1409,7 +1490,7 @@ impl BlitzService {
                 "inputSchema": schema,
                 "annotations": {
                     "readOnlyHint": op.kind == Kind::Read,
-                    "destructiveHint": dt.destructive,
+                    "destructiveHint": if op.kind == Kind::Action { true } else { dt.destructive },
                     "idempotentHint": idempotent_hint,
                     "openWorldHint": op.action.as_ref().is_some_and(|a| a.external_effects),
                 },
@@ -1457,7 +1538,10 @@ impl BlitzService {
                 "properties": Value::Object(prog_props),
                 "additionalProperties": false,
             });
-            if !self.surface.accept_code_alias {
+            if self.surface.accept_code_alias {
+                prog_branch["anyOf"] = json!([{"required": ["program"]}, {"required": ["code"]}]);
+                prog_branch["not"] = json!({"required": ["program", "code"]});
+            } else {
                 prog_branch["required"] = json!(["program"]);
             }
             let help_branch = json!({
@@ -1523,16 +1607,21 @@ impl BlitzService {
                         "maximum": self.surface.max_timeout_ms.min(60_000),
                     }),
                 );
-                let required = if self.surface.accept_code_alias {
-                    json!(["operation"])
-                } else {
-                    json!(["program", "operation"])
-                };
-                branches.push(json!({
-                    "required": required,
+                let mut prog_branch = json!({
+                    "required": if self.surface.accept_code_alias {
+                        json!(["operation"])
+                    } else {
+                        json!(["program", "operation"])
+                    },
                     "properties": Value::Object(prog_props),
                     "additionalProperties": false,
-                }));
+                });
+                if self.surface.accept_code_alias {
+                    prog_branch["anyOf"] =
+                        json!([{"required": ["program"]}, {"required": ["code"]}]);
+                    prog_branch["not"] = json!({"required": ["program", "code"]});
+                }
+                branches.push(prog_branch);
             }
             if branches.len() == 1 {
                 let mut single = branches.remove(0);
@@ -1546,6 +1635,15 @@ impl BlitzService {
                     "oneOf": branches,
                 });
             }
+            let durable_store = self.receipt_store.as_ref().is_some_and(|s| s.is_durable());
+            let all_actions_idempotent = self
+                .manifest
+                .operations
+                .iter()
+                .filter(|op| op.kind == Kind::Action)
+                .all(|op| op.guarantee.as_deref() == Some("idempotent_by_scoped_id"));
+            let exec_idempotent = durable_store && (!caps.execute_action || all_actions_idempotent);
+            exec["annotations"]["idempotentHint"] = json!(exec_idempotent);
             out.push(exec);
         }
 
@@ -1688,11 +1786,27 @@ impl BlitzService {
 
         #[cfg(feature = "preview")]
         if self.exact_help {
-            // Budget for one JSON payload copy (halved so text + structuredContent stay <= MAX_HELP_RESPONSE_BYTES).
-            let payload_budget = MAX_HELP_RESPONSE_BYTES / 2;
+            // Exact JSON-RPC wire ceiling accounting for structuredContent + JSON-escaped text copy.
+            let fits_wire_budget = |val: &Value| -> bool {
+                let Ok(raw) = serde_json::to_string(val) else {
+                    return false;
+                };
+                let escaped_text = serde_json::to_string(&raw)
+                    .map(|s| s.len())
+                    .unwrap_or(usize::MAX);
+                raw.len().saturating_add(escaped_text).saturating_add(256)
+                    <= MAX_HELP_RESPONSE_BYTES
+            };
 
             if let Some(raw_query) = topic.strip_prefix("search:") {
-                let q = raw_query.trim().to_ascii_lowercase();
+                let (query_part, offset) = match raw_query.rsplit_once('@') {
+                    Some((q, off_str)) => match off_str.parse::<usize>() {
+                        Ok(off) => (q, off),
+                        Err(_) => return Self::invalid_help_for_catalog(&catalog),
+                    },
+                    None => (raw_query, 0),
+                };
+                let q = query_part.trim().to_ascii_lowercase();
                 if q.is_empty() {
                     return Self::invalid_help_for_catalog(&catalog);
                 }
@@ -1712,8 +1826,7 @@ impl BlitzService {
                 matched_ops.sort_by(|a, b| a.name.cmp(&b.name));
                 let total_matches = matched_ops.len();
                 let mut matches = Vec::new();
-                let mut used_bytes = 128usize;
-                for op in matched_ops.into_iter().take(MAX_SEARCH_HITS) {
+                for op in matched_ops.into_iter().skip(offset).take(MAX_SEARCH_HITS) {
                     let mut item = json!({
                         "operation": op.name,
                         "kind": match op.kind {
@@ -1725,21 +1838,33 @@ impl BlitzService {
                     if let Some(dt) = &op.direct_tool {
                         item["direct_tool"] = json!(dt.name);
                     }
-                    let item_bytes = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0) + 2;
-                    if !matches.is_empty() && used_bytes + item_bytes > payload_budget {
+                    matches.push(item);
+                    let probe = json!({
+                        "revision": catalog.help["revision"],
+                        "matched": "search",
+                        "matches": matches,
+                        "total_matches": total_matches,
+                        "truncated": true,
+                        "next_selector": format!("search:{q}@{}", offset + matches.len()),
+                    });
+                    if !fits_wire_budget(&probe) {
+                        matches.pop();
                         break;
                     }
-                    used_bytes += item_bytes;
-                    matches.push(item);
                 }
-                let truncated = matches.len() < total_matches;
-                return json!({
+                let next_offset = offset + matches.len();
+                let truncated = next_offset < total_matches;
+                let mut out = json!({
                     "revision": catalog.help["revision"],
                     "matched": "search",
                     "matches": matches,
                     "total_matches": total_matches,
                     "truncated": truncated,
                 });
+                if truncated {
+                    out["next_selector"] = json!(format!("search:{q}@{next_offset}"));
+                }
+                return out;
             }
 
             if topic.contains(',') {
@@ -1760,39 +1885,43 @@ impl BlitzService {
                         unique.push(sel);
                     }
                 }
-                let mut resolved: Vec<(&str, Value)> = Vec::with_capacity(unique.len());
-                for sel in &unique {
+                let mut entries = Map::new();
+                let mut remaining = Vec::new();
+                for (pos, sel) in unique.iter().enumerate() {
                     let sel_lookup = sel.split('.').next().unwrap_or(sel);
-                    if let Some(exact) = exact_operation_help(&catalog.manifest, sel_lookup, sel) {
+                    let val = if let Some(exact) =
+                        exact_operation_help(&catalog.manifest, sel_lookup, sel)
+                    {
                         if exact.get("error").is_some() {
                             return exact;
                         }
-                        resolved.push((*sel, exact));
+                        exact
                     } else if let Some(entry) = catalog.help["topics"].get(sel_lookup) {
                         let mut result = entry.clone();
                         result["topic"] = json!(sel_lookup);
                         result["matched"] = json!("topic");
-                        resolved.push((*sel, result));
+                        result
                     } else {
                         return Self::invalid_help_for_catalog(&catalog);
-                    }
-                }
-                let mut entries = Map::new();
-                let mut remaining = Vec::new();
-                let mut used_bytes = 160usize;
-                for (sel, val) in resolved {
-                    let entry_bytes =
-                        sel.len() + 6 + serde_json::to_vec(&val).map(|b| b.len()).unwrap_or(0);
-                    if !entries.is_empty() && used_bytes + entry_bytes > payload_budget {
-                        remaining.push(sel.to_owned());
-                        continue;
-                    }
+                    };
                     if !remaining.is_empty() {
-                        remaining.push(sel.to_owned());
+                        remaining.push((*sel).to_owned());
                         continue;
                     }
-                    used_bytes += entry_bytes;
-                    entries.insert(sel.to_owned(), val);
+                    entries.insert((*sel).to_owned(), val);
+                    let rest_preview: Vec<String> =
+                        unique[pos + 1..].iter().map(|s| (*s).to_owned()).collect();
+                    let probe = json!({
+                        "revision": catalog.help["revision"],
+                        "matched": "batch",
+                        "entries": Value::Object(entries.clone()),
+                        "truncated": !rest_preview.is_empty(),
+                        "remaining": rest_preview,
+                    });
+                    if !fits_wire_budget(&probe) {
+                        entries.remove(*sel);
+                        remaining.push((*sel).to_owned());
+                    }
                 }
                 return json!({
                     "revision": catalog.help["revision"],
@@ -1864,11 +1993,12 @@ impl BlitzService {
                     if let Some(ms) = timeout_ms {
                         limits.timeout = Duration::from_millis(ms);
                     }
+                    let catalog = self.authorized_catalog(grant);
                     let outcome = runtime.run_read(
                         program,
                         language,
                         format,
-                        &self.manifest,
+                        &catalog.manifest,
                         self.handler.clone(),
                         grant,
                         &limits,
@@ -2123,10 +2253,17 @@ impl BlitzService {
             };
         }
 
-        // Enforce confirmation gate before claiming or dispatching confirmed actions.
+        let effective_grant = Grant {
+            session: grant.session.clone(),
+            revision: grant.revision.clone(),
+            scopes: scope.scopes.clone(),
+        };
+
+        // Enforce confirmation gate before claiming or dispatching confirmed actions,
+        // passing the narrowed effective grant.
         if op.action.as_ref().is_some_and(|a| a.requires_confirmation) {
             let confirm_res = catch_unwind(AssertUnwindSafe(|| {
-                executor.confirm(action_name, &canon, grant, deadline)
+                executor.confirm(action_name, &canon, &effective_grant, deadline)
             }));
             match confirm_res {
                 Ok(Ok(())) => {}
@@ -2159,8 +2296,21 @@ impl BlitzService {
 
         if let (Some(store), Some(op_id)) = (&self.receipt_store, &operation) {
             match store.claim_pending(&grant.session, domain, op_id, &fp) {
-                Ok(ClaimResult::Claimed(_)) => {}
+                Ok(ClaimResult::Claimed(_)) => {
+                    self.record_claim_scopes(
+                        &grant.session,
+                        domain,
+                        op_id,
+                        &effective_grant.scopes,
+                    );
+                }
                 Ok(ClaimResult::AlreadyCommitted(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        };
+                    }
                     let value = match &rec.status {
                         ReceiptStatus::Committed { value } => value.clone(),
                         _ => Value::Null,
@@ -2171,6 +2321,12 @@ impl BlitzService {
                     };
                 }
                 Ok(ClaimResult::AlreadyAborted(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        };
+                    }
                     let error = match &rec.status {
                         ReceiptStatus::Aborted { error } => error.clone(),
                         _ => write_error_from_code("backend_error"),
@@ -2181,6 +2337,12 @@ impl BlitzService {
                     };
                 }
                 Ok(ClaimResult::InFlight(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        };
+                    }
                     return ExecuteOutcome::Pending { receipt: rec };
                 }
                 Ok(ClaimResult::Conflict) => {
@@ -2199,13 +2361,19 @@ impl BlitzService {
         }
 
         let outcome = match catch_unwind(AssertUnwindSafe(|| {
-            executor.execute(action_name, &canon, operation.as_ref(), grant, deadline)
+            executor.execute(
+                action_name,
+                &canon,
+                operation.as_ref(),
+                &effective_grant,
+                deadline,
+            )
         })) {
             Ok(out) => out,
             Err(_) => ExecuteOutcome::Unknown {
                 operation: operation.as_ref().map(|id| id.as_str().to_owned()),
                 domain: domain.map(str::to_owned),
-                error: write_error_from_code("backend_error"),
+                error: write_error_from_code("outcome_unknown"),
             },
         };
 
@@ -2219,11 +2387,11 @@ impl BlitzService {
                                 receipt: Some(rec),
                             };
                         }
-                        Err(error) => {
+                        Err(_) => {
                             return ExecuteOutcome::Unknown {
                                 operation: Some(op_id.as_str().to_owned()),
                                 domain: domain.map(str::to_owned),
-                                error,
+                                error: write_error_from_code("outcome_unknown"),
                             };
                         }
                     }
@@ -2236,14 +2404,21 @@ impl BlitzService {
                                 receipt: Some(rec),
                             };
                         }
-                        Err(store_err) => {
+                        Err(_) => {
                             return ExecuteOutcome::Unknown {
                                 operation: Some(op_id.as_str().to_owned()),
                                 domain: domain.map(str::to_owned),
-                                error: store_err,
+                                error: write_error_from_code("outcome_unknown"),
                             };
                         }
                     }
+                }
+                ExecuteOutcome::Unknown { .. } => {
+                    return ExecuteOutcome::Unknown {
+                        operation: Some(op_id.as_str().to_owned()),
+                        domain: domain.map(str::to_owned),
+                        error: write_error_from_code("outcome_unknown"),
+                    };
                 }
                 other => return other,
             }
@@ -2376,8 +2551,17 @@ impl BlitzService {
 
         if let Some(store) = &self.receipt_store {
             match store.claim_pending(&grant.session, None, &op_id, &fp) {
-                Ok(ClaimResult::Claimed(_)) => {}
+                Ok(ClaimResult::Claimed(_)) => {
+                    self.record_claim_scopes(&grant.session, None, &op_id, &grant.scopes);
+                }
                 Ok(ClaimResult::AlreadyCommitted(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, None) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        }
+                        .to_json();
+                    }
                     let value = match &rec.status {
                         ReceiptStatus::Committed { value } => value.clone(),
                         _ => Value::Null,
@@ -2389,6 +2573,13 @@ impl BlitzService {
                     .to_json();
                 }
                 Ok(ClaimResult::AlreadyAborted(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, None) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        }
+                        .to_json();
+                    }
                     let error = match &rec.status {
                         ReceiptStatus::Aborted { error } => error.clone(),
                         _ => write_error_from_code("backend_error"),
@@ -2400,6 +2591,13 @@ impl BlitzService {
                     .to_json();
                 }
                 Ok(ClaimResult::InFlight(rec)) => {
+                    if let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, None) {
+                        return ExecuteOutcome::Rejected {
+                            error: write_error_from_code(r.code()),
+                            receipt: None,
+                        }
+                        .to_json();
+                    }
                     return ExecuteOutcome::Pending { receipt: rec }.to_json();
                 }
                 Ok(ClaimResult::Conflict) => {
@@ -2463,11 +2661,13 @@ impl BlitzService {
         }
 
         #[cfg(feature = "sandbox")]
+        let catalog = self.authorized_catalog(grant);
+        #[cfg(feature = "sandbox")]
         let outcome = runtime.run_write(
             program,
             language,
             format,
-            &self.manifest,
+            &catalog.manifest,
             session.as_ref(),
             grant,
             &limits,
@@ -2485,11 +2685,11 @@ impl BlitzService {
                 let rec = match &self.receipt_store {
                     Some(s) => match s.commit(&grant.session, None, &op_id, value.clone()) {
                         Ok(r) => Some(r),
-                        Err(error) => {
+                        Err(_) => {
                             return ExecuteOutcome::Unknown {
                                 operation: Some(op_id.as_str().to_owned()),
                                 domain: None,
-                                error,
+                                error: write_error_from_code("outcome_unknown"),
                             }
                             .to_json();
                         }
@@ -2522,11 +2722,11 @@ impl BlitzService {
                 let rec = match &self.receipt_store {
                     Some(s) => match s.abort(&grant.session, None, &op_id, err.clone()) {
                         Ok(r) => Some(r),
-                        Err(store_err) => {
+                        Err(_) => {
                             return ExecuteOutcome::Unknown {
                                 operation: Some(op_id.as_str().to_owned()),
                                 domain: None,
-                                error: store_err,
+                                error: write_error_from_code("outcome_unknown"),
                             }
                             .to_json();
                         }
@@ -2538,6 +2738,78 @@ impl BlitzService {
                     receipt: rec,
                 }
                 .to_json()
+            }
+            Outcome::Unknown { .. } => ExecuteOutcome::Unknown {
+                operation: Some(op_id.as_str().to_owned()),
+                domain: None,
+                error: write_error_from_code("outcome_unknown"),
+            }
+            .to_json(),
+        }
+    }
+
+    fn record_claim_scopes(
+        &self,
+        session: &str,
+        domain: Option<&str>,
+        op_id: &OperationId,
+        scopes: &[String],
+    ) {
+        if let Ok(mut guard) = self.claim_scopes.lock() {
+            guard.insert(
+                (
+                    session.to_owned(),
+                    domain.unwrap_or("").to_owned(),
+                    op_id.as_str().to_owned(),
+                ),
+                scopes.to_vec(),
+            );
+        }
+    }
+
+    /// Unified live disclosure policy enforced identically on both `receipt`
+    /// polling and write replay (`AlreadyCommitted` / `AlreadyAborted` / `InFlight`).
+    fn authorize_stored_result_disclosure(
+        &self,
+        grant: &Grant,
+        op_id: &OperationId,
+        domain: Option<&str>,
+    ) -> Result<(), Refusal> {
+        if grant.scopes.is_empty() {
+            return Err(Refusal::PermissionDenied);
+        }
+        if let Some(auth) = &self.receipt_authorizer {
+            match catch_unwind(AssertUnwindSafe(|| auth(grant, op_id, domain))) {
+                Ok(Ok(())) => {}
+                Ok(Err(r)) => return Err(r),
+                Err(_) => return Err(Refusal::PermissionDenied),
+            }
+        }
+        let key = (
+            grant.session.clone(),
+            domain.unwrap_or("").to_owned(),
+            op_id.as_str().to_owned(),
+        );
+        let recorded = self
+            .claim_scopes
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&key).cloned());
+        match recorded {
+            Some(required_scopes) => {
+                if required_scopes.is_empty()
+                    || !required_scopes.iter().all(|req| grant.scopes.contains(req))
+                {
+                    return Err(Refusal::PermissionDenied);
+                }
+                Ok(())
+            }
+            None => {
+                if self.receipt_authorizer.is_some() {
+                    Ok(())
+                } else {
+                    Err(Refusal::PermissionDenied)
+                }
             }
         }
     }
@@ -2573,14 +2845,22 @@ impl BlitzService {
                 _ => return error_payload("invalid_argument", Some("/domain")),
             },
         };
-        if let Some(auth) = &self.receipt_authorizer {
+        let resolved = resolver.resolve(grant, &op_id, domain);
+        if resolved.status != ReceiptStatus::Unknown
+            && let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, domain)
+        {
+            return error_payload(r.code(), None);
+        }
+        if resolved.status == ReceiptStatus::Unknown
+            && let Some(auth) = &self.receipt_authorizer
+        {
             match catch_unwind(AssertUnwindSafe(|| auth(grant, &op_id, domain))) {
                 Ok(Ok(())) => {}
                 Ok(Err(r)) => return error_payload(r.code(), None),
                 Err(_) => return error_payload("permission_denied", None),
             }
         }
-        resolver.resolve(grant, &op_id, domain).to_json()
+        resolved.to_json()
     }
 
     fn execute_direct_tool_raw(
@@ -2588,12 +2868,19 @@ impl BlitzService {
         grant: &Grant,
         op: &Operation,
         raw_args: &BTreeMap<String, Raw>,
+        cancel: Option<&AtomicBool>,
     ) -> Value {
         if grant.scopes.is_empty() {
             return error_payload("permission_denied", None);
         }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return error_payload("deadline_exceeded", None);
+        }
         match op.kind {
             Kind::Read => {
+                if self.limits.calls == 0 || self.limits.rows == 0 || self.limits.bytes == 0 {
+                    return error_payload("budget_exhausted", None);
+                }
                 if !self.direct_capacity.try_acquire() {
                     return error_payload("capacity", None);
                 }
@@ -2624,7 +2911,7 @@ impl BlitzService {
                 if scope.scopes.is_empty() {
                     return error_payload("permission_denied", None);
                 }
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     return error_payload("deadline_exceeded", None);
                 }
 
@@ -2634,6 +2921,41 @@ impl BlitzService {
                     .max_bytes
                     .min(self.limits.bytes)
                     .min(self.limits.max_output as u64);
+                let service_max_rows = self
+                    .limits
+                    .rows
+                    .saturating_mul(blitz_core::dispatch::MAX_CONNECTIONS as u64);
+                let service_max_bytes = self
+                    .limits
+                    .bytes
+                    .saturating_mul(blitz_core::dispatch::MAX_CONNECTIONS as u64);
+                if !self.direct_capacity.try_reserve_budget(
+                    max_rows,
+                    max_bytes,
+                    service_max_rows,
+                    service_max_bytes,
+                ) {
+                    return error_payload("capacity", None);
+                }
+                struct SharedBudgetGuard {
+                    cap: Arc<Capacity>,
+                    rows: u64,
+                    bytes: u64,
+                    hold: bool,
+                }
+                impl Drop for SharedBudgetGuard {
+                    fn drop(&mut self) {
+                        if !self.hold {
+                            self.cap.release_budget(self.rows, self.bytes);
+                        }
+                    }
+                }
+                let mut shared_guard = SharedBudgetGuard {
+                    cap: self.direct_capacity.clone(),
+                    rows: max_rows,
+                    bytes: max_bytes,
+                    hold: false,
+                };
                 let mut budget = RunBudget::new(1, max_rows, max_bytes);
                 let reservation = match budget.dispatch(max_rows, max_bytes) {
                     Ok(r) => r,
@@ -2653,12 +2975,19 @@ impl BlitzService {
                 }));
                 match call_res {
                     Ok(Ok(out)) => {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            drop_json_iteratively(out.value);
+                            return error_payload("deadline_exceeded", None);
+                        }
                         match validate_operation_output(op, &out, max_rows, max_bytes, deadline) {
                             Ok(charged_bytes) => {
                                 let _ = budget.settle(reservation, out.rows, charged_bytes);
                                 out.value
                             }
-                            Err(code) => error_payload(code, None),
+                            Err(code) => {
+                                drop_json_iteratively(out.value);
+                                error_payload(code, None)
+                            }
                         }
                     }
                     Ok(Err(e)) => {
@@ -2670,12 +2999,14 @@ impl BlitzService {
                                 self.direct_capacity.hold_until(until);
                             }
                             Settlement::Unknown => {
+                                shared_guard.hold = true;
                                 self.direct_capacity.hold_forever();
                             }
                         }
                         error_payload(sanitize_handler_code(&e.code), None)
                     }
                     Err(_) => {
+                        shared_guard.hold = true;
                         self.direct_capacity.hold_forever();
                         error_payload("backend_error", None)
                     }
@@ -2740,9 +3071,73 @@ impl BlitzService {
             return Ok(self.receipt_with_grant(grant, &decoded));
         }
         if let Some(op) = self.find_direct_tool_for_caps(&caps, name) {
-            return Ok(self.execute_direct_tool_raw(grant, op, raw_args));
+            return Ok(self.execute_direct_tool_raw(grant, op, raw_args, cancel));
         }
         Err("unknown_tool")
+    }
+
+    /// Serve newline-delimited MCP JSON-RPC 2.0 over arbitrary `BufRead`/`Write`
+    /// streams, enforcing bounded raw-byte ingress (`jsonrpc::handle_jsonrpc_bytes`)
+    /// BEFORE any JSON decoding.
+    pub fn serve_stdio_reader_writer<R: BufRead, W: Write>(
+        &self,
+        mut reader: R,
+        mut writer: W,
+        cancel: Option<&AtomicBool>,
+    ) -> std::io::Result<()> {
+        const MAX_WIRE_LINE_BYTES: usize = 1 << 20;
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let mut limited = reader.by_ref().take((MAX_WIRE_LINE_BYTES + 1) as u64);
+            let n = limited.read_until(b'\n', &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let reply = if buf.len() > MAX_WIRE_LINE_BYTES {
+                // Drain remainder of oversized line so framing stays aligned.
+                let mut sink = Vec::new();
+                let _ = reader.read_until(b'\n', &mut sink)?;
+                jsonrpc::JsonRpcReply {
+                    http_status: 400,
+                    body: Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": "Invalid JSON-RPC payload",
+                            "data": { "code": "too_large" }
+                        }
+                    })),
+                }
+            } else {
+                let trimmed = buf
+                    .strip_suffix(b"\n")
+                    .unwrap_or(&buf)
+                    .strip_suffix(b"\r")
+                    .unwrap_or_else(|| buf.strip_suffix(b"\n").unwrap_or(&buf));
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let grant = self.grants.current();
+                jsonrpc::handle_jsonrpc_bytes(self, &grant, trimmed, None, cancel)
+            };
+            if let Some(body) = reply.body {
+                let line = serde_json::to_string(&body).unwrap_or_else(|_| "{}".into());
+                writer.write_all(line.as_bytes())?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Serve MCP JSON-RPC 2.0 over process `stdin`/`stdout` with strict
+    /// bounded raw-byte ingress before JSON decoding.
+    pub fn serve_stdio_raw(&self) -> std::io::Result<()> {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        self.serve_stdio_reader_writer(stdin.lock(), stdout.lock(), None)
     }
 
     /// Dispatch any advertised tool by name under `grant`.
@@ -2896,25 +3291,29 @@ impl BlitzServer {
     pub async fn read(&self, args: &Map<String, Value>) -> Value {
         let args = args.clone();
         let service = self.service.clone();
-        let grant = service.grants.current();
-        tokio::task::spawn_blocking(move || service.read_with_grant(&grant, &args, None))
-            .await
-            .unwrap_or_else(|_| error_payload("runtime_unavailable", None))
+        tokio::task::spawn_blocking(move || {
+            let grant = service.grants.current();
+            service.read_with_grant(&grant, &args, None)
+        })
+        .await
+        .unwrap_or_else(|_| error_payload("runtime_unavailable", None))
     }
 
     pub async fn execute(&self, args: &Map<String, Value>) -> Value {
         let args = args.clone();
         let service = self.service.clone();
-        let grant = service.grants.current();
-        tokio::task::spawn_blocking(move || service.execute_with_grant(&grant, &args, None))
-            .await
-            .unwrap_or_else(|_| {
-                ExecuteOutcome::Rejected {
-                    error: write_error_from_code("runtime_unavailable"),
-                    receipt: None,
-                }
-                .to_json()
-            })
+        tokio::task::spawn_blocking(move || {
+            let grant = service.grants.current();
+            service.execute_with_grant(&grant, &args, None)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            ExecuteOutcome::Rejected {
+                error: write_error_from_code("runtime_unavailable"),
+                receipt: None,
+            }
+            .to_json()
+        })
     }
 
     pub fn receipt(&self, args: &Map<String, Value>) -> Value {
@@ -3030,8 +3429,8 @@ impl ServerHandler for BlitzServer {
         let args = request.arguments.clone().unwrap_or_default();
         let name = request.name.to_string();
         let service = self.service.clone();
-        let grant = service.grants.current();
         let out = tokio::task::spawn_blocking(move || {
+            let grant = service.grants.current();
             service.call_tool_with_grant(&grant, &name, &args, None)
         })
         .await

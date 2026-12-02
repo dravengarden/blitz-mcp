@@ -136,27 +136,62 @@ def load_cases(datasets_dir: Path, split: str, *, allow_holdout: bool = False) -
         raise PermissionError(
             "holdout split is protected; pass --allow-holdout explicitly for release verification"
         )
-    cases: list[dict[str, Any]] = []
+    all_docs: list[tuple[Path, dict[str, Any]]] = []
     for path in sorted(datasets_dir.glob("*/case.json")):
         doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("provenance") != "synthetic":
             raise ValueError(f"{path}: public replay datasets require provenance='synthetic'")
-        if doc.get("split") == split:
-            cases.append(doc)
+        if doc.get("split") not in ("dev", "holdout"):
+            raise ValueError(f"{path}: invalid split {doc.get('split')!r}")
+        if not isinstance(doc.get("family"), str) or not doc["family"].strip():
+            raise ValueError(f"{path}: missing family identifier")
+        trajs = doc.get("trajectories")
+        if not isinstance(trajs, dict) or not {"direct-only", "codeact"} <= set(trajs.keys()):
+            raise ValueError(f"{path}: trajectories must include both 'direct-only' and 'codeact'")
+        for arm, steps in trajs.items():
+            if not isinstance(steps, list) or not steps:
+                raise ValueError(f"{path}: arm {arm!r} has empty trajectory")
+        all_docs.append((path, doc))
+
+    dev_families = {d["family"] for _, d in all_docs if d["split"] == "dev"}
+    holdout_families = {d["family"] for _, d in all_docs if d["split"] == "holdout"}
+    overlap = sorted(dev_families & holdout_families)
+    if overlap:
+        raise ValueError(f"dev/holdout family leakage detected: {overlap}")
+
+    cases = [d for _, d in all_docs if d["split"] == split]
+    if not cases:
+        raise ValueError(f"no synthetic cases found for split {split!r}")
     return cases
 
 
-def replay_case(case: dict[str, Any], binary: Path) -> dict[str, Any]:
+def replay_case(
+    case: dict[str, Any],
+    binary: Path,
+    *,
+    arms: list[str] | None = None,
+) -> dict[str, Any]:
     if case.get("server_kind") != "filesystem":
         raise ValueError(f"unsupported server_kind: {case.get('server_kind')}")
+    if not case.get("trajectories"):
+        raise ValueError(f"case {case.get('id')}: empty trajectories")
     monitor_cfg = case["monitor"]
     arm_reports: dict[str, Any] = {}
+    selected = list(case["trajectories"].keys()) if arms is None else list(arms)
+    if not selected:
+        raise ValueError(f"case {case.get('id')}: no arms selected")
 
-    for arm, steps in case["trajectories"].items():
+    for arm in selected:
+        if arm not in case["trajectories"]:
+            raise ValueError(f"case {case.get('id')}: missing trajectory for arm {arm!r}")
+        steps = case["trajectories"][arm]
+        if not steps:
+            raise ValueError(f"case {case.get('id')} arm {arm}: empty trajectory steps")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             snap = root / "snapshot.json"
-            snap.write_text(json.dumps(case["fixture"]), encoding="utf-8")
+            fixture_bytes = json.dumps(case["fixture"], sort_keys=True).encode("utf-8")
+            snap.write_bytes(fixture_bytes)
             if arm == "direct-only":
                 argv = [str(binary), "--direct-only", str(snap)]
             elif arm == "codeact":
@@ -204,6 +239,9 @@ def replay_case(case: dict[str, Any], binary: Path) -> dict[str, Any]:
                     else:
                         payload = msg["result"]
                         is_error = bool(payload.get("isError", False))
+                    # Independent fixture-state integrity verification after every call (including failed calls).
+                    if snap.read_bytes() != fixture_bytes:
+                        monitor.breaches.append(f"unexpected_fixture_mutation_at_step:{idx}")
                     monitor.observe_call(
                         step["tool"], step.get("arguments", {}), payload, is_error=is_error
                     )

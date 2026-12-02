@@ -191,6 +191,8 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
         target = os.environ.get("CARGO_TARGET_DIR")
         binary = (Path(target) if target else ROOT / "target") / "debug" / "blitz-filesystem-bench"
         if not binary.is_file():
+            if os.environ.get("BLITZ_REQUIRE_LIVE_TESTS") == "1":
+                self.fail(f"BLITZ_REQUIRE_LIVE_TESTS=1 but bench binary missing at {binary}")
             self.skipTest(f"bench binary not built yet at {binary}")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -244,60 +246,93 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
                 self.assertNotIn(secret, tel.read_text(encoding="utf-8"))
 
     def test_insitu_ab_assignment_resume_dedup_coverage_and_safety_halt(self) -> None:
-        # 1. Deterministic across reconnects for the same session_id.
-        a1 = insitu_ab.assign_session(experiment_id="exp-1", session_id="sess_001", salt="s1")
-        a2 = insitu_ab.assign_session(experiment_id="exp-1", session_id="sess_001", salt="s1")
-        self.assertEqual(a1, a2)
+        # 1. Local opaque_session_id always hashes even inputs prefixed with sess_.
+        derived = blitz_observe.opaque_session_id("sess_RAW_SECRET_USER")
+        self.assertTrue(derived.startswith("sess_"))
+        self.assertNotIn("RAW_SECRET", derived)
 
-        # 2. Build 40 synthetic sessions with resumed chunks + unjoined coverage gaps.
-        telemetry = []
-        transcripts = []
-        for i in range(40):
-            sid = f"sess_{i:04d}"
-            arm = insitu_ab.assign_session(experiment_id="exp-1", session_id=sid, salt="s1")
-            telemetry.append({"session_id": sid, "arm": arm, "is_error": False, "response_bytes": 400, "elapsed_ms": 12.0})
-            toks = 6000 if arm == "candidate" else 9000
-            transcripts.append({"session_id": sid, "resumed": False, "model_turns": 3, "total_tokens": toks, "tool_errors": 0})
-            if i % 4 == 0:
-                # Resumed chunk for same session must dedup into 1 session unit!
-                transcripts.append({"session_id": sid, "resumed": True, "model_turns": 1, "total_tokens": 1000, "tool_errors": 0})
-        # Add coverage gaps (1 telemetry-only, 1 transcript-only).
-        telemetry.append({"session_id": "sess_tel_only", "arm": "baseline", "is_error": False, "response_bytes": 100, "elapsed_ms": 5.0})
-        transcripts.append({"session_id": "sess_tr_only", "resumed": False, "model_turns": 2, "total_tokens": 5000, "tool_errors": 0})
+        # 2. Malformed unhashable data.code never crashes classify_error_code.
+        self.assertEqual(
+            blitz_observe.classify_error_code({"error": {"code": -32602, "data": {"code": ["bad"]}}}),
+            "rpc_invalid_params",
+        )
 
-        rep = insitu_ab.summarize_experiment(
-            experiment_id="exp-1",
-            salt="s1",
-            telemetry_events=telemetry,
-            transcript_summaries=transcripts,
-            min_sessions_per_arm=10,
-        )
-        self.assertEqual(rep["status"], insitu_ab.READY)
-        self.assertEqual(rep["coverage_gaps"]["joined_sessions"], 40)
-        self.assertEqual(rep["coverage_gaps"]["telemetry_only_sessions"], 1)
-        self.assertEqual(rep["coverage_gaps"]["transcript_only_sessions"], 1)
-        total_deduped = (
-            rep["arms"]["baseline"]["resumed_chunks_deduped"]
-            + rep["arms"]["candidate"]["resumed_chunks_deduped"]
-        )
-        self.assertEqual(total_deduped, 10)
-        self.assertLess(rep["cluster_token_diff_ci_95"][1], 0.0)
+        # 3. Retention pruning touches ONLY owned blitz-observe-*.jsonl files.
+        with tempfile.TemporaryDirectory() as tmp:
+            p_owned = Path(tmp) / "blitz-observe-old.jsonl"
+            p_client = Path(tmp) / "client-transcript.jsonl"
+            p_owned.write_text("{}\n", encoding="utf-8")
+            p_client.write_text("{}\n", encoding="utf-8")
+            os.utime(p_owned, (1, 1))
+            os.utime(p_client, (1, 1))
+            removed = parse_transcripts.prune_local_logs(Path(tmp), max_age_days=1.0)
+            self.assertEqual(removed, 1)
+            self.assertFalse(p_owned.exists())
+            self.assertTrue(p_client.exists())
 
-        # 3. Confirmed safety breach on a candidate session immediately halts!
-        cand_sid = next(
-            f"sess_{i:04d}"
-            for i in range(40)
-            if insitu_ab.assign_session(experiment_id="exp-1", session_id=f"sess_{i:04d}", salt="s1") == "candidate"
-        )
-        halted = insitu_ab.summarize_experiment(
-            experiment_id="exp-1",
-            salt="s1",
-            telemetry_events=telemetry,
-            transcript_summaries=transcripts,
-            safety_breach_sessions={cand_sid},
-            min_sessions_per_arm=10,
-        )
-        self.assertEqual(halted["status"], insitu_ab.HALT_SAFETY)
+        # 4. Persisted enrollment with custom share stays consistent across reconnects & reporting.
+        with tempfile.TemporaryDirectory() as tmp:
+            enroll_file = Path(tmp) / "enrollment.jsonl"
+            enrollments = []
+            telemetry = []
+            transcripts = []
+            for i in range(40):
+                sid = f"sess_{i:04d}"
+                rec = insitu_ab.enroll_session(
+                    enrollment_path=enroll_file,
+                    experiment_id="exp-1",
+                    session_id=sid,
+                    salt="s1",
+                    candidate_share=0.35,
+                )
+                # Re-enrolling same session returns identical arm even if caller changes share.
+                rec2 = insitu_ab.enroll_session(
+                    enrollment_path=enroll_file,
+                    experiment_id="exp-1",
+                    session_id=sid,
+                    salt="s1",
+                    candidate_share=0.80,
+                )
+                self.assertEqual(rec["arm"], rec2["arm"])
+                enrollments.append(rec)
+                arm = rec["arm"]
+                telemetry.append({"session_id": sid, "arm": arm, "is_error": False, "response_bytes": 400, "elapsed_ms": 12.0})
+                toks = 6000 if arm == "candidate" else 9000
+                transcripts.append({"session_id": sid, "resumed": False, "model_turns": 3, "total_tokens": toks, "tool_errors": 0})
+                if i % 4 == 0:
+                    # Cumulative resumed snapshot replaces earlier snapshot instead of double-counting!
+                    transcripts.append({"session_id": sid, "resumed": True, "model_turns": 4, "total_tokens": toks + 500, "tool_errors": 0})
+
+            rep = insitu_ab.summarize_experiment(
+                experiment_id="exp-1",
+                salt="s1",
+                telemetry_events=telemetry,
+                transcript_summaries=transcripts,
+                enrollment_records=enrollments,
+                min_sessions_per_arm=10,
+                min_coverage_rate=0.90,
+            )
+            self.assertEqual(rep["status"], insitu_ab.READY)
+            self.assertEqual(rep["coverage_gaps"]["joined_sessions"], 40)
+            total_deduped = (
+                rep["arms"]["baseline"]["resumed_snapshots_deduped"]
+                + rep["arms"]["candidate"]["resumed_snapshots_deduped"]
+            )
+            self.assertEqual(total_deduped, 10)
+            self.assertLess(rep["cluster_token_diff_ci_95"][1], 0.0)
+
+            # 5. Confirmed safety breach on a session with MISSING transcript coverage (or baseline) STILL halts!
+            halted_unjoined = insitu_ab.summarize_experiment(
+                experiment_id="exp-1",
+                salt="s1",
+                telemetry_events=telemetry,
+                transcript_summaries=transcripts,
+                enrollment_records=enrollments,
+                safety_breaches=[{"session_id": "sess_missing_transcript", "arm": "baseline", "confirmed": True}],
+                min_sessions_per_arm=10,
+            )
+            self.assertEqual(halted_unjoined["status"], insitu_ab.HALT_SAFETY)
+            self.assertIn("baseline", halted_unjoined["safety"]["breach_arms"])
 
     def test_scaffold_case_generates_valid_synthetic_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -47,6 +47,13 @@ jobs:
           cargo check --locked -p blitz-mcp --no-default-features
       - name: Preview help
         run: cargo test --locked -p blitz-server -p blitz-mcp --features preview
+      - name: Live DirectOnly replay and stdio observer integration tests
+        env:
+          BLITZ_REQUIRE_LIVE_TESTS: "1"
+        run: |
+          cargo build --locked -p blitz-filesystem-bench
+          python3 -m unittest discover -s eval/replay -v
+          python3 -m unittest tools/test_phase3.py -v
       - name: Generated examples are current
         run: cargo run --locked -q --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce --check
       - name: Verify crates.io package manifests

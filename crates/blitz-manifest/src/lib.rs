@@ -583,6 +583,12 @@ fn action(
     let long_running = bool_flag("long_running", c);
     let external_effects = bool_flag("external_effects", c);
     let staged = bool_flag("staged", c);
+    if staged && requires_confirmation {
+        c.add(
+            format!("{base}/requires_confirmation"),
+            "staged_requires_confirmation_unsupported",
+        );
+    }
     let domain = match o.get("domain") {
         None => None,
         Some(Value::String(d)) if valid_domain_name(d) => Some(d.clone()),
@@ -915,6 +921,16 @@ pub fn help(m: &Manifest) -> Value {
     serde_json::json!({ "revision": m.revision, "index": index, "topics": body })
 }
 
+fn is_safe_synthetic_token(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 24
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || matches!(b, b'_' | b'-'))
+}
+
 fn synth_value(
     schema: &Value,
     pointer: &str,
@@ -953,17 +969,29 @@ fn synth_value(
     }
 
     if let Some(c) = obj.get("const") {
-        // Only emit primitive JSON constants (never arbitrary blobs).
-        if c.is_boolean() || c.is_null() || c.is_string() {
+        // Never copy arbitrary string literals (which may carry adopter values).
+        if c.is_boolean() || c.is_null() {
+            return Some(c.clone());
+        }
+        if let Some(s) = c.as_str()
+            && is_safe_synthetic_token(s)
+        {
             return Some(c.clone());
         }
         return None;
     }
-    if let Some(Value::Array(vals)) = obj.get("enum")
-        && let Some(first) = vals.first()
-        && (first.is_boolean() || first.is_null() || first.is_string())
-    {
-        return Some(first.clone());
+    if let Some(Value::Array(vals)) = obj.get("enum") {
+        for cand in vals {
+            if cand.is_boolean() || cand.is_null() {
+                return Some(cand.clone());
+            }
+            if let Some(s) = cand.as_str()
+                && is_safe_synthetic_token(s)
+            {
+                return Some(cand.clone());
+            }
+        }
+        return None;
     }
     for kw in ["oneOf", "anyOf"] {
         if let Some(Value::Array(branches)) = obj.get(kw) {

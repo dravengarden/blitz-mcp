@@ -653,7 +653,7 @@ def main():
             "github_mock_sha256": hashlib.sha256((case.directory / "mock.py").read_bytes()).hexdigest(),
             "github_manifests": {
                 name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
-                for name in ("github.json", "github-compact.json")
+                for name in ("github.json", "github-compact.json", "github-direct.json")
             },
         })
     if case.name == "WEB-01":
@@ -663,7 +663,7 @@ def main():
             "prompt_sha256": hashlib.sha256(case.prompt.read_bytes()).hexdigest(),
             "browser_manifests": {
                 name: hashlib.sha256((REPO / "crates/blitz-filesystem-bench" / name).read_bytes()).hexdigest()
-                for name in ("browser.json", "browser-direct.json") +
+                for name in ("browser.json", "browser-direct.json", "browser-direct-only.json") +
                 (("browser-page.json",) if case.batch_filter else ())
             },
         })
@@ -675,10 +675,13 @@ def main():
             active_order = order
             if active_order is None:
                 seed = args.seed + repeat
-                active_order = [NATIVE, BLITZ] if case.name == "GH-01" else list(case.tools)
-                random.Random(seed).shuffle(active_order)
-                if case.name == "GH-01":
+                if case.name == "GH-01" and not case.direct_only:
+                    active_order = [NATIVE, BLITZ]
+                    random.Random(seed).shuffle(active_order)
                     active_order.append("compact")
+                else:
+                    active_order = list(case.tools)
+                    random.Random(seed).shuffle(active_order)
             pair = uuid.uuid4().hex
             for position, arm in enumerate(active_order):
                 with tempfile.TemporaryDirectory() as directory:

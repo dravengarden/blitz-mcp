@@ -2,16 +2,20 @@
 """Privacy-safe bounded-enum MCP telemetry and transparent stdio observer.
 
 Proxies newline-delimited JSON-RPC 2.0 MCP traffic (`blitz_observe.py wrap`)
-while emitting strictly bounded-enum telemetry records to a local JSONL sink.
-All untrusted / free-form fields (arguments, search terms, unapproved tool
-names, error messages, paths, and response bodies) are dropped before export.
+while emitting strictly bounded-enum telemetry records via a non-blocking
+bounded background exporter. All untrusted / free-form fields (arguments,
+search terms, unapproved tool names, error messages, paths, and raw session IDs)
+are hashed or dropped before export so observation can neither leak secrets nor
+block MCP response forwarding.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -67,11 +71,13 @@ JSONRPC_CODE_MAP = {
     -32603: "rpc_internal_error",
 }
 
+_LOCAL_DERIVE_KEY = b"blitz-observe-local-session-v1"
 
-def opaque_session_id(raw: str | None = None) -> str:
-    """Return an opaque local session identifier (never raw user/host strings)."""
+
+def opaque_session_id(raw: str | None = None, *, salt: bytes = _LOCAL_DERIVE_KEY) -> str:
+    """Always derive an opaque local session ID via HMAC-SHA256 (never pass raw input verbatim)."""
     if raw:
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        digest = hmac.new(salt, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
         return f"sess_{digest}"
     return f"sess_{uuid.uuid4().hex[:16]}"
 
@@ -106,14 +112,19 @@ def classify_help_selector(selector: Any, approved_topics: set[str]) -> str:
     return "unlisted_selector"
 
 
-def classify_error_code(reply: dict[str, Any]) -> str | None:
-    """Extract only an allowlisted error code enum; drop all free-form text."""
-    if "error" in reply and isinstance(reply["error"], dict):
-        data = reply["error"].get("data")
-        if isinstance(data, dict) and data.get("code") in APPROVED_ERROR_CODES:
-            return str(data["code"])
-        rpc_code = reply["error"].get("code")
-        if isinstance(rpc_code, int) and rpc_code in JSONRPC_CODE_MAP:
+def classify_error_code(reply: Any) -> str | None:
+    """Extract only an allowlisted error code enum; safely type-checks untrusted payloads."""
+    if not isinstance(reply, dict):
+        return None
+    err_obj = reply.get("error")
+    if isinstance(err_obj, dict):
+        data = err_obj.get("data")
+        if isinstance(data, dict):
+            code = data.get("code")
+            if isinstance(code, str) and code in APPROVED_ERROR_CODES:
+                return code
+        rpc_code = err_obj.get("code")
+        if isinstance(rpc_code, int) and not isinstance(rpc_code, bool) and rpc_code in JSONRPC_CODE_MAP:
             return JSONRPC_CODE_MAP[rpc_code]
         return "other_error"
     result = reply.get("result")
@@ -188,6 +199,44 @@ def append_telemetry(sink_path: Path | None, record: dict[str, Any]) -> bool:
         return False
 
 
+class BoundedTelemetryExporter:
+    """Non-blocking bounded-queue exporter so slow/broken sinks never stall MCP forwarding."""
+
+    def __init__(self, sink_path: Path | None, max_queue: int = 1024) -> None:
+        self.sink_path = sink_path
+        self.queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=max_queue)
+        self.dropped = 0
+        self._thread: threading.Thread | None = None
+        if sink_path is not None:
+            self._thread = threading.Thread(target=self._worker, daemon=True)
+            self._thread.start()
+
+    def _worker(self) -> None:
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            if not append_telemetry(self.sink_path, item):
+                self.dropped += 1
+
+    def enqueue(self, record: dict[str, Any]) -> None:
+        if self.sink_path is None:
+            return
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            self.dropped += 1
+
+    def close(self) -> None:
+        if self._thread is None:
+            return
+        try:
+            self.queue.put(None, timeout=1.0)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=2.0)
+
+
 def wrap_stdio(
     cmd: list[str],
     *,
@@ -197,7 +246,7 @@ def wrap_stdio(
     approved_tools: set[str],
     approved_topics: set[str],
 ) -> int:
-    """Transparently wrap a stdio MCP server process."""
+    """Transparently wrap a stdio MCP server process without ever blocking response forwarding."""
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -208,6 +257,7 @@ def wrap_stdio(
     assert proc.stdin is not None and proc.stdout is not None
     inflight: dict[str, tuple[dict[str, Any], int, float]] = {}
     lock = threading.Lock()
+    exporter = BoundedTelemetryExporter(sink_path)
 
     def pump_stdin() -> None:
         try:
@@ -218,7 +268,7 @@ def wrap_stdio(
                         key = json.dumps(msg["id"], separators=(",", ":"))
                         with lock:
                             inflight[key] = (msg, len(raw_line), time.monotonic())
-                except (UnicodeDecodeError, json.JSONDecodeError):
+                except Exception:
                     pass
                 proc.stdin.write(raw_line)
                 proc.stdin.flush()
@@ -232,6 +282,9 @@ def wrap_stdio(
 
     def pump_stdout() -> None:
         for raw_line in proc.stdout:
+            # Always forward MCP wire output first; observation never blocks or aborts forwarding.
+            sys.stdout.buffer.write(raw_line)
+            sys.stdout.buffer.flush()
             try:
                 msg = json.loads(raw_line.decode("utf-8"))
                 if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
@@ -251,18 +304,18 @@ def wrap_stdio(
                             approved_tools=approved_tools,
                             approved_topics=approved_topics,
                         )
-                        append_telemetry(sink_path, rec)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+                        exporter.enqueue(rec)
+            except Exception:
                 pass
-            sys.stdout.buffer.write(raw_line)
-            sys.stdout.buffer.flush()
 
     t_in = threading.Thread(target=pump_stdin, daemon=True)
     t_out = threading.Thread(target=pump_stdout, daemon=True)
     t_in.start()
     t_out.start()
     t_out.join()
-    return proc.wait()
+    rc = proc.wait()
+    exporter.close()
+    return rc
 
 
 def main(argv: list[str]) -> int:
@@ -270,7 +323,7 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     w = sub.add_parser("wrap", help="Transparently wrap a stdio MCP server")
     w.add_argument("--output", type=Path, default=None, help="Local JSONL telemetry sink path")
-    w.add_argument("--session-id", default=None, help="Optional opaque session identifier")
+    w.add_argument("--session-id", default=None, help="Optional session seed (always locally HMAC-derived)")
     w.add_argument("--arm", default="baseline", help="Experiment arm tag (bounded token)")
     w.add_argument("--approved-tools", default="", help="Comma-separated allowlisted tool names")
     w.add_argument("--approved-topics", default="", help="Comma-separated allowlisted help topics")
@@ -288,7 +341,7 @@ def main(argv: list[str]) -> int:
     }
     approved_topics = {t.strip() for t in args.approved_topics.split(",") if t.strip()}
     arm = args.arm if args.arm in {"baseline", "candidate", "direct-only", "hybrid", "codeact"} else "other"
-    sid = args.session_id if (args.session_id and args.session_id.startswith("sess_")) else opaque_session_id(args.session_id)
+    sid = opaque_session_id(args.session_id)
     return wrap_stdio(
         cmd,
         sink_path=args.output,

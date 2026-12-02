@@ -276,11 +276,16 @@ pub fn read_ops(m: &Manifest) -> Vec<&blitz_manifest::Operation> {
 }
 
 /// Operations admitted inside a composed staged-write run: every read
-/// operation plus every action marked `staged: true`.
+/// operation plus every action marked `staged: true` and NOT requiring
+/// interactive confirmation.
 pub fn staged_write_ops(m: &Manifest) -> Vec<&blitz_manifest::Operation> {
     m.operations
         .iter()
-        .filter(|o| o.kind == Kind::Read || o.is_staged_action())
+        .filter(|o| {
+            o.kind == Kind::Read
+                || (o.is_staged_action()
+                    && !o.action.as_ref().is_some_and(|a| a.requires_confirmation))
+        })
         .collect()
 }
 

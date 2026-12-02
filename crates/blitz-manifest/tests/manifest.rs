@@ -181,7 +181,7 @@ fn action_and_direct_tool_contracts_are_enforced() {
         "id_field": "/input/id",
         "domain": "calls",
         "staged": true,
-        "requires_confirmation": true,
+        "requires_confirmation": false,
         "long_running": true,
         "external_effects": true
     });
@@ -203,8 +203,20 @@ fn action_and_direct_tool_contracts_are_enforced() {
     let sdk = blitz_manifest::sdk_document(&parsed);
     assert!(sdk.contains("[staged write]"));
     assert!(sdk.contains("domain=calls"));
-    assert!(sdk.contains("requires_confirmation"));
     assert!(sdk.contains("long_running"));
+
+    // Staged + requires_confirmation is explicitly rejected so staged programs cannot bypass confirmation.
+    let mut staged_confirm = full.clone();
+    staged_confirm["action"]["requires_confirmation"] = json!(true);
+    assert!(codes(&with_op(staged_confirm)).contains(&"staged_requires_confirmation_unsupported"));
+
+    // Non-staged confirmation-gated action is accepted and advertises requires_confirmation in SDK.
+    let mut direct_confirm = full.clone();
+    direct_confirm["action"]["staged"] = json!(false);
+    direct_confirm["action"]["requires_confirmation"] = json!(true);
+    let parsed_confirm =
+        blitz_manifest::parse(with_op(direct_confirm).to_string().as_bytes()).unwrap();
+    assert!(blitz_manifest::sdk_document(&parsed_confirm).contains("requires_confirmation"));
 
     let mut bad_domain = op.clone();
     bad_domain["action"] = json!({"guarantee": "none", "domain": "BAD DOMAIN"});

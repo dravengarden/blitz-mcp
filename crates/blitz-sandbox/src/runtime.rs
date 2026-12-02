@@ -1123,7 +1123,10 @@ impl Runtime {
             } => match session.commit(grant, value) {
                 Ok(committed) => {
                     if committed.to_string().len() > limits.max_output {
-                        return err("result_too_large", None);
+                        // Commit already succeeded; NEVER mark aborted or tell caller it failed cleanly.
+                        return Outcome::Unknown {
+                            code: "outcome_unknown".into(),
+                        };
                     }
                     Outcome::Value {
                         value: committed,
@@ -1133,20 +1136,27 @@ impl Runtime {
                         elapsed,
                     }
                 }
-                Err(e) => {
-                    let code = if PUBLIC_CODES.contains(&e.code.as_str()) {
-                        e.code.as_str()
-                    } else {
-                        "backend_error"
-                    };
-                    session.abort(code);
-                    err(code, None)
-                }
+                Err(e) => match e.settlement {
+                    blitz_core::dispatch::Settlement::Done { .. } => {
+                        let code = if PUBLIC_CODES.contains(&e.code.as_str()) {
+                            e.code.as_str()
+                        } else {
+                            "backend_error"
+                        };
+                        session.abort(code);
+                        err(code, None)
+                    }
+                    blitz_core::dispatch::Settlement::PendingUntil(_)
+                    | blitz_core::dispatch::Settlement::Unknown => Outcome::Unknown {
+                        code: "outcome_unknown".into(),
+                    },
+                },
             },
             Outcome::Error { code, path } => {
                 session.abort(&code);
                 Outcome::Error { code, path }
             }
+            Outcome::Unknown { code } => Outcome::Unknown { code },
         }
     }
 

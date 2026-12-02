@@ -4,7 +4,7 @@ Blitz MCP supports both **single-action idempotent writes** and **composed stage
 
 ## Write Safety Invariants
 
-1. **Explicit Operation Identity**: Every `execute` call requires a caller-supplied `operation` (`OperationId`: 1–128 ASCII characters in `[A-Za-z0-9._:-]`) and an optional `domain` (1–64 lowercase ASCII characters starting with `[a-z]`).
+1. **Explicit Operation Identity**: Replay-safe `execute` calls require a caller-supplied `operation` (`OperationId`: 1–128 ASCII characters in `[A-Za-z0-9._:-]`). The receipt `domain` is declared in the operation manifest (`action.domain`) and supplied by callers when polling `receipt`.
 2. **Canonical Input Fingerprinting**: `operation_fingerprint(scope_key, domain, kind, target, canonical_payload)` binds the `OperationId` to the caller's scope, domain, execution mode (`action` vs `program`), target, and canonicalized input bytes.
 3. **Strict Idempotency & Conflict Detection**:
    - Replaying the same `OperationId` with the **same fingerprint** returns the stored receipt (`AlreadyCommitted`, `AlreadyAborted`, or `InFlight`) without re-executing side effects.
@@ -18,12 +18,11 @@ Blitz MCP supports both **single-action idempotent writes** and **composed stage
 
 ## Mode 1: Single-Action Idempotent `execute`
 
-Call `execute` with `action`, `arguments`, and `operation`:
+Call `execute` with `action`, `arguments`, and `operation` (the server resolves `domain` from the manifest's `action.domain`):
 
 ```json
 {
   "operation": "cancel-order-20261202-001",
-  "domain": "orders",
   "action": "orders.cancel",
   "arguments": { "id": "ord_123", "reason": "customer_request" }
 }

@@ -15,8 +15,7 @@ use blitz_sandbox::broker::{
     CallContext, Grant, Handler, HandlerError, Output, Refusal, Scope, Settlement,
 };
 use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
-use blitz_server::{BlitzServer, BlitzService, MemoryReceiptStore, RuntimeBackend, SurfaceConfig};
-use rmcp::ServiceExt;
+use blitz_server::{BlitzService, MemoryReceiptStore, RuntimeBackend, SurfaceConfig};
 use serde_json::json;
 
 const SCOPE: &str = "benchmark:fixture";
@@ -295,11 +294,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             limits,
             grant,
         )
-    };
+    }
+    .with_isolated_session_binding(true);
     if let Some(executor) = action {
         builder = builder
             .with_action_executor(executor)
             .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+            .with_allow_ephemeral_receipts(true)
             .with_surface(browser_surface);
     }
     #[cfg(feature = "preview")]
@@ -310,11 +311,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_exact_help(exact_help)
             .with_help_hints(exact_help)
     };
-    let server = BlitzServer::from_service(builder.build());
-    server
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    let service = builder.build();
+    tokio::task::spawn_blocking(move || service.serve_stdio_raw()).await??;
     Ok(())
 }

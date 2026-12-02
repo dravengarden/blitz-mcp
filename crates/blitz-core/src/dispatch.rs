@@ -46,13 +46,32 @@ pub fn sanitize_handler_code(code: &str) -> &'static str {
         .unwrap_or("backend_error")
 }
 
+/// Iteratively drop a `serde_json::Value` using an explicit heap stack so
+/// rejecting an arbitrarily deep payload can never overflow the process stack.
+pub fn drop_json_iteratively(v: Value) {
+    let mut stack = vec![v];
+    while let Some(cur) = stack.pop() {
+        match cur {
+            Value::Array(arr) => stack.extend(arr),
+            Value::Object(map) => {
+                for (_, val) in map {
+                    stack.push(val);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Runtime-wide or service-wide admission state: permits for live dispatches
-/// and unsettled backend work, plus the guaranteed expiries of `PendingUntil`
-/// work. Expired holds are released at admission and sweep points.
+/// and unsettled backend work, plus shared outstanding row/byte reservations
+/// and the guaranteed expiries of `PendingUntil` work.
 #[derive(Debug, Default)]
 pub struct Capacity {
     permits: AtomicUsize,
     pending: Mutex<Vec<Instant>>,
+    reserved_rows: Mutex<u64>,
+    reserved_bytes: Mutex<u64>,
 }
 
 impl Capacity {
@@ -84,6 +103,32 @@ impl Capacity {
     /// Release one previously acquired dispatch permit.
     pub fn release(&self) {
         self.permits.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Reserve shared outstanding row & byte capacity across concurrent direct calls.
+    pub fn try_reserve_budget(&self, rows: u64, bytes: u64, max_rows: u64, max_bytes: u64) -> bool {
+        let Ok(mut r) = self.reserved_rows.lock() else {
+            return false;
+        };
+        let Ok(mut b) = self.reserved_bytes.lock() else {
+            return false;
+        };
+        if r.saturating_add(rows) > max_rows || b.saturating_add(bytes) > max_bytes {
+            return false;
+        }
+        *r = r.saturating_add(rows);
+        *b = b.saturating_add(bytes);
+        true
+    }
+
+    /// Release previously reserved shared row & byte capacity.
+    pub fn release_budget(&self, rows: u64, bytes: u64) {
+        if let Ok(mut r) = self.reserved_rows.lock() {
+            *r = r.saturating_sub(rows);
+        }
+        if let Ok(mut b) = self.reserved_bytes.lock() {
+            *b = b.saturating_sub(bytes);
+        }
     }
 
     /// Hold a permit until `until` (released by a later sweep).
@@ -294,5 +339,11 @@ pub enum Outcome {
     Error {
         code: String,
         path: Option<String>,
+    },
+    /// The write commit may have taken effect, or its settlement could not be
+    /// proven aborted; callers MUST NOT record an aborted receipt or retry
+    /// under a fresh operation ID.
+    Unknown {
+        code: String,
     },
 }

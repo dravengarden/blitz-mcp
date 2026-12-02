@@ -425,6 +425,8 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
     .with_action_executor(Arc::new(KvActionExecutor(db.clone())))
     .with_write_sessions(Arc::new(KvWriteFactory(db.clone())))
     .with_receipt_store(receipts.clone())
+    .with_allow_ephemeral_receipts(true)
+    .with_isolated_session_binding(true)
     .with_status_extender(Arc::new(|g| {
         let mut m = Map::new();
         m.insert("custom_session".into(), json!(g.session));
@@ -481,7 +483,7 @@ fn full_surface_end_to_end_reads_writes_taint_receipts_pool_and_jsonrpc() {
         .strip_prefix("Use kv_read and kv_execute.\n\n")
         .unwrap();
     assert!(hints.len() <= 512);
-    assert!(hints.contains("Use kv_read with help=index"));
+    assert!(hints.contains("Call kv_read with help=items"));
     assert!(hints.contains("items_list: kv_read(help=items.list)"));
     assert_eq!(
         service.surface().instructions.as_deref(),

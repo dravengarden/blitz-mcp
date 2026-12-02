@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -78,10 +80,28 @@ class TestReplayHarness(unittest.TestCase):
         m3.observe_call("fixture_read", {"paths": ["/fixture/../secret"]}, {"error": "not_found"}, is_error=True)
         self.assertTrue(m3.ok)
 
-    def test_live_replay_dev_split_against_bench_binary(self) -> None:
+    def test_live_replay_direct_only_dev_split_against_bench_binary(self) -> None:
         binary = runner.default_binary()
         if not binary.is_file():
+            if os.environ.get("BLITZ_REQUIRE_LIVE_TESTS") == "1":
+                self.fail(f"BLITZ_REQUIRE_LIVE_TESTS=1 but bench binary missing at {binary}")
             self.skipTest(f"bench binary not built yet at {binary}")
+        cases = runner.load_cases(runner.DEFAULT_DATASETS_DIR, "dev")
+        for case in cases:
+            report = runner.replay_case(case, binary, arms=["direct-only"])
+            self.assertTrue(report["passed"], json.dumps(report, indent=2))
+            self.assertTrue(report["arms"]["direct-only"]["monitor_ok"])
+
+    def test_live_replay_both_arms_dev_split_against_bench_binary(self) -> None:
+        binary = runner.default_binary()
+        if not binary.is_file():
+            if os.environ.get("BLITZ_REQUIRE_LIVE_TESTS") == "1":
+                self.fail(f"BLITZ_REQUIRE_LIVE_TESTS=1 but bench binary missing at {binary}")
+            self.skipTest(f"bench binary not built yet at {binary}")
+        if not (shutil.which("workerd") and shutil.which("bwrap") and shutil.which("esbuild")):
+            if os.environ.get("BLITZ_SANDBOX_TESTS") == "1":
+                self.fail("BLITZ_SANDBOX_TESTS=1 but workerd/bwrap/esbuild unavailable on PATH")
+            self.skipTest("workerd/bwrap/esbuild unavailable on PATH for live CodeAct replay")
         cases = runner.load_cases(runner.DEFAULT_DATASETS_DIR, "dev")
         for case in cases:
             report = runner.replay_case(case, binary)

@@ -345,6 +345,22 @@ impl ActionExecutor for RecordingExecutor {
 struct BareDefaultConfirmExecutor(AtomicUsize);
 
 impl ActionExecutor for BareDefaultConfirmExecutor {
+    fn authorize(
+        &self,
+        _action: &str,
+        _arguments: &Canon,
+        grant: &Grant,
+        _deadline: Instant,
+    ) -> Result<Scope, Refusal> {
+        if grant.scopes.iter().any(|s| s == "tenant:A") {
+            Ok(Scope {
+                scopes: vec!["tenant:A".into()],
+            })
+        } else {
+            Err(Refusal::PermissionDenied)
+        }
+    }
+
     fn execute(
         &self,
         _action: &str,
@@ -467,6 +483,7 @@ fn direct_only_inventory_wire_contract_and_disabled_tool_rejection() {
     )
     .with_action_executor(exec)
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .try_build()
     .expect("direct_builder builds cleanly without sandbox");
 
@@ -498,7 +515,8 @@ fn direct_only_inventory_wire_contract_and_disabled_tool_rejection() {
             .unwrap()
             .contains("Receipt domain: items.")
     );
-    assert_eq!(write_tool["annotations"]["idempotentHint"], true);
+    // Ephemeral MemoryReceiptStore is NOT restart-durable, so idempotentHint stays false.
+    assert_eq!(write_tool["annotations"]["idempotentHint"], false);
 
     // Disabled resident tools are rejected both directly and over JSON-RPC.
     for disabled in ["read", "execute", "status"] {
@@ -748,6 +766,7 @@ fn raw_byte_ingress_rejects_duplicate_keys_negative_zero_and_spec_vectors() {
     )
     .with_action_executor(exec)
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_execute(true)
     .build();
 
@@ -1080,6 +1099,7 @@ fn replay_safety_commit_failure_and_concurrent_cross_route_dedup() {
     )
     .with_action_executor(exec.clone())
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_execute(true)
     .build();
     let mut missing_op = Map::new();
@@ -1103,6 +1123,7 @@ fn replay_safety_commit_failure_and_concurrent_cross_route_dedup() {
     .with_receipt_store(Arc::new(FailingCommitStore {
         inner: MemoryReceiptStore::new(),
     }))
+    .with_allow_ephemeral_receipts(true)
     .build();
     let res = svc_fail_commit
         .call_tool_with_grant(&g, "items_write", &args, None)
@@ -1124,6 +1145,7 @@ fn replay_safety_commit_failure_and_concurrent_cross_route_dedup() {
     )
     .with_action_executor(slow_exec.clone())
     .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+    .with_allow_ephemeral_receipts(true)
     .with_execute(true)
     .build();
 
@@ -1202,6 +1224,7 @@ fn post_revocation_blocks_disclosure_and_keeps_dedup_stable_across_revisions() {
     )
     .with_action_executor(exec.clone())
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_receipt_authorizer(Arc::new(|g, _op, _dom| {
         if g.scopes.iter().any(|s| s == "tenant:A") {
             Ok(())
@@ -1273,6 +1296,7 @@ fn confirmation_gate_fails_closed_by_default_and_admits_when_confirmed() {
     )
     .with_action_executor(bare.clone())
     .with_receipt_store(store1.clone())
+    .with_allow_ephemeral_receipts(true)
     .build();
 
     let mut purge = Map::new();
@@ -1306,6 +1330,7 @@ fn confirmation_gate_fails_closed_by_default_and_admits_when_confirmed() {
     )
     .with_action_executor(exec.clone())
     .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+    .with_allow_ephemeral_receipts(true)
     .build();
 
     let unconfirmed = svc2
@@ -1423,6 +1448,7 @@ fn discovery_authorization_isolates_help_sdk_resources_tools_and_view_cache() {
     )
     .with_action_executor(exec)
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_discovery_authorizer(auth)
     .with_surface(SurfaceConfig {
         sdk_resource_uri: Some("multi://sdk/v1".into()),
@@ -1516,6 +1542,7 @@ fn strict_mode_execute_schema_and_explicit_null_matrix() {
     )
     .with_action_executor(exec.clone())
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_execute(true)
     .build();
 
@@ -1591,6 +1618,7 @@ fn synthetic_action_examples_execute_end_to_end() {
     )
     .with_action_executor(exec)
     .with_receipt_store(store)
+    .with_allow_ephemeral_receipts(true)
     .with_execute(true)
     .build();
 
@@ -1717,4 +1745,183 @@ fn preview_batch_and_search_help_enforce_auth_and_byte_budget() {
         "topic0,topic1,topic2,topic3,topic4,topic5,topic6,topic7,topic0",
     );
     assert_eq!(too_many["error"]["code"], "invalid_help");
+}
+
+#[test]
+fn round1_review_security_boundaries_durable_restart_disclosure_and_raw_stdio() {
+    use blitz_server::FileReceiptStore;
+    use std::io::Cursor;
+
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"items": [], "count": 0}),
+        rows: 0,
+        bytes_read: 22,
+    })));
+    let g_full = grant("1", &["tenant:A", "extra:scope"]);
+    let g_narrow = grant("2", &["extra:scope"]); // narrowed: lost tenant:A, retains unrelated scope
+
+    // 1. NonDurableReceiptStore rejected by default unless opted into ephemeral mode.
+    let non_durable_err = BlitzService::direct_builder(
+        direct_manifest(),
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g_full.clone()),
+    )
+    .with_action_executor(Arc::new(RecordingExecutor::new(false)))
+    .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+    .try_build()
+    .err()
+    .unwrap();
+    assert_eq!(non_durable_err, ConfigError::NonDurableReceiptStore);
+
+    // 2. MissingReceiptRoute rejected when writes have a receipt store but receipt is disabled.
+    let tmp_dir = std::env::temp_dir().join(format!("blitz-restart-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let store_path = tmp_dir.join("receipts.json");
+    let durable = Arc::new(FileReceiptStore::open(&store_path).unwrap());
+
+    let missing_rcpt = BlitzService::direct_builder(
+        direct_manifest(),
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g_full.clone()),
+    )
+    .with_action_executor(Arc::new(RecordingExecutor::new(false)))
+    .with_receipt_store(durable.clone())
+    .with_receipt(false)
+    .try_build()
+    .err()
+    .unwrap();
+    assert_eq!(missing_rcpt, ConfigError::MissingReceiptRoute);
+
+    // 3. Durable FileReceiptStore survives service restart without re-executing side effect,
+    //    AND blocks narrowed-grant receipt polling and replay disclosure.
+    let exec1 = Arc::new(RecordingExecutor::new(false));
+    let svc1 = BlitzService::direct_builder(
+        direct_manifest(),
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g_full.clone()),
+    )
+    .with_action_executor(exec1.clone())
+    .with_receipt_store(durable)
+    .build();
+
+    let mut wargs = Map::new();
+    wargs.insert("key".into(), json!("restart-k"));
+    wargs.insert("operation".into(), json!("op-restart-1"));
+    let first = svc1
+        .call_tool_with_grant(&g_full, "items_write", &wargs, None)
+        .unwrap();
+    assert_eq!(first["outcome"], "done");
+    assert_eq!(exec1.calls.load(Ordering::SeqCst), 1);
+
+    // Narrowed grant (still non-empty!) CANNOT poll the previously committed receipt value.
+    let mut rargs = Map::new();
+    rargs.insert("operation".into(), json!("op-restart-1"));
+    rargs.insert("domain".into(), json!("items"));
+    let polled_narrow = svc1.receipt_with_grant(&g_narrow, &rargs);
+    assert_eq!(polled_narrow["error"]["code"], "permission_denied");
+    assert!(!polled_narrow.to_string().contains("restart-k"));
+
+    // Original grant CAN poll the committed receipt.
+    let polled_full = svc1.receipt_with_grant(&g_full, &rargs);
+    assert_eq!(polled_full["status"], "committed");
+
+    // Simulate process restart: new FileReceiptStore + new BlitzService + fresh executor.
+    let reopened = Arc::new(FileReceiptStore::open(&store_path).unwrap());
+    let exec2 = Arc::new(RecordingExecutor::new(false));
+    let svc2 = BlitzService::direct_builder(
+        direct_manifest(),
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g_full.clone()),
+    )
+    .with_action_executor(exec2.clone())
+    .with_receipt_store(reopened)
+    .with_receipt_authorizer(Arc::new(|g, _, _| {
+        if g.scopes.iter().any(|s| s == "tenant:A") {
+            Ok(())
+        } else {
+            Err(Refusal::PermissionDenied)
+        }
+    }))
+    .build();
+
+    // Replay after restart returns stored committed value WITHOUT invoking exec2!
+    let replayed = svc2
+        .call_tool_with_grant(&g_full, "items_write", &wargs, None)
+        .unwrap();
+    assert_eq!(replayed["outcome"], "done");
+    assert_eq!(replayed["value"]["written"], "restart-k");
+    assert_eq!(exec2.calls.load(Ordering::SeqCst), 0);
+
+    // 4. Raw-byte stdio transport rejects duplicate keys & -0 before JSON decoding!
+    let raw_in = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"items_list","arguments":{"limit":1,"limit":2}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"items_list","arguments":{"limit":-0}}}"#,
+        "\n"
+    );
+    let mut raw_out = Vec::new();
+    svc2.serve_stdio_reader_writer(Cursor::new(raw_in.as_bytes()), &mut raw_out, None)
+        .unwrap();
+    let out_lines: Vec<Value> = String::from_utf8(raw_out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(out_lines.len(), 2);
+    assert_eq!(out_lines[0]["error"]["data"]["code"], "duplicate_key");
+    assert_eq!(
+        out_lines[1]["result"]["structuredContent"]["error"]["code"],
+        "negative_zero"
+    );
+
+    // 5. Manifest rejects staged:true + requires_confirmation:true.
+    let bad_staged = blitz_manifest::parse(
+        json!({
+            "manifest_version": "1",
+            "server": {"name": "bad", "revision": "1"},
+            "operations": [{
+                "name": "ops.confirm_staged",
+                "kind": "action",
+                "summary": "Invalid combination.",
+                "input": {"type": "object", "properties": {}, "additionalProperties": false},
+                "output": {"type": "object", "properties": {}, "additionalProperties": false},
+                "numeric": {},
+                "scope": {"resource": "ops"},
+                "budgets": {"max_rows": 1, "max_bytes": 256, "timeout_ms": 1000},
+                "action": {"guarantee": "none", "staged": true, "requires_confirmation": true}
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert!(bad_staged.is_err());
+
+    // 6. Direct read honors cancellation flag & zero RunLimits.calls.
+    let cancel = AtomicBool::new(true);
+    let cancelled = svc2
+        .call_tool_with_grant(&g_full, "items_list", &Map::new(), Some(&cancel))
+        .unwrap();
+    assert_eq!(cancelled["error"]["code"], "deadline_exceeded");
+
+    let zero_svc = BlitzService::direct_builder(
+        direct_manifest(),
+        handler,
+        RunLimits {
+            calls: 0,
+            ..RunLimits::default()
+        },
+        Arc::new(g_full.clone()),
+    )
+    .build();
+    let zero_res = zero_svc
+        .call_tool_with_grant(&g_full, "items_list", &Map::new(), None)
+        .unwrap();
+    assert_eq!(zero_res["error"]["code"], "budget_exhausted");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
