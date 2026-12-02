@@ -67,7 +67,7 @@ class Case:
         if self.name == "WEB-01":
             base = {NATIVE: web_case.TOOLS, BLITZ: {"read", "execute", "receipt"}}
             if self.help_discovery:
-                return {BLITZ: base[BLITZ], "exact-help": base[BLITZ]}
+                return {**base, "exact-help": base[BLITZ]}
             if self.write_discovery:
                 read = {"queue_open", "execute", "receipt"}
                 return {BLITZ: base[BLITZ], "hint": base[BLITZ],

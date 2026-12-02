@@ -146,6 +146,13 @@ record instead of the navigation boilerplate and full snapshot. Keep all fields
 needed to apply the eligibility rules. Discover the API with help if needed."""
 
 
+EXACT_HELP_HINT = """For this workflow you need both reads and writes in the
+queue namespace. Call read with {"help":"queue"} once to get its TypeScript
+signatures and action contract. Reuse that help for the rest of the task.
+Use read with a program for queue reads and execute for the write. Use
+operation-qualified help only if you need one missing signature."""
+
+
 def variant(arm, prompt, repo):
     manifest = None if arm == "native" else repo / "crates/blitz-filesystem-bench" / (
         "browser-direct.json" if arm in {"direct", "direct-hint"} else "browser.json"
@@ -154,6 +161,8 @@ def variant(arm, prompt, repo):
     hint = (HERE / hints[arm]).read_text().strip() if arm in hints else BATCH_HINT if arm == "batch" else ""
     if arm == "batch":
         prompt += "\n\n" + hint
+    elif arm == "exact-help":
+        prompt += "\n\n" + EXACT_HELP_HINT
     return prompt, {
         "id": arm,
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest else None,

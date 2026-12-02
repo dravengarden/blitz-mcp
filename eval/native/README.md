@@ -428,11 +428,18 @@ smaller when the workflow needs both operations. The scripted browser
 workflow issues six program reads and three writes in both arms. Timing does
 not establish an end-to-end model speedup. No model requests were made.
 
-For a live pair from a standalone terminal with the pinned Codex CLI and
-an active ChatGPT login:
+For live calibration from a standalone terminal with the pinned Codex CLI
+and a ChatGPT login, run the three arms against the same task and grader.
+The optimized Blitz arm enables exact operation help and adds short
+tool-specific guidance to the task prompt. Since the workflow needs two
+contracts in the same namespace, the guidance points the model to the
+grouped topic. The other Blitz arm and the official Playwright MCP arm use
+the common task prompt. This estimates the combined effect of the updated
+interface and discovery prompt.
 
 ```sh
 nix develop -c python3 eval/native/run.py run --case WEB-01 --help-discovery \
-  --seed 42 --max-trials 2 --max-total-tokens 520000 --records web01-help-live.jsonl
+  --seed 42 --repeats 2 --max-trials 6 --max-total-tokens 1560000 \
+  --records web01-help-live.jsonl
 python3 eval/native/run.py report --case WEB-01 --help-discovery --records web01-help-live.jsonl
 ```
