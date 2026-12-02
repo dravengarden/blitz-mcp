@@ -445,8 +445,17 @@ def main():
     parser.add_argument("--binary", type=Path, default=REPO / "target/debug/blitz-filesystem-bench")
     parser.add_argument("--records", type=Path, default=Path("fs01.jsonl"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--order", help="Comma-separated permutation of the case's arms")
     args = parser.parse_args()
     case = CASES[args.case]
+    order = [NATIVE, BLITZ]
+    random.Random(args.seed).shuffle(order)
+    if case.name == "GH-01":
+        order.append("compact")
+    if args.order is not None:
+        order = args.order.split(",")
+        if len(order) != len(case.tools) or set(order) != set(case.tools):
+            parser.error("--order must list each arm for the selected case exactly once")
     if args.mode == "report":
         print(json.dumps(report(map(json.loads, args.records.read_text().splitlines()), case), indent=2))
         return
@@ -493,10 +502,6 @@ def main():
                 for name in ("github.json", "github-compact.json")
             },
         })
-    order = [NATIVE, BLITZ]
-    random.Random(args.seed).shuffle(order)
-    if case.name == "GH-01":
-        order.append("compact")
     with args.records.open("x") as output:
         for position, arm in enumerate(order):
             with tempfile.TemporaryDirectory() as directory:
