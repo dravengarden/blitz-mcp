@@ -131,3 +131,15 @@ FS-01 is calibration. The earlier standalone native run used a different
 tool allowlist and is outside this paired dataset. GH-01 and MULTI-01 require
 a frozen synthetic GitHub-compatible backend before they qualify. WEB-01
 requires a pinned local application and a state-reset grader.
+
+### Replay the checked-in calibration
+
+```sh
+python3 eval/native/run.py report --records eval/native/results/fs01-calibration.jsonl
+```
+
+The checked-in pair was produced by commit `c10dd48` using Node.js 24.21.0
+on Linux x86-64 and seed 42, with Blitz first. Both arms passed. This run
+preceded the addition of the per-record environment metadata. Use it to test
+offline replay and inspect the measurement. A single pair provides no
+estimate of uncertainty or release verdict.
