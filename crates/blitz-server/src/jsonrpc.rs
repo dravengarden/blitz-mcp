@@ -29,8 +29,14 @@ pub struct JsonRpcReply {
     pub body: Option<Value>,
 }
 
+const MAX_RPC_ID_BYTES: usize = 256;
+
 fn valid_id(id: &Value) -> bool {
-    matches!(id, Value::String(_)) || matches!(id, Value::Number(n) if n.is_i64() || n.is_u64())
+    match id {
+        Value::String(s) => s.len() <= MAX_RPC_ID_BYTES,
+        Value::Number(n) => n.is_i64() || n.is_u64(),
+        _ => false,
+    }
 }
 
 fn rpc_error(id: Option<&Value>, code: i64, message: &str, http_status: u16) -> JsonRpcReply {

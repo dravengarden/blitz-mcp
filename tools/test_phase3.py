@@ -257,51 +257,59 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             "rpc_invalid_params",
         )
 
-        # 3. Retention pruning touches ONLY owned blitz-observe-*.jsonl files.
+        # 3. Retention pruning touches ONLY files explicitly registered as owned by blitz_observe.
         with tempfile.TemporaryDirectory() as tmp:
-            p_owned = Path(tmp) / "blitz-observe-old.jsonl"
+            p_owned = Path(tmp) / "telemetry-owned.jsonl"
+            p_unregistered_lookalike = Path(tmp) / "blitz-observe-unrelated.jsonl"
             p_client = Path(tmp) / "client-transcript.jsonl"
-            p_owned.write_text("{}\n", encoding="utf-8")
+            blitz_observe.append_telemetry(p_owned, {"schema": "blitz_observe_v1"})
+            p_unregistered_lookalike.write_text("{}\n", encoding="utf-8")
             p_client.write_text("{}\n", encoding="utf-8")
             os.utime(p_owned, (1, 1))
+            os.utime(p_unregistered_lookalike, (1, 1))
             os.utime(p_client, (1, 1))
             removed = parse_transcripts.prune_local_logs(Path(tmp), max_age_days=1.0)
             self.assertEqual(removed, 1)
             self.assertFalse(p_owned.exists())
+            self.assertTrue(p_unregistered_lookalike.exists())
             self.assertTrue(p_client.exists())
 
-        # 4. Persisted enrollment with custom share stays consistent across reconnects & reporting.
+        # 4. Persisted enrollment with shared HMAC IDs & custom share stays consistent across reconnects & reporting.
         with tempfile.TemporaryDirectory() as tmp:
             enroll_file = Path(tmp) / "enrollment.jsonl"
             enrollments = []
             telemetry = []
             transcripts = []
             for i in range(40):
-                sid = f"sess_{i:04d}"
+                raw_seed = f"raw-user-session-secret-{i:04d}"
                 rec = insitu_ab.enroll_session(
                     enrollment_path=enroll_file,
                     experiment_id="exp-1",
-                    session_id=sid,
+                    session_id=raw_seed,
                     salt="s1",
                     candidate_share=0.35,
                 )
+                # Enrollment derives identical HMAC ID as observer/parser and NEVER persists raw seed.
+                opaque_sid = blitz_observe.opaque_session_id(raw_seed)
+                self.assertEqual(rec["session_id"], opaque_sid)
+                self.assertNotIn("raw-user-session-secret", enroll_file.read_text(encoding="utf-8"))
                 # Re-enrolling same session returns identical arm even if caller changes share.
                 rec2 = insitu_ab.enroll_session(
                     enrollment_path=enroll_file,
                     experiment_id="exp-1",
-                    session_id=sid,
+                    session_id=raw_seed,
                     salt="s1",
                     candidate_share=0.80,
                 )
                 self.assertEqual(rec["arm"], rec2["arm"])
                 enrollments.append(rec)
                 arm = rec["arm"]
-                telemetry.append({"session_id": sid, "arm": arm, "is_error": False, "response_bytes": 400, "elapsed_ms": 12.0})
+                telemetry.append({"session_id": opaque_sid, "arm": arm, "is_error": False, "response_bytes": 400, "elapsed_ms": 12.0})
                 toks = 6000 if arm == "candidate" else 9000
-                transcripts.append({"session_id": sid, "resumed": False, "model_turns": 3, "total_tokens": toks, "tool_errors": 0})
+                transcripts.append({"session_id": opaque_sid, "resumed": False, "model_turns": 3, "total_tokens": toks, "tool_errors": 0})
                 if i % 4 == 0:
                     # Cumulative resumed snapshot replaces earlier snapshot instead of double-counting!
-                    transcripts.append({"session_id": sid, "resumed": True, "model_turns": 4, "total_tokens": toks + 500, "tool_errors": 0})
+                    transcripts.append({"session_id": opaque_sid, "resumed": True, "model_turns": 4, "total_tokens": toks + 500, "tool_errors": 0})
 
             rep = insitu_ab.summarize_experiment(
                 experiment_id="exp-1",
@@ -321,18 +329,124 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             self.assertEqual(total_deduped, 10)
             self.assertLess(rep["cluster_token_diff_ci_95"][1], 0.0)
 
-            # 5. Confirmed safety breach on a session with MISSING transcript coverage (or baseline) STILL halts!
-            halted_unjoined = insitu_ab.summarize_experiment(
+            # 4b. Without authoritative enrollment records, status MUST NOT be READY.
+            no_enroll = insitu_ab.summarize_experiment(
                 experiment_id="exp-1",
                 salt="s1",
                 telemetry_events=telemetry,
                 transcript_summaries=transcripts,
+                enrollment_records=[],
+                min_sessions_per_arm=10,
+            )
+            self.assertEqual(no_enroll["status"], insitu_ab.DIAGNOSTIC)
+            self.assertFalse(no_enroll["coverage_gaps"]["authoritative_enrollment"])
+
+            # 4c. Conflicting enrollment records for one session block READY.
+            conflicting = list(enrollments) + [
+                {
+                    "experiment_id": "exp-1",
+                    "session_id": enrollments[0]["session_id"],
+                    "arm": "baseline" if enrollments[0]["arm"] == "candidate" else "candidate",
+                }
+            ]
+            rep_conflict = insitu_ab.summarize_experiment(
+                experiment_id="exp-1",
+                salt="s1",
+                telemetry_events=telemetry,
+                transcript_summaries=transcripts,
+                enrollment_records=conflicting,
+                min_sessions_per_arm=10,
+            )
+            self.assertEqual(rep_conflict["status"], insitu_ab.DIAGNOSTIC)
+            self.assertGreaterEqual(rep_conflict["safety"]["enrollment_conflict_count"], 1)
+
+            # 5. Confirmed safety breach halts EVEN with malformed metrics / missing transcripts!
+            halted_unjoined = insitu_ab.summarize_experiment(
+                experiment_id="exp-1",
+                salt="s1",
+                telemetry_events=[{"session_id": "x", "response_bytes": None, "elapsed_ms": None}],
+                transcript_summaries=[{"session_id": "x", "model_turns": "bad"}],
                 enrollment_records=enrollments,
                 safety_breaches=[{"session_id": "sess_missing_transcript", "arm": "baseline", "confirmed": True}],
                 min_sessions_per_arm=10,
             )
             self.assertEqual(halted_unjoined["status"], insitu_ab.HALT_SAFETY)
             self.assertIn("baseline", halted_unjoined["safety"]["breach_arms"])
+
+            # 6. CLI report halts on confirmed breach even when telemetry/transcript JSONL is truncated,
+            #    and fails closed as `inconclusive_safety_check` when explicit --breaches is unreadable.
+            tel_bad = Path(tmp) / "tel-bad.jsonl"
+            tr_bad = Path(tmp) / "tr-bad.jsonl"
+            breach_ok = Path(tmp) / "breaches.jsonl"
+            tel_bad.write_text("{truncated json\n", encoding="utf-8")
+            tr_bad.write_text("{\"session_id\":\"x\",\"total_tokens\":null\n", encoding="utf-8")
+            breach_ok.write_text(
+                json.dumps({"session_id": "sess_b", "arm": "baseline", "confirmed": True}) + "\n",
+                encoding="utf-8",
+            )
+            res_halt = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "insitu_ab.py"),
+                    "report",
+                    "--experiment-id",
+                    "exp-1",
+                    "--salt",
+                    "s1",
+                    "--telemetry",
+                    str(tel_bad),
+                    "--transcripts",
+                    str(tr_bad),
+                    "--breaches",
+                    str(breach_ok),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res_halt.stdout)["status"], insitu_ab.HALT_SAFETY)
+
+            res_unreadable = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "insitu_ab.py"),
+                    "report",
+                    "--experiment-id",
+                    "exp-1",
+                    "--salt",
+                    "s1",
+                    "--telemetry",
+                    str(tel_bad),
+                    "--transcripts",
+                    str(tr_bad),
+                    "--breaches",
+                    str(Path(tmp) / "does-not-exist.jsonl"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res_unreadable.stdout)["status"], insitu_ab.INCONCLUSIVE_SAFETY)
+
+        # 7. Bounded chunk streaming forwards oversized lines without buffering unbounded memory.
+        import io
+        big_line = (b"a" * 2048) + b"\n"
+        small_line = b'{"jsonrpc":"2.0","id":1}\n'
+        src = io.BytesIO(big_line + small_line)
+        dst = io.BytesIO()
+        seen: list[tuple[bytes | None, int, bool]] = []
+        blitz_observe._stream_lines_bounded(
+            src,
+            dst,
+            lambda raw, n, over: seen.append((raw, n, over)),
+            max_classify_bytes=256,
+        )
+        self.assertEqual(dst.getvalue(), big_line + small_line)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(seen[0][2])
+        self.assertIsNone(seen[0][0])
+        self.assertFalse(seen[1][2])
+        self.assertEqual(seen[1][0], small_line)
 
     def test_scaffold_case_generates_valid_synthetic_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

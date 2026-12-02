@@ -1103,6 +1103,12 @@ impl Runtime {
             limits,
             cancel,
         );
+        let safe_abort = |reason: &str| -> bool {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.abort(reason);
+            }))
+            .is_ok()
+        };
         if stats.tainted {
             let raw_code = stats.first_refusal.as_deref().unwrap_or("program_error");
             let code = if PUBLIC_CODES.contains(&raw_code) {
@@ -1110,7 +1116,11 @@ impl Runtime {
             } else {
                 "program_error"
             };
-            session.abort(code);
+            if !safe_abort(code) {
+                return Outcome::Unknown {
+                    code: "outcome_unknown".into(),
+                };
+            }
             return err(code, None);
         }
         match outcome {
@@ -1120,12 +1130,15 @@ impl Runtime {
                 calls,
                 bytes,
                 elapsed,
-            } => match session.commit(grant, value) {
-                Ok(committed) => {
+            } => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.commit(grant, value)
+            })) {
+                Ok(Ok(committed)) => {
                     if committed.to_string().len() > limits.max_output {
-                        // Commit already succeeded; NEVER mark aborted or tell caller it failed cleanly.
-                        return Outcome::Unknown {
-                            code: "outcome_unknown".into(),
+                        // Commit already succeeded; NEVER mark aborted or leave pending forever.
+                        blitz_core::dispatch::drop_json_iteratively(committed);
+                        return Outcome::CommittedResultOmitted {
+                            code: "result_too_large".into(),
                         };
                     }
                     Outcome::Value {
@@ -1136,14 +1149,18 @@ impl Runtime {
                         elapsed,
                     }
                 }
-                Err(e) => match e.settlement {
+                Ok(Err(e)) => match e.settlement {
                     blitz_core::dispatch::Settlement::Done { .. } => {
                         let code = if PUBLIC_CODES.contains(&e.code.as_str()) {
                             e.code.as_str()
                         } else {
                             "backend_error"
                         };
-                        session.abort(code);
+                        if !safe_abort(code) {
+                            return Outcome::Unknown {
+                                code: "outcome_unknown".into(),
+                            };
+                        }
                         err(code, None)
                     }
                     blitz_core::dispatch::Settlement::PendingUntil(_)
@@ -1151,12 +1168,24 @@ impl Runtime {
                         code: "outcome_unknown".into(),
                     },
                 },
+                Err(_) => {
+                    // Panic during commit may have occurred after the backend committed;
+                    // preserve pending claim and never call abort.
+                    Outcome::Unknown {
+                        code: "outcome_unknown".into(),
+                    }
+                }
             },
             Outcome::Error { code, path } => {
-                session.abort(&code);
+                if !safe_abort(&code) {
+                    return Outcome::Unknown {
+                        code: "outcome_unknown".into(),
+                    };
+                }
                 Outcome::Error { code, path }
             }
             Outcome::Unknown { code } => Outcome::Unknown { code },
+            Outcome::CommittedResultOmitted { code } => Outcome::CommittedResultOmitted { code },
         }
     }
 

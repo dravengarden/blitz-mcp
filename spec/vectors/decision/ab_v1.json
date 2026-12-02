@@ -497,6 +497,8 @@
           "matched_repeats": true,
           "baseline_verified_successes": 18,
           "candidate_verified_successes": 18,
+          "baseline_total_spend": 100.0,
+          "candidate_total_spend": 120.0,
           "success_diff_ci": [-0.02, 0.02],
           "spend_per_success_ratio_ci": [1.08, 1.32]
         }]
@@ -524,8 +526,66 @@
           "matched_repeats": true,
           "baseline_verified_successes": 18,
           "candidate_verified_successes": 18,
+          "baseline_total_spend": 100.0,
+          "candidate_total_spend": 95.0,
           "success_diff_ci": [-0.01, 0.04],
           "spend_per_success_ratio_ci": [0.92, 0.98]
+        }]
+      }
+    },
+    {
+      "id": "omitted_all_trial_spend_totals_cannot_promote",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [1],
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [-0.01, 0.08],
+          "spend_per_success_ratio_ci": [0.65, 0.80]
+        }]
+      }
+    },
+    {
+      "id": "string_false_design_controls_rejected_as_diagnostic",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": "false",
+          "cache_controlled": "false",
+          "power_target": 0.8,
+          "registered_looks": [1],
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "baseline_total_spend": 100.0,
+          "candidate_total_spend": 75.0,
+          "success_diff_ci": [-0.01, 0.08],
+          "spend_per_success_ratio_ci": [0.65, 0.82]
         }]
       }
     }

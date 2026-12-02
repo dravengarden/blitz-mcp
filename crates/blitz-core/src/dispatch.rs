@@ -69,7 +69,7 @@ pub fn drop_json_iteratively(v: Value) {
 #[derive(Debug, Default)]
 pub struct Capacity {
     permits: AtomicUsize,
-    pending: Mutex<Vec<Instant>>,
+    pending: Mutex<Vec<(Instant, u64, u64)>>,
     reserved_rows: Mutex<u64>,
     reserved_bytes: Mutex<u64>,
 }
@@ -80,13 +80,27 @@ impl Capacity {
         self.permits.load(Ordering::SeqCst)
     }
 
-    /// Release the permits of pending work that has reached its expiry.
+    /// Release the permits and reserved row/byte budgets of pending work that
+    /// has reached its expiry.
     pub fn sweep(&self) {
+        let mut freed_rows = 0u64;
+        let mut freed_bytes = 0u64;
         if let Ok(mut p) = self.pending.lock() {
             let now = Instant::now();
             let before = p.len();
-            p.retain(|until| *until > now);
+            p.retain(|(until, rows, bytes)| {
+                if *until > now {
+                    true
+                } else {
+                    freed_rows = freed_rows.saturating_add(*rows);
+                    freed_bytes = freed_bytes.saturating_add(*bytes);
+                    false
+                }
+            });
             self.permits.fetch_sub(before - p.len(), Ordering::SeqCst);
+        }
+        if freed_rows > 0 || freed_bytes > 0 {
+            self.release_budget(freed_rows, freed_bytes);
         }
     }
 
@@ -107,6 +121,7 @@ impl Capacity {
 
     /// Reserve shared outstanding row & byte capacity across concurrent direct calls.
     pub fn try_reserve_budget(&self, rows: u64, bytes: u64, max_rows: u64, max_bytes: u64) -> bool {
+        self.sweep();
         let Ok(mut r) = self.reserved_rows.lock() else {
             return false;
         };
@@ -133,10 +148,16 @@ impl Capacity {
 
     /// Hold a permit until `until` (released by a later sweep).
     pub fn hold_until(&self, until: Instant) {
+        self.hold_until_with_budget(until, 0, 0);
+    }
+
+    /// Hold a permit AND an existing `(rows, bytes)` budget reservation until
+    /// `until` (released together by a later sweep).
+    pub fn hold_until_with_budget(&self, until: Instant, rows: u64, bytes: u64) {
         match self.pending.lock() {
             Ok(mut p) => {
                 self.permits.fetch_add(1, Ordering::SeqCst);
-                p.push(until);
+                p.push((until, rows, bytes));
             }
             // Without the expiry list the hold can never be released safely.
             Err(_) => self.hold_forever(),
@@ -344,6 +365,12 @@ pub enum Outcome {
     /// proven aborted; callers MUST NOT record an aborted receipt or retry
     /// under a fresh operation ID.
     Unknown {
+        code: String,
+    },
+    /// The write commit succeeded, but its returned payload exceeded the output
+    /// ceiling. The server must persist a bounded committed receipt noting the
+    /// omitted result rather than leaving the receipt pending forever.
+    CommittedResultOmitted {
         code: String,
     },
 }

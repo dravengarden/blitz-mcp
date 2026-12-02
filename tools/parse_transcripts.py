@@ -17,7 +17,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from blitz_observe import DEFAULT_APPROVED_TOOLS, classify_tool, opaque_session_id
+from blitz_observe import (
+    DEFAULT_APPROVED_TOOLS,
+    OWNED_REGISTRY_FILENAME,
+    classify_tool,
+    opaque_session_id,
+)
 
 SUPPORTED_CLIENTS = ("codex", "claude", "antigravity")
 OWNED_LOG_PREFIX = "blitz-observe-"
@@ -178,20 +183,54 @@ def parse_file(
 
 
 def prune_local_logs(directory: Path, *, max_age_days: float) -> int:
-    """Delete ONLY owned `blitz-observe-*.jsonl` files older than `max_age_days`.
+    """Delete ONLY telemetry files explicitly registered as owned by `blitz_observe.py`.
 
-    Never touches arbitrary client transcript files and never returns raw filenames.
+    Never infers ownership from filenames alone, never touches arbitrary client
+    transcript files or symlinks, and never returns raw filenames.
     """
+    import fcntl
+    import os
+
     if max_age_days < 0:
         raise ValueError("max_age_days must be non-negative")
     cutoff = time.time() - (max_age_days * 86400.0)
-    removed_count = 0
     if not directory.is_dir():
         return 0
-    for path in sorted(directory.glob(f"{OWNED_LOG_PREFIX}*.jsonl")):
-        if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
-            path.unlink()
-            removed_count += 1
+    reg_path = directory / OWNED_REGISTRY_FILENAME
+    if not reg_path.is_file() or reg_path.is_symlink():
+        return 0
+    lock_path = directory / f"{OWNED_REGISTRY_FILENAME}.lock"
+    removed_count = 0
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            data = json.loads(reg_path.read_text(encoding="utf-8"))
+            files = data.get("files", []) if isinstance(data, dict) else []
+            kept: list[str] = []
+            resolved_dir = directory.resolve()
+            for name in files:
+                if not isinstance(name, str) or "/" in name or "\\" in name or name in ("", ".", ".."):
+                    continue
+                candidate = directory / name
+                if candidate.is_symlink():
+                    continue
+                if not candidate.exists():
+                    continue
+                if candidate.parent.resolve() != resolved_dir:
+                    continue
+                if candidate.is_file() and candidate.stat().st_mtime < cutoff:
+                    candidate.unlink()
+                    removed_count += 1
+                else:
+                    kept.append(name)
+            tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
+            tmp.write_text(
+                json.dumps({"schema": "blitz_observe_registry_v1", "files": sorted(set(kept))}),
+                encoding="utf-8",
+            )
+            os.replace(tmp, reg_path)
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
     return removed_count
 
 

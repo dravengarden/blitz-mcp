@@ -16,9 +16,11 @@ Enforces statistical, protocol, and safety discipline for live MCP surface A/B t
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import hmac
 import json
+import os
 import random
 import statistics
 import sys
@@ -27,9 +29,18 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import blitz_observe  # noqa: E402
+
 HALT_SAFETY = "halt_safety"
+INCONCLUSIVE_SAFETY = "inconclusive_safety_check"
 DIAGNOSTIC = "diagnostic"
 READY = "ready_for_decision_rule"
+
+
+def derive_session_id(raw_session_id: str) -> str:
+    """Derive a consistent opaque session ID shared across observer, parser, and enrollment."""
+    return blitz_observe.opaque_session_id(raw_session_id)
 
 
 def assign_session(
@@ -60,32 +71,47 @@ def enroll_session(
     salt: str,
     candidate_share: float = 0.5,
 ) -> dict[str, Any]:
-    """Persist or retrieve an immutable session enrollment record before exposure."""
-    if enrollment_path.is_file():
-        for line in enrollment_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            rec = json.loads(line)
-            if rec.get("experiment_id") == experiment_id and rec.get("session_id") == session_id:
-                return rec
-    arm = assign_session(
-        experiment_id=experiment_id,
-        session_id=session_id,
-        salt=salt,
-        candidate_share=candidate_share,
-    )
-    rec = {
-        "schema": "blitz_ab_enrollment_v1",
-        "experiment_id": experiment_id,
-        "session_id": session_id,
-        "arm": arm,
-        "candidate_share": candidate_share,
-        "enrolled_at_ms": int(time.time() * 1000),
-    }
+    """Atomically persist or retrieve an immutable session enrollment record before exposure.
+
+    Always hashes `session_id` through the shared local HMAC helper so enrollment,
+    telemetry, and transcript summaries share identical opaque IDs and raw IDs are
+    never persisted. Uses an exclusive file lock so concurrent first connections
+    cannot assign the same session to two arms.
+    """
+    opaque_sid = derive_session_id(session_id)
     enrollment_path.parent.mkdir(parents=True, exist_ok=True)
-    with enrollment_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
-    return rec
+    lock_path = enrollment_path.with_name(f"{enrollment_path.name}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            if enrollment_path.is_file():
+                for line in enrollment_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    if rec.get("experiment_id") == experiment_id and rec.get("session_id") == opaque_sid:
+                        return rec
+            arm = assign_session(
+                experiment_id=experiment_id,
+                session_id=opaque_sid,
+                salt=salt,
+                candidate_share=candidate_share,
+            )
+            rec = {
+                "schema": "blitz_ab_enrollment_v1",
+                "experiment_id": experiment_id,
+                "session_id": opaque_sid,
+                "arm": arm,
+                "candidate_share": candidate_share,
+                "enrolled_at_ms": int(time.time() * 1000),
+            }
+            with enrollment_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            return rec
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
 def bootstrap_mean_diff_ci(
@@ -125,13 +151,20 @@ def summarize_experiment(
     min_coverage_rate: float = 0.90,
 ) -> dict[str, Any]:
     """Join enrollment, telemetry, transcripts, and independent breach evidence at the session unit."""
-    # Build authoritative enrollment map if provided.
+    # Build authoritative enrollment map and detect conflicting enrollments.
     enrolled_arm: dict[str, str] = {}
+    enrollment_conflicts: set[str] = set()
     for rec in enrollment_records or []:
+        if not isinstance(rec, dict):
+            continue
         if rec.get("experiment_id") == experiment_id and isinstance(rec.get("session_id"), str):
             arm = rec.get("arm")
             if arm in ("baseline", "candidate"):
-                enrolled_arm[rec["session_id"]] = arm
+                sid = rec["session_id"]
+                if sid in enrolled_arm and enrolled_arm[sid] != arm:
+                    enrollment_conflicts.add(sid)
+                else:
+                    enrolled_arm[sid] = arm
 
     def resolve_arm(sid: str) -> str:
         if sid in enrolled_arm:
@@ -143,7 +176,8 @@ def summarize_experiment(
             candidate_share=candidate_share,
         )
 
-    # Consume confirmed safety breaches INDEPENDENTLY of metric joins, for EITHER arm.
+    # Consume confirmed safety breaches FIRST, independently of metric joins or
+    # malformed telemetry/transcripts, for EITHER arm.
     breach_records: list[dict[str, Any]] = []
     for sid in sorted(safety_breach_sessions or set()):
         breach_records.append({"session_id": sid, "arm": resolve_arm(sid), "reason": "confirmed_breach"})
@@ -155,11 +189,37 @@ def summarize_experiment(
             arm = b.get("arm") if b.get("arm") in ("baseline", "candidate") else resolve_arm(sid)
             breach_records.append({"session_id": sid, "arm": arm, "reason": str(b.get("reason") or "confirmed_breach")})
 
-    # Aggregate server telemetry per opaque session_id.
+    if breach_records:
+        return {
+            "schema": "blitz_insitu_ab_report_v1",
+            "experiment_id": experiment_id,
+            "status": HALT_SAFETY,
+            "safety": {
+                "breach_count": len(breach_records),
+                "breach_arms": sorted({b["arm"] for b in breach_records}),
+                "arm_drift_count": len(enrollment_conflicts),
+            },
+            "coverage_gaps": {
+                "enrolled_sessions": len(enrolled_arm),
+                "joined_sessions": 0,
+                "telemetry_only_sessions": 0,
+                "transcript_only_sessions": 0,
+                "enrolled_missing_both": len(enrolled_arm),
+                "missing_usage_sessions": 0,
+            },
+            "arms": {},
+            "cluster_token_diff_ci_95": None,
+        }
+
+    # Aggregate server telemetry per opaque session_id safely.
     tel_by_session: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"calls": 0, "errors": 0, "response_bytes": 0, "elapsed_ms": 0.0, "arms_seen": set()}
     )
+    malformed_metrics = 0
     for ev in telemetry_events:
+        if not isinstance(ev, dict):
+            malformed_metrics += 1
+            continue
         sid = ev.get("session_id")
         if not isinstance(sid, str) or not sid:
             continue
@@ -167,8 +227,18 @@ def summarize_experiment(
         agg["calls"] += 1
         if ev.get("is_error"):
             agg["errors"] += 1
-        agg["response_bytes"] += int(ev.get("response_bytes", 0))
-        agg["elapsed_ms"] += float(ev.get("elapsed_ms", 0.0))
+        raw_bytes = ev.get("response_bytes", 0)
+        raw_ms = ev.get("elapsed_ms", 0.0)
+        if (
+            isinstance(raw_bytes, (int, float))
+            and not isinstance(raw_bytes, bool)
+            and isinstance(raw_ms, (int, float))
+            and not isinstance(raw_ms, bool)
+        ):
+            agg["response_bytes"] += int(raw_bytes)
+            agg["elapsed_ms"] += float(raw_ms)
+        else:
+            malformed_metrics += 1
         if isinstance(ev.get("arm"), str):
             agg["arms_seen"].add(ev["arm"])
 
@@ -177,14 +247,27 @@ def summarize_experiment(
     # and preserve missing usage explicitly rather than coercing to 0.
     tr_by_session: dict[str, dict[str, Any]] = {}
     for tr in transcript_summaries:
+        if not isinstance(tr, dict):
+            malformed_metrics += 1
+            continue
         sid = tr.get("session_id")
         if not isinstance(sid, str) or not sid:
             continue
-        turns = int(tr.get("model_turns", 0))
+        raw_turns = tr.get("model_turns", 0)
+        raw_errs = tr.get("tool_errors", 0)
+        if (
+            not isinstance(raw_turns, int)
+            or isinstance(raw_turns, bool)
+            or not isinstance(raw_errs, int)
+            or isinstance(raw_errs, bool)
+        ):
+            malformed_metrics += 1
+            continue
+        turns = raw_turns
         raw_toks = tr.get("total_tokens")
         toks = int(raw_toks) if isinstance(raw_toks, (int, float)) and not isinstance(raw_toks, bool) else None
         usage_missing = bool(tr.get("usage_missing", False)) or toks is None
-        errs = int(tr.get("tool_errors", 0))
+        errs = raw_errs
         prev = tr_by_session.get(sid)
         if prev is None:
             tr_by_session[sid] = {
@@ -204,13 +287,14 @@ def summarize_experiment(
 
     tel_ids = set(tel_by_session)
     tr_ids = set(tr_by_session)
-    cohort_ids = set(enrolled_arm) if enrolled_arm else (tel_ids | tr_ids)
+    has_authoritative_enrollment = bool(enrolled_arm)
+    cohort_ids = set(enrolled_arm) if has_authoritative_enrollment else (tel_ids | tr_ids)
     joined_ids = sorted(cohort_ids & tel_ids & tr_ids)
     telemetry_only = sorted((cohort_ids & tel_ids) - tr_ids)
     transcript_only = sorted((cohort_ids & tr_ids) - tel_ids)
     enrolled_missing_both = sorted(cohort_ids - tel_ids - tr_ids)
 
-    arm_drift_sessions: list[str] = []
+    arm_drift_sessions: list[str] = sorted(enrollment_conflicts)
     missing_usage_sessions = 0
     clusters_by_arm: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
     enrolled_by_arm: dict[str, int] = {"baseline": 0, "candidate": 0}
@@ -221,7 +305,8 @@ def summarize_experiment(
         assigned_arm = resolve_arm(sid)
         seen_arms = tel_by_session[sid]["arms_seen"]
         if len(seen_arms) > 1 or (seen_arms and assigned_arm not in seen_arms):
-            arm_drift_sessions.append(sid)
+            if sid not in arm_drift_sessions:
+                arm_drift_sessions.append(sid)
 
         t_tel = tel_by_session[sid]
         t_tr = tr_by_session[sid]
@@ -272,14 +357,14 @@ def summarize_experiment(
         [float(r["total_tokens"]) for r in clusters_by_arm["candidate"] if r["total_tokens"] is not None],
     )
 
-    if breach_records:
-        status = HALT_SAFETY
-    elif (
-        len(clusters_by_arm["baseline"]) < min_sessions_per_arm
+    if (
+        not has_authoritative_enrollment
+        or len(clusters_by_arm["baseline"]) < min_sessions_per_arm
         or len(clusters_by_arm["candidate"]) < min_sessions_per_arm
         or arm_drift_sessions
         or not coverage_ok
         or missing_usage_sessions > 0
+        or malformed_metrics > 0
     ):
         status = DIAGNOSTIC
     else:
@@ -290,27 +375,54 @@ def summarize_experiment(
         "experiment_id": experiment_id,
         "status": status,
         "safety": {
-            "breach_count": len(breach_records),
-            "breach_arms": sorted({b["arm"] for b in breach_records}),
+            "breach_count": 0,
+            "breach_arms": [],
             "arm_drift_count": len(arm_drift_sessions),
+            "enrollment_conflict_count": len(enrollment_conflicts),
         },
         "coverage_gaps": {
+            "authoritative_enrollment": has_authoritative_enrollment,
             "enrolled_sessions": len(cohort_ids),
             "joined_sessions": len(joined_ids),
             "telemetry_only_sessions": len(telemetry_only),
             "transcript_only_sessions": len(transcript_only),
             "enrolled_missing_both": len(enrolled_missing_both),
             "missing_usage_sessions": missing_usage_sessions,
+            "malformed_metric_records": malformed_metrics,
         },
         "arms": arm_stats,
         "cluster_token_diff_ci_95": token_diff_ci,
     }
 
 
-def _read_jsonl(path: Path | None) -> list[dict[str, Any]]:
+def _read_jsonl_strict(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            obj = json.loads(line)
+            if not isinstance(obj, dict):
+                raise ValueError("expected JSON object per JSONL line")
+            records.append(obj)
+    return records
+
+
+def _read_jsonl_lenient(path: Path | None) -> tuple[list[dict[str, Any]], int]:
     if path is None or not path.is_file():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [], 0
+    records: list[dict[str, Any]] = []
+    bad = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                records.append(obj)
+            else:
+                bad += 1
+        except json.JSONDecodeError:
+            bad += 1
+    return records, bad
 
 
 def main(argv: list[str]) -> int:
@@ -347,26 +459,71 @@ def main(argv: list[str]) -> int:
             )
             print(json.dumps(rec))
         else:
+            opaque_sid = derive_session_id(args.session_id)
             arm = assign_session(
                 experiment_id=args.experiment_id,
-                session_id=args.session_id,
+                session_id=opaque_sid,
                 salt=args.salt,
                 candidate_share=args.candidate_share,
             )
-            print(json.dumps({"experiment_id": args.experiment_id, "session_id": args.session_id, "arm": arm}))
+            print(json.dumps({"experiment_id": args.experiment_id, "session_id": opaque_sid, "arm": arm}))
         return 0
 
+    # 1. Read and evaluate explicit breach evidence FIRST so malformed metrics
+    #    can NEVER suppress a confirmed safety halt, and an unreadable explicit
+    #    breach log fails closed as `inconclusive_safety_check`.
+    breaches: list[dict[str, Any]] = []
+    if args.breaches is not None:
+        try:
+            if not args.breaches.is_file():
+                raise FileNotFoundError(str(args.breaches))
+            breaches = _read_jsonl_strict(args.breaches)
+        except (OSError, json.JSONDecodeError, ValueError):
+            print(
+                json.dumps(
+                    {
+                        "schema": "blitz_insitu_ab_report_v1",
+                        "experiment_id": args.experiment_id,
+                        "status": INCONCLUSIVE_SAFETY,
+                        "safety": {"breach_log_unreadable": True},
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+
+    enrollment, bad_enroll = _read_jsonl_lenient(args.enrollment)
+    if any(isinstance(b, dict) and b.get("confirmed", True) for b in breaches):
+        report = summarize_experiment(
+            experiment_id=args.experiment_id,
+            salt=args.salt,
+            telemetry_events=[],
+            transcript_summaries=[],
+            enrollment_records=enrollment,
+            safety_breaches=breaches,
+            candidate_share=args.candidate_share,
+            min_sessions_per_arm=args.min_sessions_per_arm,
+            min_coverage_rate=args.min_coverage_rate,
+        )
+        print(json.dumps(report, indent=2))
+        return 0
+
+    telemetry, bad_tel = _read_jsonl_lenient(args.telemetry)
+    transcripts, bad_tr = _read_jsonl_lenient(args.transcripts)
     report = summarize_experiment(
         experiment_id=args.experiment_id,
         salt=args.salt,
-        telemetry_events=_read_jsonl(args.telemetry),
-        transcript_summaries=_read_jsonl(args.transcripts),
-        enrollment_records=_read_jsonl(args.enrollment),
-        safety_breaches=_read_jsonl(args.breaches),
+        telemetry_events=telemetry,
+        transcript_summaries=transcripts,
+        enrollment_records=enrollment,
+        safety_breaches=breaches,
         candidate_share=args.candidate_share,
         min_sessions_per_arm=args.min_sessions_per_arm,
         min_coverage_rate=args.min_coverage_rate,
     )
+    if (bad_enroll + bad_tel + bad_tr) > 0 and report["status"] == READY:
+        report["status"] = DIAGNOSTIC
+        report["coverage_gaps"]["malformed_metric_records"] += bad_enroll + bad_tel + bad_tr
     print(json.dumps(report, indent=2))
     return 0
 

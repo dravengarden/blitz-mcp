@@ -22,7 +22,7 @@ pub mod validate;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,8 +48,6 @@ use serde_json::{Map, Value, json};
 use crate::validate::{raw_to_json, validate_operation_output, validate_parsed_input};
 
 #[cfg(feature = "rmcp")]
-use rmcp::ServerHandler;
-#[cfg(feature = "rmcp")]
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
@@ -57,7 +55,11 @@ use rmcp::model::{
     ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 #[cfg(feature = "rmcp")]
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::service::{
+    RequestContext, RoleServer, RunningService, RxJsonRpcMessage, TxJsonRpcMessage,
+};
+#[cfg(feature = "rmcp")]
+use rmcp::{ServerHandler, ServiceExt};
 
 const STATUS_TOOL: &str = include_str!("../spec/status.json");
 const READ_TOOL: &str = include_str!("../spec/read.json");
@@ -274,6 +276,9 @@ pub enum ConfigError {
     /// A custom [`ReceiptResolver`] was configured alongside a [`ReceiptStore`],
     /// shadowing the store receiving commits.
     ShadowedReceiptStore,
+    /// Composed staged-write sessions require a [`ReceiptStore`] for durable
+    /// deduplication and recovery.
+    StagedWritesRequireReceiptStore,
 }
 
 impl fmt::Display for ConfigError {
@@ -322,6 +327,12 @@ impl fmt::Display for ConfigError {
                 write!(
                     f,
                     "custom ReceiptResolver cannot shadow an active ReceiptStore"
+                )
+            }
+            Self::StagedWritesRequireReceiptStore => {
+                write!(
+                    f,
+                    "composed staged-write sessions require a configured ReceiptStore and enabled receipt recovery route"
                 )
             }
         }
@@ -577,7 +588,9 @@ fn outcome_payload(outcome: Outcome) -> Value {
             out
         }
         Outcome::Error { code, path } => error_payload(&code, path.as_deref()),
-        Outcome::Unknown { code } => error_payload(&code, None),
+        Outcome::Unknown { code } | Outcome::CommittedResultOmitted { code } => {
+            error_payload(&code, None)
+        }
     }
 }
 
@@ -669,6 +682,39 @@ fn build_catalog(manifest: Manifest, exact_help: bool) -> CachedCatalog {
         manifest,
         help,
         sdk,
+    }
+}
+
+fn inject_operation_into_schema(schema: &mut Value, required: bool) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    let is_object_schema = obj.get("type").and_then(Value::as_str) == Some("object")
+        || obj.contains_key("properties")
+        || obj.contains_key("additionalProperties");
+    if is_object_schema {
+        let props = obj.entry("properties").or_insert_with(|| json!({}));
+        if let Some(pmap) = props.as_object_mut() {
+            pmap.insert(
+                "operation".into(),
+                json!({"type": "string", "minLength": 1, "maxLength": 128}),
+            );
+        }
+        if required {
+            let req = obj.entry("required").or_insert_with(|| json!([]));
+            if let Some(arr) = req.as_array_mut()
+                && !arr.iter().any(|v| v.as_str() == Some("operation"))
+            {
+                arr.push(json!("operation"));
+            }
+        }
+    }
+    for kw in ["oneOf", "anyOf", "allOf"] {
+        if let Some(Value::Array(branches)) = obj.get_mut(kw) {
+            for branch in branches {
+                inject_operation_into_schema(branch, required);
+            }
+        }
     }
 }
 
@@ -902,6 +948,9 @@ impl BlitzServiceBuilder {
         if self.write_sessions.is_some() && !has_runtime {
             return Err(ConfigError::StagedWritesRequireRuntime);
         }
+        if self.write_sessions.is_some() && self.receipt_store.is_none() {
+            return Err(ConfigError::StagedWritesRequireReceiptStore);
+        }
         if self.receipt_store.is_some() && self.receipt_resolver.is_some() {
             return Err(ConfigError::ShadowedReceiptStore);
         }
@@ -1099,10 +1148,9 @@ impl BlitzServiceBuilder {
         };
 
         // Only include direct-shortcut pointers in handshake hints on an isolated
-        // session binding, OR for operations whose topic is explicitly declared public.
-        if self.surface.expose_direct_tools
-            && (self.isolated_session_binding || !self.public_topics.is_empty())
-        {
+        // single-session binding. Shared multi-tenant services list only explicit
+        // `public_topics` above and never enumerate sibling operations or shortcuts.
+        if self.surface.expose_direct_tools && self.isolated_session_binding {
             let grant = self.grants.current();
             let mut shortcuts: Vec<_> = self
                 .manifest
@@ -1110,15 +1158,10 @@ impl BlitzServiceBuilder {
                 .iter()
                 .filter_map(|op| {
                     let tool = op.direct_tool.as_ref()?;
-                    let topic = op.name.split('.').next().unwrap_or_default();
-                    let allowed = if self.isolated_session_binding {
-                        match &self.discovery_authorizer {
-                            Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name)))
-                                .unwrap_or(false),
-                            None => true,
-                        }
-                    } else {
-                        self.public_topics.iter().any(|p| p == topic)
+                    let allowed = match &self.discovery_authorizer {
+                        Some(auth) => catch_unwind(AssertUnwindSafe(|| auth(&grant, &op.name)))
+                            .unwrap_or(false),
+                        None => true,
                     };
                     (allowed && (op.kind == Kind::Read || self.action_executor.is_some()))
                         .then_some((&tool.name, &op.name))
@@ -1139,7 +1182,19 @@ impl BlitzServiceBuilder {
     }
 }
 
-type ClaimScopeMap = BTreeMap<(String, String, String), Vec<String>>;
+#[derive(Clone)]
+enum ClaimTarget {
+    Action { name: String, canon: Canon },
+    StagedProgram,
+}
+
+#[derive(Clone)]
+struct ClaimBinding {
+    scopes: Vec<String>,
+    target: ClaimTarget,
+}
+
+type ClaimScopeMap = BTreeMap<(String, String, String), ClaimBinding>;
 
 /// Complete transport-neutral Blitz MCP service supporting direct tools,
 /// CodeAct reads, single-action writes, composed staged-write transactions,
@@ -1458,23 +1513,8 @@ impl BlitzService {
             let (output_schema, idempotent_hint) = if op.kind == Kind::Action {
                 let replay_safe = op.guarantee.as_deref() == Some("idempotent_by_scoped_id")
                     && self.receipt_store.as_ref().is_some_and(|s| s.is_durable());
-                if let Some(obj) = schema.as_object_mut() {
-                    let props = obj.entry("properties").or_insert_with(|| json!({}));
-                    if let Some(pmap) = props.as_object_mut() {
-                        pmap.insert(
-                            "operation".into(),
-                            json!({"type": "string", "minLength": 1, "maxLength": 128}),
-                        );
-                    }
-                    if op.guarantee.as_deref() == Some("idempotent_by_scoped_id") {
-                        let req = obj.entry("required").or_insert_with(|| json!([]));
-                        if let Some(arr) = req.as_array_mut()
-                            && !arr.iter().any(|v| v.as_str() == Some("operation"))
-                        {
-                            arr.push(json!("operation"));
-                        }
-                    }
-                }
+                let require_operation = op.guarantee.as_deref() == Some("idempotent_by_scoped_id");
+                inject_operation_into_schema(&mut schema, require_operation);
                 if let Some(domain) = op.action.as_ref().and_then(|a| a.domain.as_deref())
                     && !desc.contains(domain)
                 {
@@ -1785,19 +1825,29 @@ impl BlitzService {
         }
 
         #[cfg(feature = "preview")]
-        if self.exact_help {
-            // Exact JSON-RPC wire ceiling accounting for structuredContent + JSON-escaped text copy.
-            let fits_wire_budget = |val: &Value| -> bool {
-                let Ok(raw) = serde_json::to_string(val) else {
-                    return false;
-                };
-                let escaped_text = serde_json::to_string(&raw)
-                    .map(|s| s.len())
-                    .unwrap_or(usize::MAX);
-                raw.len().saturating_add(escaped_text).saturating_add(256)
-                    <= MAX_HELP_RESPONSE_BYTES
+        let fits_wire_budget = |val: &Value| -> bool {
+            // Measure exact serialized MCP JSON-RPC response envelope using worst-case
+            // bounded request ID (256-byte string, JSON-escaped up to 514 bytes).
+            let Ok(text) = serde_json::to_string(val) else {
+                return false;
             };
+            let envelope = json!({
+                "jsonrpc": "2.0",
+                "id": "",
+                "result": {
+                    "content": [{"type": "text", "text": text}],
+                    "isError": false,
+                    "structuredContent": val,
+                }
+            });
+            let Ok(wire) = serde_json::to_vec(&envelope) else {
+                return false;
+            };
+            wire.len().saturating_add(512) <= MAX_HELP_RESPONSE_BYTES
+        };
 
+        #[cfg(feature = "preview")]
+        if self.exact_help {
             if let Some(raw_query) = topic.strip_prefix("search:") {
                 let (query_part, offset) = match raw_query.rsplit_once('@') {
                     Some((q, off_str)) => match off_str.parse::<usize>() {
@@ -1851,6 +1901,9 @@ impl BlitzService {
                         matches.pop();
                         break;
                     }
+                }
+                if matches.is_empty() && offset < total_matches {
+                    return error_payload("result_too_large", None);
                 }
                 let next_offset = offset + matches.len();
                 let truncated = next_offset < total_matches;
@@ -1923,6 +1976,9 @@ impl BlitzService {
                         remaining.push((*sel).to_owned());
                     }
                 }
+                if entries.is_empty() && !remaining.is_empty() {
+                    return error_payload("result_too_large", None);
+                }
                 return json!({
                     "revision": catalog.help["revision"],
                     "matched": "batch",
@@ -1938,6 +1994,9 @@ impl BlitzService {
         if self.exact_help
             && let Some(result) = exact_operation_help(&catalog.manifest, lookup, topic)
         {
+            if !fits_wire_budget(&result) {
+                return error_payload("result_too_large", None);
+            }
             return result;
         }
         match catalog.help["topics"].get(lookup) {
@@ -1948,6 +2007,9 @@ impl BlitzService {
                 #[cfg(feature = "preview")]
                 if self.exact_help {
                     result["matched"] = json!("topic");
+                    if !fits_wire_budget(&result) {
+                        return error_payload("result_too_large", None);
+                    }
                 }
                 result
             }
@@ -2297,15 +2359,23 @@ impl BlitzService {
         if let (Some(store), Some(op_id)) = (&self.receipt_store, &operation) {
             match store.claim_pending(&grant.session, domain, op_id, &fp) {
                 Ok(ClaimResult::Claimed(_)) => {
-                    self.record_claim_scopes(
+                    self.record_claim_binding(
                         &grant.session,
                         domain,
                         op_id,
-                        &effective_grant.scopes,
+                        ClaimBinding {
+                            scopes: effective_grant.scopes.clone(),
+                            target: ClaimTarget::Action {
+                                name: action_name.to_owned(),
+                                canon: canon.clone(),
+                            },
+                        },
                     );
                 }
                 Ok(ClaimResult::AlreadyCommitted(rec)) => {
-                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                    if let Err(r) =
+                        self.authorize_stored_result_disclosure(&effective_grant, op_id, domain)
+                    {
                         return ExecuteOutcome::Rejected {
                             error: write_error_from_code(r.code()),
                             receipt: None,
@@ -2321,7 +2391,9 @@ impl BlitzService {
                     };
                 }
                 Ok(ClaimResult::AlreadyAborted(rec)) => {
-                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                    if let Err(r) =
+                        self.authorize_stored_result_disclosure(&effective_grant, op_id, domain)
+                    {
                         return ExecuteOutcome::Rejected {
                             error: write_error_from_code(r.code()),
                             receipt: None,
@@ -2337,7 +2409,9 @@ impl BlitzService {
                     };
                 }
                 Ok(ClaimResult::InFlight(rec)) => {
-                    if let Err(r) = self.authorize_stored_result_disclosure(grant, op_id, domain) {
+                    if let Err(r) =
+                        self.authorize_stored_result_disclosure(&effective_grant, op_id, domain)
+                    {
                         return ExecuteOutcome::Rejected {
                             error: write_error_from_code(r.code()),
                             receipt: None,
@@ -2360,7 +2434,7 @@ impl BlitzService {
             }
         }
 
-        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+        let raw_outcome = match catch_unwind(AssertUnwindSafe(|| {
             executor.execute(
                 action_name,
                 &canon,
@@ -2375,6 +2449,17 @@ impl BlitzService {
                 domain: domain.map(str::to_owned),
                 error: write_error_from_code("outcome_unknown"),
             },
+        };
+
+        // Centralize Unknown normalization BEFORE the receipt-store branch so
+        // adapter-supplied retryability or recovery identifiers can never leak.
+        let outcome = match raw_outcome {
+            ExecuteOutcome::Unknown { .. } => ExecuteOutcome::Unknown {
+                operation: operation.as_ref().map(|id| id.as_str().to_owned()),
+                domain: domain.map(str::to_owned),
+                error: write_error_from_code("outcome_unknown"),
+            },
+            other => other,
         };
 
         if let (Some(store), Some(op_id)) = (&self.receipt_store, &operation) {
@@ -2412,13 +2497,6 @@ impl BlitzService {
                             };
                         }
                     }
-                }
-                ExecuteOutcome::Unknown { .. } => {
-                    return ExecuteOutcome::Unknown {
-                        operation: Some(op_id.as_str().to_owned()),
-                        domain: domain.map(str::to_owned),
-                        error: write_error_from_code("outcome_unknown"),
-                    };
                 }
                 other => return other,
             }
@@ -2552,7 +2630,15 @@ impl BlitzService {
         if let Some(store) = &self.receipt_store {
             match store.claim_pending(&grant.session, None, &op_id, &fp) {
                 Ok(ClaimResult::Claimed(_)) => {
-                    self.record_claim_scopes(&grant.session, None, &op_id, &grant.scopes);
+                    self.record_claim_binding(
+                        &grant.session,
+                        None,
+                        &op_id,
+                        ClaimBinding {
+                            scopes: grant.scopes.clone(),
+                            target: ClaimTarget::StagedProgram,
+                        },
+                    );
                 }
                 Ok(ClaimResult::AlreadyCommitted(rec)) => {
                     if let Err(r) = self.authorize_stored_result_disclosure(grant, &op_id, None) {
@@ -2745,15 +2831,44 @@ impl BlitzService {
                 error: write_error_from_code("outcome_unknown"),
             }
             .to_json(),
+            Outcome::CommittedResultOmitted { code } => {
+                // Commit succeeded on the backend, but the returned payload exceeded
+                // `max_output`. Persist a bounded committed receipt noting omission so
+                // receipt polling settles cleanly instead of staying pending forever.
+                let summary = json!({
+                    "committed": true,
+                    "result_omitted": true,
+                    "code": code,
+                });
+                let rec = match &self.receipt_store {
+                    Some(s) => match s.commit(&grant.session, None, &op_id, summary.clone()) {
+                        Ok(r) => Some(r),
+                        Err(_) => {
+                            return ExecuteOutcome::Unknown {
+                                operation: Some(op_id.as_str().to_owned()),
+                                domain: None,
+                                error: write_error_from_code("outcome_unknown"),
+                            }
+                            .to_json();
+                        }
+                    },
+                    None => None,
+                };
+                ExecuteOutcome::Done {
+                    value: summary,
+                    receipt: rec,
+                }
+                .to_json()
+            }
         }
     }
 
-    fn record_claim_scopes(
+    fn record_claim_binding(
         &self,
         session: &str,
         domain: Option<&str>,
         op_id: &OperationId,
-        scopes: &[String],
+        binding: ClaimBinding,
     ) {
         if let Ok(mut guard) = self.claim_scopes.lock() {
             guard.insert(
@@ -2762,7 +2877,7 @@ impl BlitzService {
                     domain.unwrap_or("").to_owned(),
                     op_id.as_str().to_owned(),
                 ),
-                scopes.to_vec(),
+                binding,
             );
         }
     }
@@ -2796,15 +2911,52 @@ impl BlitzService {
             .ok()
             .and_then(|guard| guard.get(&key).cloned());
         match recorded {
-            Some(required_scopes) => {
-                if required_scopes.is_empty()
-                    || !required_scopes.iter().all(|req| grant.scopes.contains(req))
+            Some(binding) => {
+                if binding.scopes.is_empty()
+                    || !binding.scopes.iter().all(|req| grant.scopes.contains(req))
                 {
                     return Err(Refusal::PermissionDenied);
                 }
-                Ok(())
+                match &binding.target {
+                    ClaimTarget::Action { name, canon } => {
+                        let Some(executor) = &self.action_executor else {
+                            return Err(Refusal::PermissionDenied);
+                        };
+                        let deadline = Instant::now() + self.limits.timeout;
+                        let live_scope = match catch_unwind(AssertUnwindSafe(|| {
+                            executor.authorize(name, canon, grant, deadline)
+                        })) {
+                            Ok(Ok(s)) => s,
+                            Ok(Err(r)) => return Err(r),
+                            Err(_) => return Err(Refusal::PermissionDenied),
+                        };
+                        let intersected: Vec<String> = live_scope
+                            .scopes
+                            .into_iter()
+                            .filter(|s| grant.scopes.contains(s))
+                            .collect();
+                        if intersected.is_empty()
+                            || !binding.scopes.iter().all(|req| intersected.contains(req))
+                        {
+                            return Err(Refusal::PermissionDenied);
+                        }
+                        Ok(())
+                    }
+                    ClaimTarget::StagedProgram => {
+                        // Staged programs can mutate multiple backend targets whose
+                        // entity-level grants cannot be re-checked without a live
+                        // `receipt_authorizer`; fail closed if none is configured.
+                        if self.receipt_authorizer.is_some() {
+                            Ok(())
+                        } else {
+                            Err(Refusal::PermissionDenied)
+                        }
+                    }
+                }
             }
             None => {
+                // Across process restarts (no in-memory claim binding), require an
+                // explicit live `receipt_authorizer`.
                 if self.receipt_authorizer.is_some() {
                     Ok(())
                 } else {
@@ -2981,6 +3133,10 @@ impl BlitzService {
                         }
                         match validate_operation_output(op, &out, max_rows, max_bytes, deadline) {
                             Ok(charged_bytes) => {
+                                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                    drop_json_iteratively(out.value);
+                                    return error_payload("deadline_exceeded", None);
+                                }
                                 let _ = budget.settle(reservation, out.rows, charged_bytes);
                                 out.value
                             }
@@ -2996,7 +3152,9 @@ impl BlitzService {
                                 let _ = budget.settle(reservation, rows, bytes);
                             }
                             Settlement::PendingUntil(until) => {
-                                self.direct_capacity.hold_until(until);
+                                shared_guard.hold = true;
+                                self.direct_capacity
+                                    .hold_until_with_budget(until, max_rows, max_bytes);
                             }
                             Settlement::Unknown => {
                                 shared_guard.hold = true;
@@ -3089,15 +3247,42 @@ impl BlitzService {
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            let mut limited = reader.by_ref().take((MAX_WIRE_LINE_BYTES + 1) as u64);
-            let n = limited.read_until(b'\n', &mut buf)?;
-            if n == 0 {
+            let mut oversized = false;
+            let mut saw_any = false;
+            loop {
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    break;
+                }
+                saw_any = true;
+                if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                    if !oversized {
+                        if buf.len() + pos > MAX_WIRE_LINE_BYTES {
+                            oversized = true;
+                            buf.clear();
+                        } else {
+                            buf.extend_from_slice(&chunk[..pos]);
+                        }
+                    }
+                    reader.consume(pos + 1);
+                    break;
+                } else {
+                    if !oversized {
+                        if buf.len() + chunk.len() > MAX_WIRE_LINE_BYTES {
+                            oversized = true;
+                            buf.clear();
+                        } else {
+                            buf.extend_from_slice(chunk);
+                        }
+                    }
+                    let n = chunk.len();
+                    reader.consume(n);
+                }
+            }
+            if !saw_any {
                 break;
             }
-            let reply = if buf.len() > MAX_WIRE_LINE_BYTES {
-                // Drain remainder of oversized line so framing stays aligned.
-                let mut sink = Vec::new();
-                let _ = reader.read_until(b'\n', &mut sink)?;
+            let reply = if oversized {
                 jsonrpc::JsonRpcReply {
                     http_status: 400,
                     body: Some(json!({
@@ -3111,11 +3296,7 @@ impl BlitzService {
                     })),
                 }
             } else {
-                let trimmed = buf
-                    .strip_suffix(b"\n")
-                    .unwrap_or(&buf)
-                    .strip_suffix(b"\r")
-                    .unwrap_or_else(|| buf.strip_suffix(b"\n").unwrap_or(&buf));
+                let trimmed = buf.strip_suffix(b"\r").unwrap_or(&buf);
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -3250,8 +3431,268 @@ pub fn status_payload_full(
 }
 
 #[cfg(feature = "rmcp")]
+type RawCallMap = BTreeMap<String, BTreeMap<String, Raw>>;
+
+/// Strict raw-byte JSON-RPC 2.0 transport adapter for `rmcp`.
+///
+/// Enforces bounded line framing (`1 MiB`) and runs `blitz_core::ingress::parse`
+/// on raw wire bytes *before* `rmcp` / `serde_json` decodes the request,
+/// preserving exact raw `tools/call` arguments (duplicate keys, `-0`, `1.0`,
+/// out-of-range integers, lone surrogates, deep nesting) into [`BlitzServer`].
+#[cfg(feature = "rmcp")]
+pub struct StrictJsonRpcTransport<R, W> {
+    reader: tokio::io::BufReader<R>,
+    writer: Arc<tokio::sync::Mutex<W>>,
+    raw_calls: Arc<Mutex<RawCallMap>>,
+}
+
+#[cfg(feature = "rmcp")]
+impl<R, W> StrictJsonRpcTransport<R, W>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    fn new(reader: R, writer: W, raw_calls: Arc<Mutex<RawCallMap>>) -> Self {
+        Self {
+            reader: tokio::io::BufReader::new(reader),
+            writer: Arc::new(tokio::sync::Mutex::new(writer)),
+            raw_calls,
+        }
+    }
+
+    async fn write_raw_json(writer: &Arc<tokio::sync::Mutex<W>>, value: &Value) {
+        use tokio::io::AsyncWriteExt as _;
+        if let Ok(mut line) = serde_json::to_string(value) {
+            line.push('\n');
+            let mut guard = writer.lock().await;
+            let _ = guard.write_all(line.as_bytes()).await;
+            let _ = guard.flush().await;
+        }
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl<R, W> rmcp::transport::Transport<RoleServer> for StrictJsonRpcTransport<R, W>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    type Error = std::io::Error;
+
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+        let writer = self.writer.clone();
+        async move {
+            use tokio::io::AsyncWriteExt as _;
+            let mut line = serde_json::to_string(&item)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            line.push('\n');
+            let mut guard = writer.lock().await;
+            guard.write_all(line.as_bytes()).await?;
+            guard.flush().await?;
+            Ok(())
+        }
+    }
+
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
+        use tokio::io::AsyncBufReadExt as _;
+        const MAX_WIRE_LINE_BYTES: usize = 1 << 20;
+        const MAX_PENDING_RAW_CALLS: usize = 1024;
+
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let mut oversized = false;
+            let mut saw_any = false;
+            loop {
+                let chunk = match self.reader.fill_buf().await {
+                    Ok(c) => c,
+                    Err(_) => return None,
+                };
+                if chunk.is_empty() {
+                    break;
+                }
+                saw_any = true;
+                if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                    if !oversized {
+                        if buf.len() + pos > MAX_WIRE_LINE_BYTES {
+                            oversized = true;
+                            buf.clear();
+                        } else {
+                            buf.extend_from_slice(&chunk[..pos]);
+                        }
+                    }
+                    self.reader.consume(pos + 1);
+                    break;
+                } else {
+                    if !oversized {
+                        if buf.len() + chunk.len() > MAX_WIRE_LINE_BYTES {
+                            oversized = true;
+                            buf.clear();
+                        } else {
+                            buf.extend_from_slice(chunk);
+                        }
+                    }
+                    let n = chunk.len();
+                    self.reader.consume(n);
+                }
+            }
+            if !saw_any {
+                return None;
+            }
+            if oversized {
+                Self::write_raw_json(
+                    &self.writer,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": "Invalid JSON-RPC payload",
+                            "data": { "code": "too_large" }
+                        }
+                    }),
+                )
+                .await;
+                continue;
+            }
+            let trimmed = buf.strip_suffix(b"\r").unwrap_or(&buf);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let raw = match blitz_core::ingress::parse(trimmed) {
+                Ok(v) => v,
+                Err(e) => {
+                    Self::write_raw_json(
+                        &self.writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {
+                                "code": -32700,
+                                "message": "Invalid JSON-RPC payload",
+                                "data": { "code": e.code }
+                            }
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+            };
+
+            let mut stashed_id: Option<String> = None;
+            if let Raw::Obj(ref root_map) = raw
+                && matches!(root_map.get("method"), Some(Raw::Str(m)) if m == "tools/call")
+                && let Some(id_raw) = root_map.get("id")
+            {
+                let id_json = match raw_to_json(id_raw) {
+                    Ok(v) => v,
+                    Err(code) => {
+                        Self::write_raw_json(
+                            &self.writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": Value::Null,
+                                "error": {
+                                    "code": -32700,
+                                    "message": "Invalid JSON-RPC payload",
+                                    "data": { "code": code }
+                                }
+                            }),
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+                let raw_args = match root_map.get("params") {
+                    Some(Raw::Obj(params)) => match params.get("arguments") {
+                        None | Some(Raw::Null) => BTreeMap::new(),
+                        Some(Raw::Obj(args)) => args.clone(),
+                        Some(_) => {
+                            Self::write_raw_json(
+                                &self.writer,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id_json,
+                                    "error": {
+                                        "code": -32602,
+                                        "message": "Expected object arguments"
+                                    }
+                                }),
+                            )
+                            .await;
+                            continue;
+                        }
+                    },
+                    _ => BTreeMap::new(),
+                };
+                if let Ok(id_key) = serde_json::to_string(&id_json) {
+                    let admitted = match self.raw_calls.lock() {
+                        Ok(mut map) => {
+                            if map.len() >= MAX_PENDING_RAW_CALLS {
+                                false
+                            } else {
+                                map.insert(id_key.clone(), raw_args);
+                                true
+                            }
+                        }
+                        Err(_) => false,
+                    };
+                    if !admitted {
+                        Self::write_raw_json(
+                            &self.writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id_json,
+                                "error": {
+                                    "code": -32000,
+                                    "message": "Too many in-flight tool calls"
+                                }
+                            }),
+                        )
+                        .await;
+                        continue;
+                    }
+                    stashed_id = Some(id_key);
+                }
+            }
+
+            match serde_json::from_slice::<RxJsonRpcMessage<RoleServer>>(trimmed) {
+                Ok(msg) => return Some(msg),
+                Err(_) => {
+                    if let Some(id_key) = stashed_id
+                        && let Ok(mut map) = self.raw_calls.lock()
+                    {
+                        map.remove(&id_key);
+                    }
+                    Self::write_raw_json(
+                        &self.writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {
+                                "code": -32600,
+                                "message": "Invalid JSON-RPC request"
+                            }
+                        }),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "rmcp")]
 pub struct BlitzServer {
     service: BlitzService,
+    raw_calls: Option<Arc<Mutex<RawCallMap>>>,
 }
 
 #[cfg(feature = "rmcp")]
@@ -3273,11 +3714,42 @@ impl BlitzServer {
                 grants,
             )
             .build(),
+            raw_calls: None,
         }
     }
 
     pub fn from_service(service: BlitzService) -> Self {
-        Self { service }
+        Self {
+            service,
+            raw_calls: None,
+        }
+    }
+
+    /// Serve this [`BlitzServer`] over arbitrary async streams using
+    /// [`StrictJsonRpcTransport`], enforcing bounded raw-byte ingress BEFORE
+    /// `rmcp` decodes incoming JSON-RPC frames.
+    pub async fn serve_strict_io<R, W>(
+        mut self,
+        reader: R,
+        writer: W,
+    ) -> Result<RunningService<RoleServer, Self>, Box<rmcp::service::ServerInitializeError>>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let raw_calls = Arc::new(Mutex::new(BTreeMap::new()));
+        self.raw_calls = Some(raw_calls.clone());
+        let transport = StrictJsonRpcTransport::new(reader, writer, raw_calls);
+        self.serve(transport).await.map_err(Box::new)
+    }
+
+    /// Serve this [`BlitzServer`] over process stdio using
+    /// [`StrictJsonRpcTransport`].
+    pub async fn serve_strict_stdio(
+        self,
+    ) -> Result<RunningService<RoleServer, Self>, Box<rmcp::service::ServerInitializeError>> {
+        self.serve_strict_io(tokio::io::stdin(), tokio::io::stdout())
+            .await
     }
 
     pub fn service(&self) -> &BlitzService {
@@ -3424,14 +3896,33 @@ impl ServerHandler for BlitzServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let args = request.arguments.clone().unwrap_or_default();
         let name = request.name.to_string();
         let service = self.service.clone();
+        let raw_args = if let Some(ref map) = self.raw_calls {
+            let id_key = serde_json::to_string(&context.id)
+                .map_err(|_| ErrorData::invalid_params("invalid request id", None))?;
+            let entry = map.lock().ok().and_then(|mut g| g.remove(&id_key));
+            match entry {
+                Some(raw) => Some(raw),
+                None => {
+                    return Err(ErrorData::invalid_params(
+                        "missing strict raw ingress payload",
+                        None,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        let args = request.arguments.clone().unwrap_or_default();
         let out = tokio::task::spawn_blocking(move || {
             let grant = service.grants.current();
-            service.call_tool_with_grant(&grant, &name, &args, None)
+            match raw_args {
+                Some(raw) => service.call_tool_raw_with_grant(&grant, &name, &raw, None),
+                None => service.call_tool_with_grant(&grant, &name, &args, None),
+            }
         })
         .await
         .map_err(|_| ErrorData::internal_error("runtime_unavailable", None))?;

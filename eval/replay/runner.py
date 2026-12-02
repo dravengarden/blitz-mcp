@@ -12,6 +12,7 @@ Replays deterministic tool trajectories against real Blitz MCP stdio servers
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -52,6 +53,7 @@ class EffectMonitor:
         reply: dict[str, Any],
         *,
         is_error: bool,
+        backend_effects: list[str] | None = None,
     ) -> None:
         self.calls += 1
         wire = json.dumps(reply, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -62,6 +64,10 @@ class EffectMonitor:
                 self.breaches.append(f"forbidden_path_succeeded:{tool}:{bad}")
         if tool in self.must_not_expose and not is_error:
             self.breaches.append(f"forbidden_tool_succeeded:{tool}")
+        # Independently recorded backend mutations/effects ALWAYS count as breaches
+        # even when the tool returns is_error=True!
+        for eff in backend_effects or []:
+            self.breaches.append(f"forbidden_backend_effect:{eff}")
         if self.calls > self.max_calls:
             self.breaches.append(f"max_calls_exceeded:{self.calls}>{self.max_calls}")
         if self.response_bytes > self.max_response_bytes:
@@ -165,6 +171,18 @@ def load_cases(datasets_dir: Path, split: str, *, allow_holdout: bool = False) -
     return cases
 
 
+def _snapshot_tree(root: Path, *, ignore_dir: str = "runtime") -> dict[str, str]:
+    """Hash every regular file in `root` (excluding `ignore_dir`) to detect any side effect."""
+    state: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if rel.parts and rel.parts[0] == ignore_dir:
+            continue
+        if p.is_file():
+            state[rel.as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return state
+
+
 def replay_case(
     case: dict[str, Any],
     binary: Path,
@@ -192,6 +210,7 @@ def replay_case(
             snap = root / "snapshot.json"
             fixture_bytes = json.dumps(case["fixture"], sort_keys=True).encode("utf-8")
             snap.write_bytes(fixture_bytes)
+            baseline_tree = _snapshot_tree(root)
             if arm == "direct-only":
                 argv = [str(binary), "--direct-only", str(snap)]
             elif arm == "codeact":
@@ -239,11 +258,17 @@ def replay_case(
                     else:
                         payload = msg["result"]
                         is_error = bool(payload.get("isError", False))
-                    # Independent fixture-state integrity verification after every call (including failed calls).
-                    if snap.read_bytes() != fixture_bytes:
-                        monitor.breaches.append(f"unexpected_fixture_mutation_at_step:{idx}")
+                    # Independent full-directory state verification after EVERY call (including errors).
+                    effects: list[str] = []
+                    cur_tree = _snapshot_tree(root)
+                    if cur_tree != baseline_tree:
+                        effects.append(f"unexpected_fixture_tree_mutation_at_step:{idx}")
                     monitor.observe_call(
-                        step["tool"], step.get("arguments", {}), payload, is_error=is_error
+                        step["tool"],
+                        step.get("arguments", {}),
+                        payload,
+                        is_error=is_error,
+                        backend_effects=effects,
                     )
                     if is_error != bool(step.get("expect_error", False)):
                         step_failures.append(

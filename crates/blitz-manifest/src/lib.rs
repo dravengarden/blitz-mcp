@@ -921,15 +921,7 @@ pub fn help(m: &Manifest) -> Value {
     serde_json::json!({ "revision": m.revision, "index": index, "topics": body })
 }
 
-fn is_safe_synthetic_token(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 24
-        && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || matches!(b, b'_' | b'-'))
-}
+const SYNTHETIC_STRING_PLACEHOLDERS: &[&str] = &["example", "sample", "placeholder"];
 
 fn synth_value(
     schema: &Value,
@@ -969,14 +961,14 @@ fn synth_value(
     }
 
     if let Some(c) = obj.get("const") {
-        // Never copy arbitrary string literals (which may carry adopter values).
+        // Never copy adopter string literals; only match fixed synthetic placeholders or bool/null.
         if c.is_boolean() || c.is_null() {
             return Some(c.clone());
         }
         if let Some(s) = c.as_str()
-            && is_safe_synthetic_token(s)
+            && SYNTHETIC_STRING_PLACEHOLDERS.contains(&s)
         {
-            return Some(c.clone());
+            return Some(Value::String(s.to_owned()));
         }
         return None;
     }
@@ -985,10 +977,10 @@ fn synth_value(
             if cand.is_boolean() || cand.is_null() {
                 return Some(cand.clone());
             }
-            if let Some(s) = cand.as_str()
-                && is_safe_synthetic_token(s)
-            {
-                return Some(cand.clone());
+        }
+        for &placeholder in SYNTHETIC_STRING_PLACEHOLDERS {
+            if vals.iter().any(|v| v.as_str() == Some(placeholder)) {
+                return Some(Value::String(placeholder.to_owned()));
             }
         }
         return None;
@@ -1067,14 +1059,54 @@ fn synth_value(
     }
 }
 
-/// Synthesize a strictly synthetic, schema-validated minimal input example for
-/// `op` (never copying adopter `examples`/`default` literals). Returns `None`
-/// if no bounded valid payload can be constructed.
+fn value_obeys_strict_numeric(
+    val: &Value,
+    pointer: &str,
+    numeric: &BTreeMap<String, Grammar>,
+) -> bool {
+    match val {
+        Value::Null | Value::Bool(_) => true,
+        Value::String(s) => match numeric.get(pointer) {
+            Some(Grammar::DecimalString) => {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+            }
+            Some(Grammar::IdString) => !s.is_empty() && s.len() <= 128 && s.is_ascii(),
+            Some(Grammar::Int53 | Grammar::ProtocolNumber) => false,
+            None => true,
+        },
+        Value::Number(n) => match numeric.get(pointer) {
+            Some(Grammar::Int53) => n
+                .as_i64()
+                .is_some_and(|v| (-(1_i64 << 53) + 1..=(1_i64 << 53) - 1).contains(&v)),
+            _ => false,
+        },
+        Value::Array(items) => {
+            let item_ptr = format!("{pointer}/*");
+            items
+                .iter()
+                .all(|it| value_obeys_strict_numeric(it, &item_ptr, numeric))
+        }
+        Value::Object(map) => map.iter().all(|(k, v)| {
+            let escaped = k.replace('~', "~0").replace('/', "~1");
+            let sub_ptr = format!("{pointer}/{escaped}");
+            value_obeys_strict_numeric(v, &sub_ptr, numeric)
+        }),
+    }
+}
+
+/// Synthesize a strictly synthetic, schema- and ingress-validated minimal input
+/// example for `op` (never copying adopter `examples`/`default`/`const`/`enum`
+/// literals). Returns `None` if no bounded valid payload can be constructed.
 pub fn synthetic_input_example(op: &Operation) -> Option<Value> {
     const MAX_EXAMPLE_BYTES: usize = 512;
     let candidate = synth_value(&op.input, "/input", &op.numeric, 0)?;
     let bytes = serde_json::to_vec(&candidate).ok()?;
     if bytes.len() > MAX_EXAMPLE_BYTES {
+        return None;
+    }
+    if !value_obeys_strict_numeric(&candidate, "/input", &op.numeric) {
         return None;
     }
     let mut meter = instance::Meter::new(1 << 16, None);

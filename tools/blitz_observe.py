@@ -12,9 +12,12 @@ block MCP response forwarding.
 from __future__ import annotations
 
 import argparse
+import collections
+import fcntl
 import hashlib
 import hmac
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -72,12 +75,27 @@ JSONRPC_CODE_MAP = {
 }
 
 _LOCAL_DERIVE_KEY = b"blitz-observe-local-session-v1"
+OWNED_REGISTRY_FILENAME = ".blitz-observe-registry.json"
+MAX_CLASSIFY_LINE_BYTES = 1 << 20
+MAX_INFLIGHT_REQUESTS = 1024
+INFLIGHT_TTL_SECONDS = 300.0
+STREAM_CHUNK_BYTES = 16384
 
 
-def opaque_session_id(raw: str | None = None, *, salt: bytes = _LOCAL_DERIVE_KEY) -> str:
+def _effective_secret(salt: bytes | None = None) -> bytes:
+    if salt is not None:
+        return salt
+    env_secret = os.environ.get("BLITZ_SESSION_SECRET")
+    if env_secret:
+        return env_secret.encode("utf-8")
+    return _LOCAL_DERIVE_KEY
+
+
+def opaque_session_id(raw: str | None = None, *, salt: bytes | None = None) -> str:
     """Always derive an opaque local session ID via HMAC-SHA256 (never pass raw input verbatim)."""
+    key = _effective_secret(salt)
     if raw:
-        digest = hmac.new(salt, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+        digest = hmac.new(key, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
         return f"sess_{digest}"
     return f"sess_{uuid.uuid4().hex[:16]}"
 
@@ -186,17 +204,64 @@ def build_telemetry_record(
     }
 
 
+def _register_owned_log(sink_path: Path) -> None:
+    """Record `sink_path.name` in the directory's owned telemetry registry so pruning verifies ownership."""
+    reg_path = sink_path.parent / OWNED_REGISTRY_FILENAME
+    lock_path = sink_path.parent / f"{OWNED_REGISTRY_FILENAME}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            owned: list[str] = []
+            if reg_path.is_file() and not reg_path.is_symlink():
+                try:
+                    data = json.loads(reg_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("files"), list):
+                        owned = [f for f in data["files"] if isinstance(f, str)]
+                except Exception:
+                    owned = []
+            if sink_path.name not in owned:
+                owned.append(sink_path.name)
+                tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
+                tmp.write_text(
+                    json.dumps({"schema": "blitz_observe_registry_v1", "files": sorted(owned)}),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, reg_path)
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
 def append_telemetry(sink_path: Path | None, record: dict[str, Any]) -> bool:
-    """Append one bounded record to JSONL sink; never raises on I/O errors."""
+    """Append one bounded record to JSONL sink and register ownership; never raises on I/O errors."""
     if sink_path is None:
         return True
     try:
         sink_path.parent.mkdir(parents=True, exist_ok=True)
         with sink_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n")
+        _register_owned_log(sink_path)
         return True
     except OSError:
         return False
+
+
+def _classify_request_metadata(
+    req_msg: dict[str, Any],
+    *,
+    approved_tools: set[str],
+    approved_topics: set[str],
+) -> tuple[str, str | None, str | None]:
+    """Extract ONLY bounded-enum request metadata immediately so raw request payloads are never retained."""
+    method = classify_method(req_msg.get("method"))
+    tool_bucket: str | None = None
+    help_bucket: str | None = None
+    if method == "tools/call":
+        params = req_msg.get("params") if isinstance(req_msg.get("params"), dict) else {}
+        tool_bucket = classify_tool(params.get("name"), approved_tools)
+        args = params.get("arguments")
+        if tool_bucket == "read" and isinstance(args, dict) and "help" in args and args["help"] is not None:
+            help_bucket = classify_help_selector(args["help"], approved_topics)
+    return method, tool_bucket, help_bucket
 
 
 class BoundedTelemetryExporter:
@@ -237,6 +302,62 @@ class BoundedTelemetryExporter:
         self._thread.join(timeout=2.0)
 
 
+def _read_available_chunk(src: Any, size: int) -> bytes:
+    """Read at most `size` immediately available bytes without blocking to fill the buffer."""
+    read1 = getattr(src, "read1", None)
+    if callable(read1):
+        return read1(size)
+    return src.read(size)
+
+
+def _stream_lines_bounded(
+    src: Any,
+    dst: Any,
+    on_line: Any,
+    *,
+    max_classify_bytes: int = MAX_CLASSIFY_LINE_BYTES,
+) -> None:
+    """Forward raw bytes immediately in bounded chunks while buffering at most `max_classify_bytes` per line."""
+    buf = bytearray()
+    line_bytes = 0
+    oversized = False
+    while True:
+        chunk = _read_available_chunk(src, STREAM_CHUNK_BYTES)
+        if not chunk:
+            if line_bytes > 0:
+                on_line(None if oversized else bytes(buf), line_bytes, oversized)
+            break
+        # Forward wire bytes FIRST before any classification work.
+        dst.write(chunk)
+        dst.flush()
+        start = 0
+        while start < len(chunk):
+            nl = chunk.find(b"\n", start)
+            if nl == -1:
+                piece = chunk[start:]
+                line_bytes += len(piece)
+                if not oversized:
+                    if len(buf) + len(piece) > max_classify_bytes:
+                        oversized = True
+                        buf.clear()
+                    else:
+                        buf.extend(piece)
+                break
+            piece = chunk[start : nl + 1]
+            line_bytes += len(piece)
+            if not oversized:
+                if len(buf) + len(piece) > max_classify_bytes:
+                    oversized = True
+                    buf.clear()
+                else:
+                    buf.extend(piece)
+            on_line(None if oversized else bytes(buf), line_bytes, oversized)
+            buf.clear()
+            line_bytes = 0
+            oversized = False
+            start = nl + 1
+
+
 def wrap_stdio(
     cmd: list[str],
     *,
@@ -246,7 +367,7 @@ def wrap_stdio(
     approved_tools: set[str],
     approved_topics: set[str],
 ) -> int:
-    """Transparently wrap a stdio MCP server process without ever blocking response forwarding."""
+    """Transparently wrap a stdio MCP server process with bounded streaming and correlation state."""
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -255,23 +376,72 @@ def wrap_stdio(
         bufsize=0,
     )
     assert proc.stdin is not None and proc.stdout is not None
-    inflight: dict[str, tuple[dict[str, Any], int, float]] = {}
+    # Stores ONLY classified metadata: key -> (method, tool_bucket, help_bucket, req_bytes, t0)
+    inflight: collections.OrderedDict[str, tuple[str, str | None, str | None, int, float]] = (
+        collections.OrderedDict()
+    )
     lock = threading.Lock()
     exporter = BoundedTelemetryExporter(sink_path)
 
+    def _evict_expired(now: float) -> None:
+        while inflight:
+            oldest_key, oldest_val = next(iter(inflight.items()))
+            if now - oldest_val[4] > INFLIGHT_TTL_SECONDS or len(inflight) >= MAX_INFLIGHT_REQUESTS:
+                inflight.pop(oldest_key, None)
+            else:
+                break
+
+    def on_request_line(raw_line: bytes | None, line_bytes: int, oversized: bool) -> None:
+        if oversized or raw_line is None:
+            return
+        try:
+            msg = json.loads(raw_line.decode("utf-8"))
+            if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
+                key = json.dumps(msg["id"], separators=(",", ":"))
+                method, tool_bucket, help_bucket = _classify_request_metadata(
+                    msg, approved_tools=approved_tools, approved_topics=approved_topics
+                )
+                now = time.monotonic()
+                with lock:
+                    _evict_expired(now)
+                    inflight[key] = (method, tool_bucket, help_bucket, line_bytes, now)
+        except Exception:
+            pass
+
+    def on_response_line(raw_line: bytes | None, line_bytes: int, oversized: bool) -> None:
+        if oversized or raw_line is None:
+            return
+        try:
+            msg = json.loads(raw_line.decode("utf-8"))
+            if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
+                key = json.dumps(msg["id"], separators=(",", ":"))
+                with lock:
+                    started = inflight.pop(key, None)
+                if started is not None:
+                    method, tool_bucket, help_bucket, req_bytes, t0 = started
+                    err_code = classify_error_code(msg)
+                    exporter.enqueue(
+                        {
+                            "schema": "blitz_observe_v1",
+                            "ts_ms": int(time.time() * 1000),
+                            "session_id": session_id,
+                            "arm": arm,
+                            "method": method,
+                            "tool_bucket": tool_bucket,
+                            "help_bucket": help_bucket,
+                            "is_error": err_code is not None,
+                            "error_code": err_code,
+                            "request_bytes": int(req_bytes),
+                            "response_bytes": int(line_bytes),
+                            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 3),
+                        }
+                    )
+        except Exception:
+            pass
+
     def pump_stdin() -> None:
         try:
-            for raw_line in sys.stdin.buffer:
-                try:
-                    msg = json.loads(raw_line.decode("utf-8"))
-                    if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
-                        key = json.dumps(msg["id"], separators=(",", ":"))
-                        with lock:
-                            inflight[key] = (msg, len(raw_line), time.monotonic())
-                except Exception:
-                    pass
-                proc.stdin.write(raw_line)
-                proc.stdin.flush()
+            _stream_lines_bounded(sys.stdin.buffer, proc.stdin, on_request_line)
         except BrokenPipeError:
             pass
         finally:
@@ -281,32 +451,10 @@ def wrap_stdio(
                 pass
 
     def pump_stdout() -> None:
-        for raw_line in proc.stdout:
-            # Always forward MCP wire output first; observation never blocks or aborts forwarding.
-            sys.stdout.buffer.write(raw_line)
-            sys.stdout.buffer.flush()
-            try:
-                msg = json.loads(raw_line.decode("utf-8"))
-                if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
-                    key = json.dumps(msg["id"], separators=(",", ":"))
-                    with lock:
-                        started = inflight.pop(key, None)
-                    if started is not None:
-                        req_msg, req_bytes, t0 = started
-                        rec = build_telemetry_record(
-                            session_id=session_id,
-                            arm=arm,
-                            req_msg=req_msg,
-                            resp_msg=msg,
-                            request_bytes=req_bytes,
-                            response_bytes=len(raw_line),
-                            elapsed_ms=(time.monotonic() - t0) * 1000.0,
-                            approved_tools=approved_tools,
-                            approved_topics=approved_topics,
-                        )
-                        exporter.enqueue(rec)
-            except Exception:
-                pass
+        try:
+            _stream_lines_bounded(proc.stdout, sys.stdout.buffer, on_response_line)
+        except BrokenPipeError:
+            pass
 
     t_in = threading.Thread(target=pump_stdin, daemon=True)
     t_out = threading.Thread(target=pump_stdout, daemon=True)

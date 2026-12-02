@@ -103,7 +103,7 @@
       "hint": "Operation is still executing; inspect receipt before retrying."
     },
     {
-      "code": "unknown_outcome",
+      "code": "outcome_unknown",
       "retryable": false,
       "mcp": "isError",
       "hint": "Outcome is uncertain after dispatch; inspect receipt or re-read state before deciding."

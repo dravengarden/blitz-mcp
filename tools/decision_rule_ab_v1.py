@@ -153,27 +153,29 @@ def evaluate_cell(cell: dict[str, Any], cfg: dict[str, Any]) -> tuple[str, list[
     if baseline_succ > 0 and candidate_succ == 0:
         return REDESIGN, ["zero_verified_successes_candidate"]
 
-    # Optional consistency check when raw all-trial spend totals are supplied.
+    # Require BOTH finite all-trial spend totals for any cell eligible for promotion,
+    # and validate that the spend-per-verified-success ratio lies inside the supplied CI.
     b_spend = cell.get("baseline_total_spend")
     c_spend = cell.get("candidate_total_spend")
-    if b_spend is not None or c_spend is not None:
-        if (
-            not isinstance(b_spend, (int, float))
-            or isinstance(b_spend, bool)
-            or not isinstance(c_spend, (int, float))
-            or isinstance(c_spend, bool)
-            or b_spend <= 0
-            or c_spend < 0
-        ):
-            return INCONCLUSIVE, ["invalid_all_trial_spend"]
-        b_cps = spend_per_verified_success(float(b_spend), baseline_succ)
-        c_cps = spend_per_verified_success(float(c_spend), candidate_succ)
-        if b_cps is None or c_cps is None or b_cps <= 0:
-            return INCONCLUSIVE, ["undefined_spend_ratio"]
-        point_ratio = c_cps / b_cps
-        parsed_ratio = _valid_interval(cell.get("spend_per_success_ratio_ci"), positive_only=True)
-        if parsed_ratio is None or not (parsed_ratio[0] <= point_ratio <= parsed_ratio[1]):
-            return INCONCLUSIVE, ["spend_ratio_ci_inconsistent_with_all_trial_spend"]
+    if (
+        not isinstance(b_spend, (int, float))
+        or isinstance(b_spend, bool)
+        or not isinstance(c_spend, (int, float))
+        or isinstance(c_spend, bool)
+        or not math.isfinite(float(b_spend))
+        or not math.isfinite(float(c_spend))
+        or float(b_spend) <= 0.0
+        or float(c_spend) < 0.0
+    ):
+        return INCONCLUSIVE, ["missing_or_invalid_all_trial_spend"]
+    b_cps = spend_per_verified_success(float(b_spend), baseline_succ)
+    c_cps = spend_per_verified_success(float(c_spend), candidate_succ)
+    if b_cps is None or c_cps is None or b_cps <= 0:
+        return INCONCLUSIVE, ["undefined_spend_ratio"]
+    point_ratio = c_cps / b_cps
+    parsed_ratio = _valid_interval(cell.get("spend_per_success_ratio_ci"), positive_only=True)
+    if parsed_ratio is None or not (parsed_ratio[0] <= point_ratio <= parsed_ratio[1]):
+        return INCONCLUSIVE, ["spend_ratio_ci_inconsistent_with_all_trial_spend"]
 
     if _valid_interval(cell.get("success_diff_ci")) is None:
         return INCONCLUSIVE, ["invalid_success_diff_ci"]
@@ -224,20 +226,34 @@ def evaluate(experiment: dict[str, Any], params: dict[str, Any] | None = None) -
 
     # Smoke / underpowered / unregistered design guard: NEVER allow `go` or `redesign`.
     diag_reasons: list[str] = []
-    if design.get("independent_families", 0) < cfg["min_families"]:
+    indep_fam = design.get("independent_families")
+    if not isinstance(indep_fam, int) or isinstance(indep_fam, bool) or indep_fam < cfg["min_families"]:
         diag_reasons.append("below_min_families")
-    if design.get("repeats_per_family", 0) < cfg["min_repeats_per_family"]:
+    repeats = design.get("repeats_per_family")
+    if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < cfg["min_repeats_per_family"]:
         diag_reasons.append("below_min_repeats_per_family")
-    if not design.get("order_randomized", False):
+    if design.get("order_randomized") is not True:
         diag_reasons.append("order_not_randomized")
-    if not design.get("cache_controlled", False):
+    if design.get("cache_controlled") is not True:
         diag_reasons.append("cache_not_controlled")
     power = design.get("power_target")
-    if not isinstance(power, (int, float)) or isinstance(power, bool) or float(power) < cfg["min_power_target"]:
+    if (
+        not isinstance(power, (int, float))
+        or isinstance(power, bool)
+        or not math.isfinite(float(power))
+        or not (cfg["min_power_target"] <= float(power) <= 1.0)
+    ):
         diag_reasons.append("missing_or_low_power_target")
     looks = design.get("registered_looks")
     look_idx = experiment.get("look_index")
-    if not isinstance(looks, list) or not looks or look_idx not in looks:
+    if (
+        not isinstance(looks, list)
+        or not looks
+        or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in looks)
+        or not isinstance(look_idx, int)
+        or isinstance(look_idx, bool)
+        or look_idx not in looks
+    ):
         diag_reasons.append("unregistered_look")
     if diag_reasons:
         return {

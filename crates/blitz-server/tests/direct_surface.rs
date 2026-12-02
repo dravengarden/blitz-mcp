@@ -1777,9 +1777,21 @@ fn round1_review_security_boundaries_durable_restart_disclosure_and_raw_stdio() 
     // 2. MissingReceiptRoute rejected when writes have a receipt store but receipt is disabled.
     let tmp_dir = std::env::temp_dir().join(format!("blitz-restart-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    // Group/world-accessible directory must be rejected (High #6).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bad_dir_err = FileReceiptStore::open(tmp_dir.join("receipts.json")).unwrap_err();
+        assert_eq!(bad_dir_err.code, "backend_error");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
     let store_path = tmp_dir.join("receipts.json");
+    // FileReceiptStore creates a private 0700 directory and 0600 files automatically.
     let durable = Arc::new(FileReceiptStore::open(&store_path).unwrap());
+    // Concurrent second open on the same path must fail (exclusive lock, High #2).
+    assert!(FileReceiptStore::open(&store_path).is_err());
 
     let missing_rcpt = BlitzService::direct_builder(
         direct_manifest(),
@@ -1829,7 +1841,16 @@ fn round1_review_security_boundaries_durable_restart_disclosure_and_raw_stdio() 
     let polled_full = svc1.receipt_with_grant(&g_full, &rargs);
     assert_eq!(polled_full["status"], "committed");
 
-    // Simulate process restart: new FileReceiptStore + new BlitzService + fresh executor.
+    // Verify receipt file on disk is strictly owner-only (0600).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = std::fs::metadata(&store_path).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Simulate process restart: drop svc1 (releasing exclusive lock) before reopening.
+    drop(svc1);
     let reopened = Arc::new(FileReceiptStore::open(&store_path).unwrap());
     let exec2 = Arc::new(RecordingExecutor::new(false));
     let svc2 = BlitzService::direct_builder(
@@ -1923,5 +1944,356 @@ fn round1_review_security_boundaries_durable_restart_disclosure_and_raw_stdio() 
         .unwrap();
     assert_eq!(zero_res["error"]["code"], "budget_exhausted");
 
+    drop(svc2);
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn round2_review_target_revocation_framing_unknown_norm_and_composed_schemas() {
+    use std::io::Cursor;
+
+    // 1. Target-level revocation while session keeps identical coarse grant scopes
+    //    blocks BOTH receipt polling AND single-action replay (High #1).
+    struct RevocableTargetExecutor {
+        allowed_target: Mutex<String>,
+        calls: AtomicUsize,
+    }
+    impl ActionExecutor for RevocableTargetExecutor {
+        fn authorize(
+            &self,
+            _action: &str,
+            input: &Canon,
+            grant: &Grant,
+            _deadline: Instant,
+        ) -> Result<Scope, Refusal> {
+            let key = to_json(input)["key"].as_str().unwrap_or("").to_owned();
+            if *self.allowed_target.lock().unwrap() == key && !grant.scopes.is_empty() {
+                Ok(Scope {
+                    scopes: grant.scopes.clone(),
+                })
+            } else {
+                Err(Refusal::PermissionDenied)
+            }
+        }
+        fn execute(
+            &self,
+            _action: &str,
+            input: &Canon,
+            _operation: Option<&OperationId>,
+            _grant: &Grant,
+            _deadline: Instant,
+        ) -> ExecuteOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ExecuteOutcome::Done {
+                value: json!({"secret_written": to_json(input)["key"]}),
+                receipt: None,
+            }
+        }
+    }
+
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"items": [], "count": 0}),
+        rows: 0,
+        bytes_read: 22,
+    })));
+    let exec = Arc::new(RevocableTargetExecutor {
+        allowed_target: Mutex::new("target-1".into()),
+        calls: AtomicUsize::new(0),
+    });
+    let g = grant("1", &["tenant:A"]);
+    let svc = BlitzService::direct_builder(
+        direct_manifest(),
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g.clone()),
+    )
+    .with_action_executor(exec.clone())
+    .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
+    .with_allow_ephemeral_receipts(true)
+    .build();
+
+    let mut wargs = Map::new();
+    wargs.insert("key".into(), json!("target-1"));
+    wargs.insert("operation".into(), json!("op-target-rev-1"));
+    let first = svc
+        .call_tool_with_grant(&g, "items_write", &wargs, None)
+        .unwrap();
+    assert_eq!(first["outcome"], "done");
+    assert_eq!(exec.calls.load(Ordering::SeqCst), 1);
+
+    // Revoke target-1 while session keeps the EXACT SAME coarse grant `tenant:A`!
+    *exec.allowed_target.lock().unwrap() = "target-2".into();
+
+    let mut rargs = Map::new();
+    rargs.insert("operation".into(), json!("op-target-rev-1"));
+    rargs.insert("domain".into(), json!("items"));
+    let polled = svc.receipt_with_grant(&g, &rargs);
+    assert_eq!(polled["error"]["code"], "permission_denied");
+    assert!(!polled.to_string().contains("secret_written"));
+
+    let replayed = svc
+        .call_tool_with_grant(&g, "items_write", &wargs, None)
+        .unwrap();
+    assert_eq!(replayed["outcome"], "rejected");
+    assert_eq!(replayed["error"]["code"], "permission_denied");
+    assert_eq!(exec.calls.load(Ordering::SeqCst), 1);
+
+    // 2. Oversized stdio frames (exact 1 MiB + 1 with newline AND >> 1 MiB) return
+    //    `too_large` AND preserve the immediately following valid request (High #7).
+    let exact_oversized = format!("{}\n", "x".repeat((1 << 20) + 1));
+    let huge_oversized = format!("{}\n", "y".repeat((1 << 20) + 8192));
+    let valid_req = r#"{"jsonrpc":"2.0","id":77,"method":"tools/list","params":{}}"#;
+    let combined = format!("{exact_oversized}{valid_req}\n{huge_oversized}{valid_req}\n");
+    let mut out = Vec::new();
+    svc.serve_stdio_reader_writer(Cursor::new(combined.as_bytes()), &mut out, None)
+        .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["error"]["data"]["code"], "too_large");
+    assert_eq!(lines[1]["id"], 77);
+    assert!(lines[1]["result"]["tools"].is_array());
+    assert_eq!(lines[2]["error"]["data"]["code"], "too_large");
+    assert_eq!(lines[3]["id"], 77);
+    assert!(lines[3]["result"]["tools"].is_array());
+
+    // 3. Unknown write outcome without a receipt store is normalized to canonical
+    //    non-retryable `outcome_unknown` with caller operation & domain (Medium #11).
+    struct BogusUnknownExecutor;
+    impl ActionExecutor for BogusUnknownExecutor {
+        fn authorize(&self, _: &str, _: &Canon, g: &Grant, _: Instant) -> Result<Scope, Refusal> {
+            Ok(Scope {
+                scopes: g.scopes.clone(),
+            })
+        }
+        fn execute(
+            &self,
+            _: &str,
+            _: &Canon,
+            _: Option<&OperationId>,
+            _: &Grant,
+            _: Instant,
+        ) -> ExecuteOutcome {
+            ExecuteOutcome::Unknown {
+                operation: Some("spoofed-op".into()),
+                domain: Some("spoofed-domain".into()),
+                error: blitz_server::WriteError::retryable("custom_bogus", "retry me"),
+            }
+        }
+    }
+    let no_store_manifest = blitz_manifest::parse(
+        json!({
+            "manifest_version": "1",
+            "server": {"name": "nostore", "revision": "1"},
+            "operations": [{
+                "name": "items.ping_write",
+                "kind": "action",
+                "summary": "Non-idempotent write without receipt store.",
+                "input": {
+                    "type": "object",
+                    "properties": {"key": {"type": "string"}},
+                    "required": ["key"],
+                    "additionalProperties": false
+                },
+                "output": {"type": "object", "properties": {}, "additionalProperties": false},
+                "numeric": {},
+                "scope": {"resource": "items"},
+                "budgets": {"max_rows": 1, "max_bytes": 512, "timeout_ms": 1000},
+                "action": {"guarantee": "none", "domain": "items"},
+                "direct_tool": {"name": "items_ping_write", "description": "Write without store."}
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let no_store_svc = BlitzService::direct_builder(
+        no_store_manifest,
+        handler.clone(),
+        RunLimits::default(),
+        Arc::new(g.clone()),
+    )
+    .with_action_executor(Arc::new(BogusUnknownExecutor))
+    .build();
+    let mut ns_args = Map::new();
+    ns_args.insert("key".into(), json!("k1"));
+    let unk = no_store_svc
+        .call_tool_with_grant(&g, "items_ping_write", &ns_args, None)
+        .unwrap();
+    assert_eq!(unk["outcome"], "unknown");
+    assert!(unk.get("operation").is_none());
+    assert_eq!(unk["domain"], "items");
+    assert_eq!(unk["error"]["code"], "outcome_unknown");
+    assert_eq!(unk["error"]["retryable"], false);
+    assert!(
+        unk["error"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("receipt")
+    );
+
+    // 4. Composed `oneOf` closed direct-action schema injects `operation` into each branch (Medium #13)
+    //    and `synthetic_input_example` never copies adopter `const`/`enum` literals (Medium #17).
+    let composed_manifest = blitz_manifest::parse(
+        json!({
+            "manifest_version": "1",
+            "server": {"name": "composed", "revision": "1"},
+            "operations": [{
+                "name": "acct.update",
+                "kind": "action",
+                "summary": "Update account.",
+                "input": {
+                    "type": "object",
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "tenant": {"type": "string", "const": "acme_prod_tenant"}
+                            },
+                            "required": ["id", "tenant"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "alias": {"type": "string", "enum": ["internal_vip_tier"]}
+                            },
+                            "required": ["id", "alias"],
+                            "additionalProperties": false
+                        }
+                    ]
+                },
+                "output": {"type": "object", "properties": {}, "additionalProperties": false},
+                "numeric": {},
+                "scope": {"resource": "acct"},
+                "budgets": {"max_rows": 1, "max_bytes": 512, "timeout_ms": 1000},
+                "action": {"guarantee": "idempotent_by_scoped_id", "id_field": "/input/id", "domain": "acct"},
+                "direct_tool": {"name": "acct_update", "description": "Update account."}
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        blitz_manifest::synthetic_input_example(&composed_manifest.operations[0]).is_none(),
+        "must never copy adopter const/enum identifiers into synthetic examples"
+    );
+    let comp_svc = BlitzService::direct_builder(
+        composed_manifest,
+        handler,
+        RunLimits::default(),
+        Arc::new(g.clone()),
+    )
+    .with_action_executor(Arc::new(BogusUnknownExecutor))
+    .build();
+    let tools = comp_svc.tools_json_for_grant(&g);
+    let update_tool = tools.iter().find(|t| t["name"] == "acct_update").unwrap();
+    let branches = update_tool["inputSchema"]["oneOf"].as_array().unwrap();
+    for b in branches {
+        assert!(b["properties"]["operation"].is_object());
+        assert!(
+            b["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "operation")
+        );
+    }
+}
+
+#[cfg(feature = "rmcp")]
+#[tokio::test]
+async fn round2_rmcp_strict_transport_enforces_raw_byte_ingress_before_decode() {
+    use blitz_server::BlitzServer;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let handler = Arc::new(ConfigurableHandler::new(ReadBehavior::Ok(Output {
+        value: json!({"items": [], "count": 0}),
+        rows: 0,
+        bytes_read: 22,
+    })));
+    let g = grant("1", &["tenant:A"]);
+    let svc = BlitzService::direct_builder(
+        direct_manifest(),
+        handler,
+        RunLimits::default(),
+        Arc::new(g),
+    )
+    .build();
+    let server = BlitzServer::from_service(svc);
+
+    let (mut client_write, server_read) = tokio::io::duplex(2 << 20);
+    let (server_write, client_read) = tokio::io::duplex(2 << 20);
+    let server_task = tokio::spawn(async move {
+        let running = server
+            .serve_strict_io(server_read, server_write)
+            .await
+            .unwrap();
+        let _ = running.waiting().await;
+    });
+
+    let mut lines = BufReader::new(client_read).lines();
+
+    // Initialize rmcp handshake.
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    client_write
+        .write_all(format!("{init}\n").as_bytes())
+        .await
+        .unwrap();
+    client_write.flush().await.unwrap();
+    let init_reply: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(init_reply["id"], 1);
+    assert!(init_reply["result"]["capabilities"].is_object());
+
+    client_write
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+    client_write.flush().await.unwrap();
+
+    // 1. Duplicate key rejected BEFORE rmcp/serde_json decode!
+    let dup = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"items_list","arguments":{"limit":1,"limit":2}}}"#;
+    client_write
+        .write_all(format!("{dup}\n").as_bytes())
+        .await
+        .unwrap();
+    client_write.flush().await.unwrap();
+    let dup_reply: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(dup_reply["error"]["data"]["code"], "duplicate_key");
+
+    // 2. Negative zero preserved via raw_calls and rejected by strict ingress!
+    let neg_zero = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"items_list","arguments":{"limit":-0}}}"#;
+    client_write
+        .write_all(format!("{neg_zero}\n").as_bytes())
+        .await
+        .unwrap();
+    client_write.flush().await.unwrap();
+    let nz_reply: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(nz_reply["id"], 3);
+    assert_eq!(
+        nz_reply["result"]["structuredContent"]["error"]["code"],
+        "negative_zero"
+    );
+
+    // 3. Valid call after strict rejections still succeeds cleanly!
+    let ok_call = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"items_list","arguments":{"limit":5}}}"#;
+    client_write
+        .write_all(format!("{ok_call}\n").as_bytes())
+        .await
+        .unwrap();
+    client_write.flush().await.unwrap();
+    let ok_reply: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(ok_reply["id"], 4);
+    assert_eq!(ok_reply["result"]["isError"], false);
+
+    drop(client_write);
+    server_task.await.unwrap();
 }

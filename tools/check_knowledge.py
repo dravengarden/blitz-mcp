@@ -162,6 +162,14 @@ def check_skills(failures: list[str]) -> int:
     return len(skill_files)
 
 
+def _redact_path(rel_str: str) -> str:
+    """Redact any forbidden identifier appearing in a file path before printing to logs."""
+    redacted = rel_str
+    for _, regex in FORBIDDEN_PATTERNS:
+        redacted = regex.sub("[REDACTED]", redacted)
+    return redacted
+
+
 def check_hygiene(failures: list[str]) -> int:
     scanned = 0
     files: list[Path] = []
@@ -172,18 +180,31 @@ def check_hygiene(failures: list[str]) -> int:
             for p in sorted(target.rglob("*")):
                 if any(part in SCAN_SKIP_DIRS for part in p.parts):
                     continue
-                if p.is_file() and p.suffix in SCAN_EXTS:
+                if p.is_file() and not p.is_symlink():
                     files.append(p)
     for path in files:
         scanned += 1
-        rel = path.relative_to(ROOT)
-        text = path.read_text(encoding="utf-8", errors="replace")
+        rel_str = path.relative_to(ROOT).as_posix()
+        safe_rel = _redact_path(rel_str)
+        # Check filename/path itself for forbidden identifiers.
+        for label, regex in FORBIDDEN_PATTERNS:
+            if regex.search(rel_str):
+                failures.append(f"{safe_rel}: path hygiene violation ({label}) [REDACTED]")
+        raw = path.read_bytes()
+        if b"\x00" in raw:
+            failures.append(f"{safe_rel}: unexpected binary artifact in published scan root")
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            failures.append(f"{safe_rel}: non-UTF-8 artifact in published scan root")
+            continue
         for label, regex in FORBIDDEN_PATTERNS:
             m = regex.search(text)
             if m:
                 # Never echo matched secrets/identifiers verbatim into CI logs.
                 line_no = text.count("\n", 0, m.start()) + 1
-                failures.append(f"{rel}:{line_no}: hygiene violation ({label}) [REDACTED]")
+                failures.append(f"{safe_rel}:{line_no}: hygiene violation ({label}) [REDACTED]")
     return scanned
 
 

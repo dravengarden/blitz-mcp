@@ -30,7 +30,6 @@ use blitz_sandbox::broker::{
 };
 use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
 use blitz_server::BlitzServer;
-use rmcp::ServiceExt;
 use rusqlite::{Connection, OpenFlags, params_from_iter, types::Value as Sql};
 use serde_json::{Map, Value, json};
 
@@ -508,7 +507,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             scopes: vec![format!("tenant:{tenant}")],
         }),
     );
-    let service = server.serve(rmcp::transport::stdio()).await?;
+    let service = server.serve_strict_stdio().await?;
     service.waiting().await?;
     Ok(())
 }
