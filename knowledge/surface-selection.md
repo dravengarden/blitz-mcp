@@ -46,5 +46,7 @@ output-validation, and idempotency core.
 3. **Scope caveat**: External single-step crossover interpolations (~16 tools)
    apply to single-step tool selection only. Chain, pagination, and fan-out
    workloads have no single universal tool-count threshold because intermediate
-   payload size and loop count dominate. Measure with `tools/measure_surface.py`
-   and `eval/replay/runner.py` before committing to a surface.
+   payload size and loop count dominate. Measure with `tools/measure_surface.py`,
+   `eval/replay/runner.py`, and paired/in-situ A/B (`eval/native/ab_summary.py`,
+   `tools/insitu_ab.py`, `tools/decision_rule_ab_v1.py`) before committing to a
+   surface.

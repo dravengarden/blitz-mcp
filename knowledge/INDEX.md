@@ -25,3 +25,4 @@ index coverage, skill command references, and public-repo hygiene invariants.
 - [discovery-and-prompt-cache.md](discovery-and-prompt-cache.md) — Eliminating multi-hop serial `help` loops while preserving prompt-cache stability and multi-tenant isolation (`pattern`, `provisional`).
 - [schemas-and-examples.md](schemas-and-examples.md) — Strict-mode-safe schemas, runtime contract descriptions, and validated synthetic examples (`pattern`, `provisional`).
 - [anti-patterns.md](anti-patterns.md) — Recurring MCP surface, schema, and evaluation anti-patterns (`anti-pattern`, `provisional`).
+- [observation-and-ab-flywheel.md](observation-and-ab-flywheel.md) — Zero-leakage field observation, 0-token replay gates, session-unit in-situ A/B, and cluster-bootstrap `decision_rule_ab_v1` evaluation (`pattern`, `provisional`).

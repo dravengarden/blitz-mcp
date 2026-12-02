@@ -1,7 +1,7 @@
 # Blitz MCP Pragmatic Toolkit & Continuous Optimization Plan
 
-Status: **Revision 2 (post Astra Max design review `call-bf18ac03f9a5bd6598c53d4c`)**  
-Target branch: `next`
+Status: **Implemented (Phases 1A–3 shipped, 3 high-risk review rounds hardened)**  
+Target branch: `main`
 
 ---
 

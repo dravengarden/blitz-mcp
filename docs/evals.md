@@ -110,3 +110,14 @@ which happens anyway and therefore costs no additional model tokens.
   evaluation.
 - **Privacy**: field-observation rules apply (explicit session selection,
   local allowlisted extraction, no raw transcripts leaving the adopter).
+
+## Shipped Evaluation Tooling
+
+| Tool | Purpose |
+|---|---|
+| `python3 tools/measure_surface.py` | Zero-token wire byte measurement across `DirectOnly`, `Hybrid`, and `CodeAct` manifests. |
+| `python3 eval/replay/runner.py --split dev` | Zero-token synthetic trajectory replay with independent `EffectMonitor` and strict `dev` vs. `holdout` isolation. |
+| `python3 eval/native/run.py verify --case <ID> --direct-only` | Zero-model preflight comparing genuine zero-sandbox `DirectOnly` against the unchanged CodeAct control arm (`FS-01`, `FS-02`, `GH-01`, `WEB-01`). |
+| `python3 eval/native/ab_summary.py <records.jsonl...>` | Aggregates paired `eval/native` JSONLs with two-stage cluster bootstrap CIs and evaluates them via `decision_rule_ab_v1`. |
+| `python3 tools/decision_rule_ab_v1.py <experiment.json>` | Separately versioned two-arm A/B decision policy with immutable power/family floors (`diagnostic` guard and immediate `halt_safety`). |
+| `python3 tools/insitu_ab.py` | Session-unit interleaved production A/B assignment, resume deduplication, breach-first halting, and stratified reporting. |

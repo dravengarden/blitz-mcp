@@ -45,9 +45,10 @@ Official documentation for contributors, integrators, and operators running Blit
 ## Evals, Knowledge, Skills & Research
 
 - [Pragmatic Toolkit & Optimization Plan](plan-pragmatic-toolkit.md)
-- [Knowledge Base Index](../knowledge/INDEX.md) — Epistemic-tagged empirical findings (`surface-selection`, `turn-tax-and-payloads`, `discovery-and-prompt-cache`, `schemas-and-examples`, `anti-patterns`).
+- [Knowledge Base Index](../knowledge/INDEX.md) — Epistemic-tagged empirical findings (`surface-selection`, `turn-tax-and-payloads`, `discovery-and-prompt-cache`, `schemas-and-examples`, `anti-patterns`, `observation-and-ab-flywheel`).
 - [Diagnosis-First Agent Skills](../skills/blitz-diagnose/SKILL.md) (`blitz-diagnose`, `blitz-design`, `blitz-eval`, `blitz-distill`).
-- [Synthetic Replay Datasets](../eval/datasets/README.md) & zero-token replay harness (`eval/replay/runner.py`, `tools/decision_rule_ab_v1.py`, `tools/measure_surface.py`).
+- [Synthetic Replay Datasets](../eval/datasets/README.md) & zero-token replay / A/B harness (`eval/replay/runner.py`, `eval/native/ab_summary.py`, `tools/decision_rule_ab_v1.py`, `tools/measure_surface.py`).
+- Field Observation & In-Situ A/B Tools (`tools/blitz_observe.py`, `tools/parse_transcripts.py`, `tools/insitu_ab.py`, `tools/scaffold_case.py`).
 - [Roadmap & Version Policy](roadmap.md)
 - [Evals Toolbox](evals.md) & [P0 Harness](../eval/p0/README.md)
 - [Field Observation](field-observation.md)

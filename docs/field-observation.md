@@ -25,3 +25,18 @@
   become fixtures.
 - Adopters run this continuously in production; their configuration and data
   stay in their own environments.
+
+## Shipped Local Observation Tooling
+
+- **`tools/blitz_observe.py`**: Bounded-enum stdio JSON-RPC proxy wrapper for
+  any local MCP server. Emits method/tool-family/latency/byte/error buckets
+  with fixed-size digest correlation and bounded streaming I/O; drops raw
+  arguments, paths, search terms, and free-form error text before export.
+- **`tools/parse_transcripts.py`**: Local allowlisted transcript parsers for
+  Codex, Claude Code, and Antigravity sessions with explicit session-ID
+  selection, resume deduplication, and zero-leakage secret-injection tests.
+- **`tools/insitu_ab.py`**: Deterministic session-unit arm assignment (never
+  per-connection), breach-first safety scanning, and session-cluster reporting.
+- **`tools/scaffold_case.py`**: Scaffolds freshly authored synthetic dev/holdout
+  replay cases (never importing raw production transcripts) validated by
+  `python3 tools/check_knowledge.py`.

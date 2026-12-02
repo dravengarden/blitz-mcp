@@ -59,9 +59,10 @@ Every preset shares the **same** hardened core: raw-byte ingress validation befo
 
 ### Evidence-Driven Toolkit & Flywheel
 
-- **Provenance-tracked knowledge base**: [`knowledge/INDEX.md`](knowledge/INDEX.md) (validated via `python3 tools/check_knowledge.py`).
+- **Provenance-tracked knowledge base**: [`knowledge/INDEX.md`](knowledge/INDEX.md) (6 epistemic-tagged entries validated via `python3 tools/check_knowledge.py`).
 - **Diagnosis-first agent skills**: [`skills/blitz-diagnose`](skills/blitz-diagnose/SKILL.md), [`skills/blitz-design`](skills/blitz-design/SKILL.md), [`skills/blitz-eval`](skills/blitz-eval/SKILL.md), [`skills/blitz-distill`](skills/blitz-distill/SKILL.md).
-- **Zero-token surface & replay gates**: `python3 tools/measure_surface.py`, `python3 eval/replay/runner.py --split dev` (with independent `EffectMonitor` and strict dev/holdout split), and statistically guarded two-arm A/B evaluation (`python3 tools/decision_rule_ab_v1.py`).
+- **Zero-token surface & replay gates**: `python3 tools/measure_surface.py`, `python3 eval/replay/runner.py --split dev` (with independent `EffectMonitor` and strict dev/holdout split), and statistically guarded two-arm A/B evaluation (`python3 eval/native/ab_summary.py`, `python3 tools/decision_rule_ab_v1.py`).
+- **Local field observation & in-situ A/B**: bounded-enum stdio observer (`python3 tools/blitz_observe.py`), allowlisted local transcript parsers for Codex / Claude Code / Antigravity (`python3 tools/parse_transcripts.py`), session-unit interleaved A/B (`python3 tools/insitu_ab.py`), and synthetic case scaffolding (`python3 tools/scaffold_case.py`).
 
 ### Before vs. After
 
@@ -121,7 +122,27 @@ cargo run --bin blitz-gen -- examples/commerce/manifest.json --out examples/comm
 
 ### 2. Embed Blitz MCP in a Rust Server
 
-Add `blitz-mcp` to your `Cargo.toml` (or use `default-features = false` if you bring your own HTTP/Axum transport instead of `rmcp`):
+Choose **Zero-Sandbox `DirectOnly`** for compact APIs (`default-features = false` on `blitz-server`, no `workerd`/`bwrap`/`blitz-supervisor` required):
+
+```rust
+use std::sync::Arc;
+use blitz_server::{BlitzService, RunLimits, SurfaceConfig, SurfacePreset};
+
+let service = BlitzService::direct_builder(
+    manifest,
+    read_handler,
+    RunLimits::default(),
+    grant_provider,
+)
+.with_surface_preset(SurfacePreset::DirectOnly)
+.with_action_executor(action_executor)
+.with_receipt_store(receipt_store)
+.with_receipt_authorizer(receipt_authorizer)
+.build()?;
+// Serve over HTTP/stdio via `handle_jsonrpc_bytes` or `BlitzServer::from_service(service).serve_strict_stdio()`.
+```
+
+Or embed the full sandboxed **`CodeAct` / `Hybrid`** runtime (add `blitz-mcp` to your `Cargo.toml`, or use `default-features = false` if you bring your own HTTP/Axum transport instead of `rmcp`):
 
 ```rust
 use std::sync::Arc;
@@ -303,14 +324,21 @@ Browse the full **[Documentation Index](docs/INDEX.md)** or visit the **[Officia
 ## Development & Verification
 
 ```bash
-# Spec, schemas, and cross-language test vectors
+# Spec, schemas, knowledge base, hygiene, and cross-language test vectors
 python3 tools/check_spec.py
+python3 tools/check_knowledge.py
+python3 tools/measure_surface.py
 python3 -m unittest discover -s eval/p0
+python3 -m unittest discover -s eval/native -p "test_*.py"
+python3 -m unittest discover -s eval/replay -p "test_*.py"
+python3 -m unittest tools/test_phase3.py
 
-# Rust workspace (lints, unit tests, and full production sandbox E2E tests)
+# Rust workspace (lints, zero-sandbox build, unit tests, and full production sandbox E2E tests)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p blitz-server --no-default-features --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p blitz-server --no-default-features --locked
 XDG_RUNTIME_DIR="/run/user/$(id -u)" BLITZ_SANDBOX_TESTS=1 \
   nix develop -c cargo test --workspace --locked -- --test-threads=1
 

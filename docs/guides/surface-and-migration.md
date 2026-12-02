@@ -1,6 +1,16 @@
 # Surface Customization & Migration Guide
 
-Blitz MCP's `SurfaceConfig` lets you expose either the canonical lean 4-tool surface (`status`, `read`, `execute`, `receipt`) or a customized surface with tool prefixes, direct shortcut tools, and SDK resources for drop-in migration of existing MCP servers.
+Blitz MCP lets you compose the right tool surface for each MCP server on a single hardened core — from a **zero-sandbox `DirectOnly`** server for compact APIs (`<= 8` ops) to **`Hybrid`** shortcuts and full sandboxed **`CodeAct`** (`status`, `read`, `execute`, `receipt`).
+
+## Composable Presets (`SurfacePreset`)
+
+| Preset | Builder Entry | Sandbox Needed? | Exposed Surface |
+|---|---|---|---|
+| `SurfacePreset::DirectOnly` | `BlitzService::direct_builder(...)` (compiles with `blitz-server --no-default-features`) | **No** | Direct read/write tools + `receipt` (if writes enabled), optional `status`. Rejects `read`/`execute`. |
+| `SurfacePreset::Hybrid` | `BlitzService::builder(...)` | Yes (for `read`) | Hot `direct_tools` shortcuts alongside `read`, `execute`, `receipt`, `status`. |
+| `SurfacePreset::CodeAct` | `BlitzService::builder(...)` | Yes | Canonical lean `status`, `read`, `execute`, `receipt` (`<= 4 KiB` resident tools). |
+
+Every preset enforces the **same** security boundary: raw-byte JSON-RPC ingress (`handle_jsonrpc_bytes` / `BlitzServer::serve_strict_stdio`), live-grant per-operation discovery and target authorization, read budgets/deadlines, output validation, confirmation gates, and durable `OperationId` receipts (`FileReceiptStore` + `ReceiptAuthorizer`).
 
 ## `SurfaceConfig` Reference
 
@@ -47,13 +57,15 @@ instructions, including pointers from eligible direct shortcuts to their read
 help. Enable it when the client exposes the read tool to the model, and keep
 custom instructions focused on application-specific guidance.
 
-On the `next` branch, build with the `preview` feature and set
-`.with_exact_help(true)`. For example, `read({ help: "orders.get" })`
-returns that operation's signature and JSDoc, or its action contract with
-argument and result types. Top-level topics and valid nested namespace
-prefixes still return topic help. A reserved topic such as `index` uses the
-selector listed in the index, such as `index.`. Unknown qualified names return
-`invalid_help` with bounded suggestions from the same topic when available.
+Build with the `preview` feature and enable `.with_exact_help(true)` for
+exact operation selectors (e.g. `read({ help: "orders.get" })`), or
+`.with_multi_topic_help(true)` for bounded comma-batch queries
+(`help: "topicA,topicB"`, capped at 8 selectors with byte budget and `remaining`
+continuation) and `help: "search:<term>"`. All discovery entry points
+(`tools/list`, `help`, `sdk`, `resources/read`, `invalid_help` suggestions) are
+filtered through the caller's live `Grant` (`with_discovery_authorizer`), and
+shared multi-tenant servers only advertise explicitly declared `public_topics`
+in handshake `instructions`.
 
 ## Direct Shortcut Tools (`DirectTool`)
 
