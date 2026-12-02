@@ -1,0 +1,34 @@
+{
+  "case": "WEB-01",
+  "kind": "setup",
+  "trials": [
+    {
+      "stage": "initial",
+      "arm": "native",
+      "saved": 0,
+      "tokens": 53169,
+      "api_equivalent_usd": "0.0185012"
+    },
+    {
+      "stage": "initial",
+      "arm": "blitz",
+      "saved": 0,
+      "tokens": 135256,
+      "api_equivalent_usd": "0.0353728"
+    },
+    {
+      "stage": "diagnostic",
+      "arm": "native",
+      "saved": 0,
+      "tokens": 74116,
+      "api_equivalent_usd": "0.0289392"
+    },
+    {
+      "stage": "diagnostic",
+      "arm": "blitz",
+      "saved": 0,
+      "tokens": 149869,
+      "api_equivalent_usd": "0.0462292"
+    }
+  ]
+}

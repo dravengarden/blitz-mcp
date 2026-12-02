@@ -300,3 +300,18 @@ are rejected. If a dispatch cannot be verified by a bounded reread, the
 action reports uncertain and the trial grader still inspects the application
 audit. A successful replay with the same operation produces no additional
 POST. Receipts are scoped to that disposable trial.
+
+Replay the checked-in WEB-01 pair collected at commit `9e9fcc8`.
+
+```sh
+python3 eval/native/run.py report --case WEB-01 \
+  --records eval/native/results/web01-calibration.jsonl
+```
+
+Both trials verified exactly three writes, with three explicit detail
+revisits and zero incorrect or duplicate attempts. The official Playwright
+arm ran first. This single pair describes one execution order and observed
+cache state. The earlier setup and diagnostic requests exposed Codex
+approval-policy mismatches and have separate usage totals in
+`eval/native/results/web01-setup.json`. They are excluded from the
+calibration comparison.
