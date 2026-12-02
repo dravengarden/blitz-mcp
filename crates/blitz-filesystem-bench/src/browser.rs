@@ -74,11 +74,10 @@ fn page_rows(snapshot: &str) -> Result<Vec<Value>, &'static str> {
         return Err("backend_error");
     }
     cells
-        .chunks_exact(6)
-        .map(|row| {
-            let [id, region, category, age, approved, status] = row else {
-                return Err("backend_error");
-            };
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|[id, region, category, age, approved, status]| {
             let approved = match *approved {
                 "yes" => true,
                 "no" => false,

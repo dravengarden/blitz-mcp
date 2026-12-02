@@ -482,3 +482,52 @@ table and excluded from this matched-success comparison. These small-sample
 measurements combine the interface and discovery prompt changes. They
 establish fewer discovery calls in this run and cannot isolate those
 changes or establish a general CodeAct speed or cost advantage.
+
+### WEB-01 batch filtering and typed rows
+
+This follow-up runs three Blitz arms on the same task, model, browser and
+write grader. The guided control (`exact-help`) repeats the discovery-only
+prompt. `batch-guided` adds instructions to scan all three pages in one
+program, apply eligibility rules there, and return only candidate records.
+`structured-guided` receives the identical prompt and also exposes
+`queue.page`, which returns typed records from the same Playwright snapshot.
+The snapshot API, write contract and explicit detail revisits are available
+in all three arms. Preflight independently checks every typed row against
+the frozen fixture and exercises the same writes and rejection checks.
+
+Build with the preview feature as above, then run:
+
+```sh
+nix develop -c python3 eval/native/run.py verify --case WEB-01 --batch-filter
+nix develop -c python3 eval/native/run.py run --case WEB-01 --batch-filter \
+  --seed 45 --repeats 2 --max-trials 6 --max-total-tokens 1560000 \
+  --records web01-batch-filter.jsonl
+python3 eval/native/run.py report --case WEB-01 --batch-filter \
+  --records web01-batch-filter.jsonl
+```
+
+Program-result bytes count serialized results observed by the Codex client.
+They include its result envelope and are distinct from model token usage.
+The published records omit generated programs and do not count calls to an
+individual operation inside a program.
+
+The [live data](results/web01-batch-filter-live.jsonl) were collected at
+`5904e67` with GPT-6.2 Sol (medium), Codex 0.173.0, and the pinned browser.
+All six trials verified the expected three writes and three explicit revisits.
+The two rounds used different seeded arm orders. Replay the checked-in file
+with the report command above.
+
+| Arm | Verified | Model tokens per success | Usage updates (total) | MCP calls (total) | Program result bytes (total) | Median end-to-end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Discovery-only control | 2/2 | 83,059 | 11 | 22 | 37,640 | 22.07 s |
+| Batch-filter prompt | 2/2 | 102,332 | 14 | 14 | 7,362 | 34.94 s |
+| Same prompt, typed page API available | 2/2 | 132,177 | 18 | 20 | 12,496 | 33.16 s |
+
+The batch prompt cut observed program-result bytes by 80.4% compared with
+the control. The control also grouped the three initial page visits into
+a single program in both trials. The batch prompt reduced MCP calls further
+but increased observed model usage updates in both pairs. Adding the typed
+page API did not improve tokens per verified task in the aggregate. These
+results compare the offered interfaces; the trace does not verify whether
+the model selected the typed operation. The small trial count and sampled
+provider cache limit conclusions about cost and latency.
