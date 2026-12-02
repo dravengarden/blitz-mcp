@@ -352,3 +352,20 @@ observed MCP intervals includes the client and provider and is not a measured
 model-inference duration. Blitz's program elapsed time is available only
 when the result supplies it. No arguments, browser content, raw answer,
 absolute timestamps, or execution paths are exported.
+
+The checked-in profile and live run used commit `1c5ca43`.
+
+```sh
+python3 eval/native/run.py report --case WEB-01 --ablation \
+  --records eval/native/results/web01-ablation.jsonl
+```
+
+The scripted profile medians, excluding initialization, were 2.19 s for
+native, 2.75 s for canonical Blitz, 2.22 s for direct and 2.56 s for batch.
+All 12 scripted trials and all five live arms passed the same effect grader.
+In the live run, the help hint reduced observed help calls from three to
+one. Its first measured input was 17 tokens larger than canonical Blitz
+with the same task prompt. The direct arm issued 12 execute calls for
+three observed browser submissions. These are individual live results,
+with a fixed order and observed provider cache. They support investigation
+of the interface and agent behavior but no release threshold.
