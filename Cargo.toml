@@ -1,12 +1,24 @@
 [workspace]
 resolver = "3"
-members = ["crates/blitz-core", "crates/blitz-manifest", "crates/blitz-sandbox", "crates/blitz-server", "crates/blitz-commerce-demo"]
+members = [
+    "crates/blitz-core",
+    "crates/blitz-manifest",
+    "crates/blitz-sandbox",
+    "crates/blitz-server",
+    "crates/blitz-mcp",
+    "crates/blitz-commerce-demo",
+]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/dravengarden/blitz-mcp"
+homepage = "https://github.com/dravengarden/blitz-mcp"
+documentation = "https://docs.rs/blitz-mcp"
 rust-version = "1.95"
+keywords = ["mcp", "codeact", "sandbox", "ai", "agent"]
+categories = ["development-tools", "network-programming", "web-programming"]
 
 [workspace.lints.rust]
 # deny, not forbid: two audited, locally allowed exemptions in blitz-sandbox,

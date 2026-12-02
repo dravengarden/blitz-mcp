@@ -1,21 +1,10 @@
 # blitz-manifest
 
-Validation of Blitz operation manifests ([schema](../../spec/manifest.schema.json))
-and the single reference generator for program-facing artifacts.
+Canonical manifest parsing, validation, and program-facing code generation for Blitz MCP:
 
-- Enforces what JSON Schema cannot: every integer field has a declared
-  numeric grammar and no grammar entry is stale, manifests contain only
-  integer numbers (canonical hashing), the supported schema subset, valid and
-  non-reserved TypeScript names, and the v1 action contract (no confirmation,
-  long-running or external-effect actions; `idempotent_by_scoped_id` needs a
-  string `id_field`).
-- `revision` is `sha256:` over the RFC 8785 serialization of the manifest.
-- `declarations` renders `declare namespace api { ... }` for read operations
-  only; actions never become callable from programs.
-- `help` renders an index plus per-topic declarations and describe-only action
-  entries that the runtime filters by grant.
+- Validates `blitz.manifest/v1` documents against strict schema and numeric grammar (`int53`, `decimal_string`, `id_string`, `protocol_number`) rules.
+- Supports read operations, write operations with `ActionSpec` (`domain`, `staged`, `requires_confirmation`, `long_running`, `external_effects`), and `DirectTool` shortcut declarations.
+- Generates deterministic TypeScript declarations (`declarations`, `write_declarations`), combined `sdk_document` for MCP `resources/read`, and revisioned `help` payloads.
+- Ships the `blitz-gen` CLI (`blitz-gen manifest.json --out dir/ [--check]`).
 
-```bash
-cargo run --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce
-cargo run --bin blitz-gen -- examples/commerce/manifest.json --out examples/commerce --check
-```
+Part of [Blitz MCP](https://github.com/dravengarden/blitz-mcp).

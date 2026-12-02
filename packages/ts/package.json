@@ -1,0 +1,58 @@
+{
+  "name": "blitz-mcp",
+  "version": "0.1.0",
+  "description": "TypeScript/Node.js SDK for Blitz MCP: strict raw ingress & RFC 8785 digests, HMAC frame protocol, idempotent writes & receipts, and dual-era MCP client.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./ingress": {
+      "types": "./src/ingress.d.ts",
+      "import": "./src/ingress.js"
+    },
+    "./frame": {
+      "types": "./src/frame.d.ts",
+      "import": "./src/frame.js"
+    },
+    "./writes": {
+      "types": "./src/writes.d.ts",
+      "import": "./src/writes.js"
+    },
+    "./client": {
+      "types": "./src/client.d.ts",
+      "import": "./src/client.js"
+    }
+  },
+  "types": "./src/index.d.ts",
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "codeact",
+    "blitz-mcp",
+    "ai",
+    "agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dravengarden/blitz-mcp.git",
+    "directory": "packages/ts"
+  },
+  "homepage": "https://github.com/dravengarden/blitz-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/dravengarden/blitz-mcp/issues"
+  }
+}

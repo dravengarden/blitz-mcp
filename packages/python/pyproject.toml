@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blitz-mcp"
+version = "0.1.0"
+description = "Python SDK for Blitz MCP: strict raw JSON ingress & RFC 8785 digests, HMAC frame protocol, idempotent writes & receipts, and dual-era MCP client."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+keywords = ["mcp", "model-context-protocol", "codeact", "blitz-mcp", "ai", "agent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/dravengarden/blitz-mcp"
+Repository = "https://github.com/dravengarden/blitz-mcp"
+Documentation = "https://github.com/dravengarden/blitz-mcp/blob/main/docs/INDEX.md"
+Issues = "https://github.com/dravengarden/blitz-mcp/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+blitz_mcp = ["py.typed"]

@@ -1,0 +1,128 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run packaging checks without publishing"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Run full cross-language verification
+        run: |
+          python3 tools/check_spec.py
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          node --test packages/ts/test/*.test.mjs
+          PYTHONPATH=packages/python/src python3 -m unittest discover -s packages/python/tests -v
+          (cd sdk/go && go test -race ./...)
+
+  publish-crates:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.CARGO_REGISTRY_TOKEN != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Publish Rust crates in topological order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          for crate in blitz-core blitz-manifest blitz-sandbox blitz-server blitz-mcp; do
+            cargo publish -p "$crate" --locked
+            sleep 20
+          done
+
+  publish-npm:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.NPM_TOKEN != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Publish blitz-mcp to npm with provenance
+        working-directory: packages/ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance
+
+  publish-pypi:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/blitz-mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        working-directory: packages/python
+        run: |
+          python3 -m pip install --upgrade build
+          python3 -m build
+      - name: Publish to PyPI via OIDC Trusted Publisher
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/python/dist/
+
+  release-binaries:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain + musl target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build static blitz-supervisor and blitz-gen
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p blitz-sandbox --bin blitz-supervisor
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p blitz-manifest --bin blitz-gen
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/blitz-supervisor dist/blitz-supervisor-linux-x86_64
+          cp target/x86_64-unknown-linux-musl/release/blitz-gen dist/blitz-gen-linux-x86_64
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "Blitz MCP ${GITHUB_REF_NAME}" \
+            --generate-notes

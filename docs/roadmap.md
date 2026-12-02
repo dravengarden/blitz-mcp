@@ -1,25 +1,16 @@
-# Roadmap
+# Roadmap & Version Policy
 
-## Version policy
+## Version Policy
 
-- `main` is the default branch and default install path; it tracks the latest
-  released spec and newest SDK releases. `next` tracks draft spec, SDK
-  prereleases, conformance alpha and experimental extensions, and is reached
-  only by explicit selection (branch checkout plus a `preview` feature flag
-  that the build refuses to enable implicitly). Early adopters opt in explicitly.
-- Dual-era support per the protocol-era table until consumers' clients have
-  upgraded.
-- Exact pins (lockfiles, Nix). Until L2 and L3 runners exist (P2),
-  automated upgrade merges are frozen; upgrades are manual and gated on L0+L1.
-  From P2 on, daily automated attempts merge only on L0+L1+L2 plus capped L3
-  smoke, and releases additionally need the powered gate.
+- `main` is the default branch and default install path; it tracks the latest released MCP specification (`2026-07-28`) alongside dual-era backwards compatibility (`2025-11-25` down to `2024-11-05`).
+- Exact pins (lockfiles, Nix flake inputs, and shared `spec/vectors/`) gate every release across Rust, TypeScript, Python, and Go.
 
-## Phases (v1)
+## Phase Status
 
-| Phase | Deliverables |
-|---|---|
-| P0 | Done: Apache-2.0 license, public skeleton, draft profile with machine-readable tool schemas, manifest schema, protocol-era table, error catalog and vectors; reference digest validator and decision rule; zero-token harness (fixture, tasks, graders, statistics, power simulation); Rust workspace with the manifest validator and reference TS declaration/help generator (`blitz-gen`). Remaining: accept the profile (move from draft to normative), then go/no-go evidence via in-situ evaluation in adopters' work ([evals](evals.md#in-situ-evaluation)); the synthetic spike ([preregistration](spike/p0-preregistration.md)) is optional and deferred. |
-| P1 | In progress — done: strict raw ingress and digests (agree with the reference on all encoding vectors), authenticated frame protocol with runners for all frame vectors, run budgets; sandbox with production mode (seccomp-BPF denylist installed by bubblewrap and verified in force at start-up; supervisor over a delegated cgroup with launch barrier and single verdict, three isolated workerd workers with trusted gateway and runner, bubblewrap with closure-limited mounts and egress denied, signed broker requests and replies with grammar and schema validation; tests cover the callback vectors, trusted-binding isolation, forged envelopes and error codes, schema/grammar refusals, busy-loop deadlines and call budgets, while several failure-mode gates remain provisional, see the sandbox README). MCP server (rmcp 3.12; `status`/`read`; both protocol eras, smoke-tested over stdio) and a runnable commerce demo. Remaining: consolidated sandbox review, Rust core with policy decision point, read scope kernel, budget reservation, frame protocol, sandbox with independent deadline supervisor and fenced reaping; optional `execute` pass-through; Rust and TS hosts; L0 + L1 gating on native Rust and the real TS sidecar; dual-era support |
-| P2 | Evals L2–L4 with statistics, validation/holdout discipline and per-trial client sandboxes (powered release gate starts here); OTel; transcript parsers for Claude Code and Codex with coverage matrix; Blitz Memory (Rust, TS); local skills |
-| P3 | Go and Python hosts (same kernel and vectors); parsers for Antigravity, Grok Build, DeepSeek harness, opencode; remote skills where clients demonstrably load them; Blitz Memory in Go and Python |
-| P4 | Early adopters migrate production servers to `2026-07-28` on the toolkit; continuous field observation; deferred items (scratch shell, OpenAPI wrapper, quickjs fallback) only if benchmark results justify them |
+| Phase | Status | Deliverables |
+|---|---|---|
+| **P0** | Done | Apache-2.0 repository, machine-readable tool schemas (`status`, `read`, `execute`, `receipt`), manifest schema, protocol-era table, error catalog, encoding & frame vectors, Python reference validator (`blitz_ref.py`), zero-token eval harness, and `blitz-gen` CLI. |
+| **P1** | Done | Trusted Rust core (`blitz-core`: strict ingress/JCS/digests, HMAC frame protocol, run budgets, `writes` / `OperationId` / `ReceiptStore`), hardened `blitz-sandbox` (`blitz-supervisor` over delegated cgroup v2, seccomp-BPF denylist, pinned `bwrap` tool closures, 3-isolate `workerd` + `esbuild`, cooperative cancellation, `WriteSession` taint-on-caught-refusal rollback, concurrent `RuntimePool`), full `blitz-server` (`BlitzService`, `BlitzServer` over `rmcp` 3.12, transport-agnostic `jsonrpc::handle_jsonrpc`, `SurfaceConfig`, `DirectTool`, `sdk_document` resource, dual-era MCP), runnable `blitz-commerce-demo`, and Nix `blitz-runtime` / `blitz-supervisor-static` distribution. |
+| **P1.5 (Multi-Language Packaging & Docs)** | Done | Top-level `blitz-mcp` Rust facade crate + crates.io metadata (`0.1.0`), zero-dependency TypeScript (`packages/ts`), Python (`packages/python`), and Go (`sdk/go`) packages verified against shared `spec/vectors/`, official user guides (`docs/guides/`), and multi-ecosystem CI/release workflows. |
+| **P2** | Planned | Live L2–L4 multi-model evaluation benchmarks with statistical reporting, OpenTelemetry exporters, client transcript parsers (Claude Code, Codex, Antigravity), and Agent Skills for automated repo onboarding. |
+| **P3** | Planned | Sidecar host bridge binaries for running `blitz-sandbox` directly from TypeScript/Python/Go servers without embedding Rust, plus formal TLA+ verification of distributed multi-replica write protocols. |

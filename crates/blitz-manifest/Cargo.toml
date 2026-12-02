@@ -1,11 +1,17 @@
 [package]
 name = "blitz-manifest"
-version = "0.0.1"
-description = "Blitz operation manifest validation and program-facing declaration/help generation"
+version.workspace = true
+description = "Blitz MCP operation manifest validator and TypeScript declaration/help/SDK generator (blitz-gen)"
+readme = "README.md"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/blitz-manifest"
 rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+exclude = ["tests/**"]
 
 [dependencies]
 serde_json = "1"

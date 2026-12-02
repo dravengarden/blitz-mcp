@@ -1,7 +1,8 @@
 [package]
 name = "blitz-commerce-demo"
-version = "0.0.1"
+version.workspace = true
 description = "Demo Blitz MCP server over the synthetic commerce fixture (read-only, tenant-scoped)"
+readme = "README.md"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -9,10 +10,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-blitz-core = { path = "../blitz-core" }
-blitz-manifest = { path = "../blitz-manifest" }
-blitz-sandbox = { path = "../blitz-sandbox" }
-blitz-server = { path = "../blitz-server" }
+blitz-core = { version = "0.1.0", path = "../blitz-core" }
+blitz-manifest = { version = "0.1.0", path = "../blitz-manifest" }
+blitz-sandbox = { version = "0.1.0", path = "../blitz-sandbox" }
+blitz-server = { version = "0.1.0", path = "../blitz-server" }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 serde_json = "1"

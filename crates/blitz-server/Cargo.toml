@@ -1,20 +1,26 @@
 [package]
 name = "blitz-server"
-version = "0.0.1"
-description = "Blitz MCP server: lean read profile over rmcp or custom transports"
+version.workspace = true
+description = "Blitz MCP server: full CodeAct read/execute/receipt surface, direct tools, SDK resources, and dual-era MCP over rmcp or custom transports"
+readme = "README.md"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/blitz-server"
 rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+exclude = ["tests/**"]
 
 [features]
 default = ["rmcp"]
 rmcp = ["dep:rmcp", "dep:tokio"]
 
 [dependencies]
-blitz-core = { path = "../blitz-core" }
-blitz-manifest = { path = "../blitz-manifest" }
-blitz-sandbox = { path = "../blitz-sandbox" }
+blitz-core = { version = "0.1.0", path = "../blitz-core" }
+blitz-manifest = { version = "0.1.0", path = "../blitz-manifest" }
+blitz-sandbox = { version = "0.1.0", path = "../blitz-sandbox" }
 rmcp = { version = "3.12", features = ["server", "transport-io"], optional = true }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync"], optional = true }

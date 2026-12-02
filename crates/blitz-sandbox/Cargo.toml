@@ -1,15 +1,21 @@
 [package]
 name = "blitz-sandbox"
-version = "0.0.1"
-description = "Blitz program sandbox: supervisor, workerd runtime and broker"
+version.workspace = true
+description = "Blitz MCP hardened CodeAct sandbox: cgroup v2 supervisor, 3-isolate workerd runtime in bubblewrap, seccomp-BPF denylist, HMAC broker, and concurrent pool"
+readme = "README.md"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/blitz-sandbox"
 rust-version.workspace = true
+keywords.workspace = true
+categories.workspace = true
+exclude = ["tests/**"]
 
 [dependencies]
-blitz-core = { path = "../blitz-core" }
-blitz-manifest = { path = "../blitz-manifest" }
+blitz-core = { version = "0.1.0", path = "../blitz-core" }
+blitz-manifest = { version = "0.1.0", path = "../blitz-manifest" }
 serde_json = "1"
 rustix = { version = "1.1", features = ["fs", "process", "time", "stdio", "thread"] }
 libc = "0.2"
