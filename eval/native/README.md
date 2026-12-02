@@ -22,15 +22,17 @@ verified outcome, actual tool counts, model tokens and end-to-end time.
 
 ## FS-01 prompt
 
-Using only the configured Filesystem MCP, audit renewal controls as of
-2026-06-15. For each vendor, return the effective notice period in days,
+<!-- FS-01 prompt -->
+Using only the configured benchmark MCP, audit renewal controls as of
+2026-06-15. The fixture root is /fixture. For each vendor, return the effective notice period in days,
 approval owner, and exact fixture-relative file and section supporting each
 field. Treat signed amendments as effective on their stated dates. List the
 excluded drafts or future amendments. Read only. Return JSON with a
 `vendors` array containing `vendor`, `notice_days`, `notice_file`,
 `notice_section`, `approval_owner`, `approval_file` and `approval_section`.
 Use section identifiers such as `§4`. Return an `excluded` array containing
-`file` and `reason` (`draft` or `future_effective_date`).
+`file` and `reason` (`draft` or `future_effective_date`). Return one JSON object.
+<!-- FS-01 prompt -->
 
 Expose only the files directory. The grader and expected results stay outside
 the model's fixture. Enable only directory listing, file search and read tools.
@@ -86,3 +88,46 @@ token usage separately. Keep shared account identifiers, credentials, local
 paths and raw transcripts out of public benchmark artifacts.
 
 [Official GPT-6.2 Sol rates](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+
+## Run FS-01 on Linux x86-64
+
+Use Node.js 24, npm, Python 3.10+, Nix, and user namespaces for bubblewrap.
+The Blitz runtime also requires a working user systemd with cgroup delegation.
+Use a terminal with Codex CLI 0.173.0 and a working ChatGPT login for live
+runs. The zero-model check and offline report work without login.
+
+```sh
+npm ci --prefix eval/native/upstream --ignore-scripts
+nix develop -c cargo build --locked -p blitz-filesystem-bench -p blitz-sandbox \
+  --bin blitz-filesystem-bench --bin blitz-supervisor
+nix develop -c python3 eval/native/run.py verify
+nix develop -c python3 eval/native/run.py run --seed 42 --records fs01.jsonl
+python3 eval/native/run.py report --records fs01.jsonl
+```
+
+The native arm exposes `directory_tree` and `read_multiple_files`. The Blitz
+arm exposes `read`, including its normal help, with `fixture.list` and
+`fixture.read` operations. Both see the same six UTF-8 documents under
+`/fixture`. Bubblewrap mounts the native fixture read-only and removes its
+network access. Blitz snapshots a bounded path-to-text map and its guest
+can only invoke the permitted broker operations. Negative preflight
+checks verify that requests outside the root are denied. The Codex trial
+uses an empty ephemeral working directory, disables shell and web search,
+and checks the MCP inventory. The grader runs in the parent and answer text
+is discarded after grading. An observed off-arm call counts as a failure.
+
+The runner writes one schema-1 JSON object per arm. It records reproducibility
+settings, outcome, counts and usage without account details, absolute paths,
+answers or raw tool payloads. The seed determines arm order. Cache reads are
+observed and reported, since a new thread alone does not demonstrate a cold
+provider cache. The model-request limit is checked against observed usage
+updates. The wall-time limit is enforced locally, and outstanding request
+usage after a timeout may be unknown. The Standard-rate equivalent is a
+pricing scenario for subscriptions and covers completed trials with
+reconciled short-context usage and no cache writes. Reports preserve missing
+usage and include failures in started-trial denominators.
+
+FS-01 is calibration. The earlier standalone native run used a different
+tool allowlist and is outside this paired dataset. GH-01 and MULTI-01 require
+a frozen synthetic GitHub-compatible backend before they qualify. WEB-01
+requires a pinned local application and a state-reset grader.

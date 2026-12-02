@@ -44,6 +44,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitz-filesystem-bench"
+version = "0.1.0"
+dependencies = [
+ "blitz-core",
+ "blitz-manifest",
+ "blitz-sandbox",
+ "blitz-server",
+ "rmcp",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "blitz-manifest"
 version = "0.1.0"
 dependencies = [

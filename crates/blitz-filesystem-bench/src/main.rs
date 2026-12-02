@@ -1,0 +1,142 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use blitz_core::ingress::{Canon, to_json};
+use blitz_sandbox::broker::{
+    CallContext, Grant, Handler, HandlerError, Output, Refusal, Scope, Settlement,
+};
+use blitz_sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
+use blitz_server::BlitzServer;
+use rmcp::ServiceExt;
+use serde_json::json;
+
+const SCOPE: &str = "benchmark:fixture";
+const PREFIX: &str = "/fixture/";
+
+struct Fixture {
+    files: BTreeMap<String, String>,
+}
+
+fn failure(code: &str) -> HandlerError {
+    HandlerError {
+        code: code.into(),
+        settlement: Settlement::Done { rows: 0, bytes: 0 },
+    }
+}
+
+impl Handler for Fixture {
+    fn authorize(
+        &self,
+        grant: &Grant,
+        operation: &str,
+        _: &Canon,
+        _: Instant,
+    ) -> Result<Scope, Refusal> {
+        if !matches!(operation, "fixture.list" | "fixture.read")
+            || !grant.scopes.iter().any(|scope| scope == SCOPE)
+        {
+            return Err(Refusal::PermissionDenied);
+        }
+        Ok(Scope {
+            scopes: vec![SCOPE.into()],
+        })
+    }
+
+    fn call(
+        &self,
+        operation: &str,
+        arguments: &Canon,
+        ctx: &CallContext,
+    ) -> Result<Output, HandlerError> {
+        if !ctx.scope.scopes.iter().any(|scope| scope == SCOPE) {
+            return Err(failure("permission_denied"));
+        }
+        let arguments = to_json(arguments);
+        let value = match operation {
+            "fixture.list" => json!(self.files.keys().collect::<Vec<_>>()),
+            "fixture.read" => {
+                let paths = arguments["paths"]
+                    .as_array()
+                    .ok_or_else(|| failure("invalid_argument"))?;
+                let entries = paths
+                    .iter()
+                    .map(|path| {
+                        let path = path.as_str().ok_or_else(|| failure("invalid_argument"))?;
+                        let content = self.files.get(path).ok_or_else(|| failure("not_found"))?;
+                        Ok(json!({"path": path, "content": content}))
+                    })
+                    .collect::<Result<Vec<_>, HandlerError>>()?;
+                json!(entries)
+            }
+            _ => return Err(failure("permission_denied")),
+        };
+        let bytes = serde_json::to_vec(&value)
+            .map_err(|_| failure("internal_error"))?
+            .len() as u64;
+        let rows = value.as_array().map_or(0, |items| items.len() as u64);
+        if rows > ctx.max_rows || bytes > ctx.max_bytes {
+            return Err(failure("result_too_large"));
+        }
+        Ok(Output {
+            value,
+            rows,
+            bytes_read: bytes,
+        })
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let snapshot = PathBuf::from(args.next().ok_or("fixture snapshot is required")?);
+    let root = PathBuf::from(args.next().ok_or("runtime root is required")?);
+    if args.next().is_some() {
+        return Err("unexpected argument".into());
+    }
+    let raw = std::fs::read(snapshot)?;
+    if raw.len() > 16_384 {
+        return Err("fixture snapshot exceeds 16 KiB".into());
+    }
+    let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
+    if files.len() > 32
+        || files.keys().any(|path| {
+            path.strip_prefix(PREFIX).is_none_or(|relative| {
+                relative
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+            })
+        })
+    {
+        return Err("invalid fixture snapshot paths".into());
+    }
+    let manifest = blitz_manifest::parse(include_bytes!("../manifest.json"))
+        .map_err(|error| format!("invalid manifest: {error:?}"))?;
+    let mut tools = Tools::from_env().ok_or("Blitz runtime tools are required")?;
+    let supervisor = std::env::current_exe()?.with_file_name("blitz-supervisor");
+    if supervisor.is_file() {
+        tools.supervisor = supervisor;
+    }
+    let runtime =
+        tokio::task::spawn_blocking(move || Runtime::start(tools, &root, Mode::Dev)).await??;
+    let server = BlitzServer::new(
+        manifest,
+        runtime,
+        Arc::new(Fixture { files }),
+        RunLimits::default(),
+        Arc::new(Grant {
+            session: "benchmark-stdio".into(),
+            revision: "1".into(),
+            scopes: vec![SCOPE.into()],
+        }),
+    );
+    server
+        .serve(rmcp::transport::stdio())
+        .await?
+        .waiting()
+        .await?;
+    Ok(())
+}

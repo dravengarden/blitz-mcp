@@ -7,6 +7,7 @@ members = [
     "crates/blitz-server",
     "crates/blitz-mcp",
     "crates/blitz-commerce-demo",
+    "crates/blitz-filesystem-bench",
 ]
 
 [workspace.package]
