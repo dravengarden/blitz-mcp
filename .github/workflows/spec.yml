@@ -15,10 +15,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check spec and vectors
         run: python3 tools/check_spec.py
+      - name: Check knowledge base, skills, and public-repo hygiene
+        run: python3 tools/check_knowledge.py
+      - name: Measure per-preset wire surface determinism
+        run: python3 tools/measure_surface.py >/dev/null
       - name: P0 harness tests (zero model tokens)
         run: python3 -m unittest discover -s eval/p0
       - name: Native benchmark grader and reporting tests (zero model tokens)
         run: python3 -m unittest discover -s eval/native
+      - name: Synthetic replay harness unit tests (zero model tokens)
+        run: python3 -m unittest discover -s eval/replay -v
+      - name: Observation, transcript parser, and in-situ A/B tests
+        run: python3 -m unittest tools/test_phase3.py -v
 
   rust:
     runs-on: ubuntu-24.04
@@ -30,8 +38,13 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p blitz-mcp --no-default-features --all-targets --locked -- -D warnings
+          cargo clippy -p blitz-server -p blitz-mcp --no-default-features --all-targets --locked -- -D warnings
           cargo test --workspace --locked
+      - name: Zero-sandbox DirectOnly build and tests
+        run: |
+          cargo test --locked -p blitz-server --no-default-features
+          cargo test --locked -p blitz-server --no-default-features --features rmcp
+          cargo check --locked -p blitz-mcp --no-default-features
       - name: Preview help
         run: cargo test --locked -p blitz-server -p blitz-mcp --features preview
       - name: Generated examples are current

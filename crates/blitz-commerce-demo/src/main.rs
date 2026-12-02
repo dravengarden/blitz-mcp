@@ -585,8 +585,7 @@ mod tests {
                 &args(&[("id", Canon::Str("o1".into()))]),
                 &ctx(),
             )
-            .err()
-            .expect("second statement fails");
+            .expect_err("second statement fails");
         assert_eq!(e.code, "backend_error");
         match e.settlement {
             Settlement::Done { rows, bytes } => assert!(rows == 1 && bytes > 0),
@@ -598,8 +597,7 @@ mod tests {
         ));
         let e = c
             .call("orders.find", &args(&[]), &ctx())
-            .err()
-            .expect("conversion fails");
+            .expect_err("conversion fails");
         assert_eq!(e.code, "backend_error");
         match e.settlement {
             Settlement::Done { rows, bytes } => assert!(rows == 2 && bytes > 40, "{rows} {bytes}"),
@@ -626,8 +624,7 @@ mod tests {
         small.max_bytes = 1000;
         let e = c
             .call("orders.find", &args(&[]), &small)
-            .err()
-            .expect("overrun");
+            .expect_err("overrun");
         let (code, rows, bytes) = done(e);
         assert_eq!((code.as_str(), rows), ("result_too_large", 1));
         assert!(bytes > 10_000, "{bytes}");
@@ -638,8 +635,7 @@ mod tests {
         ));
         let (code, rows, bytes) = done(
             c.call("orders.find", &args(&[]), &ctx())
-                .err()
-                .expect("conversion fails"),
+                .expect_err("conversion fails"),
         );
         assert_eq!((code.as_str(), rows), ("backend_error", 1));
         assert!(bytes > 10_000, "{bytes}");
