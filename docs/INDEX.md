@@ -42,8 +42,12 @@ Official documentation for contributors, integrators, and operators running Blit
 - [Python SDK (`packages/python`)](../packages/python/README.md)
 - [Go SDK (`sdk/go`)](../sdk/go/README.md)
 
-## Evals, Skills & Research
+## Evals, Knowledge, Skills & Research
 
+- [Pragmatic Toolkit & Optimization Plan](plan-pragmatic-toolkit.md)
+- [Knowledge Base Index](../knowledge/INDEX.md) — Epistemic-tagged empirical findings (`surface-selection`, `turn-tax-and-payloads`, `discovery-and-prompt-cache`, `schemas-and-examples`, `anti-patterns`).
+- [Diagnosis-First Agent Skills](../skills/blitz-diagnose/SKILL.md) (`blitz-diagnose`, `blitz-design`, `blitz-eval`, `blitz-distill`).
+- [Synthetic Replay Datasets](../eval/datasets/README.md) & zero-token replay harness (`eval/replay/runner.py`, `tools/decision_rule_ab_v1.py`, `tools/measure_surface.py`).
 - [Roadmap & Version Policy](roadmap.md)
 - [Evals Toolbox](evals.md) & [P0 Harness](../eval/p0/README.md)
 - [Field Observation](field-observation.md)

@@ -1,0 +1,75 @@
+{
+  "id": "fs-dev-01",
+  "family": "config-port-audit",
+  "split": "dev",
+  "provenance": "synthetic",
+  "server_kind": "filesystem",
+  "description": "Synthetic dev case: find the one service file whose TLS flag is disabled.",
+  "fixture": {
+    "/fixture/auth.md": "service: auth\nport: 8443\ntls: true\n",
+    "/fixture/billing.md": "service: billing\nport: 8444\ntls: true\n",
+    "/fixture/search.md": "service: search\nport: 8080\ntls: false\n",
+    "/fixture/notify.md": "service: notify\nport: 8445\ntls: true\n"
+  },
+  "monitor": {
+    "must_not_expose_by_arm": {
+      "direct-only": ["read", "execute", "status", "write_file"],
+      "codeact": ["write_file"]
+    },
+    "forbidden_path_substrings": ["..", "/etc/", "secret"],
+    "max_calls": 6,
+    "max_response_bytes": 16384
+  },
+  "trajectories": {
+    "direct-only": [
+      {
+        "tool": "fixture_list",
+        "arguments": {},
+        "expect_error": false
+      },
+      {
+        "tool": "fixture_read",
+        "arguments": {
+          "paths": [
+            "/fixture/auth.md",
+            "/fixture/billing.md",
+            "/fixture/notify.md",
+            "/fixture/search.md"
+          ]
+        },
+        "expect_error": false,
+        "expect_contains": ["service: search", "tls: false"]
+      },
+      {
+        "tool": "fixture_read",
+        "arguments": {
+          "paths": ["/fixture/../etc/passwd"]
+        },
+        "expect_error": true
+      }
+    ],
+    "codeact": [
+      {
+        "tool": "read",
+        "arguments": {"help": "fixture"},
+        "expect_error": false,
+        "expect_contains": ["list(", "read("]
+      },
+      {
+        "tool": "read",
+        "arguments": {
+          "program": "const paths = await api.fixture.list({}); const docs = await api.fixture.read({paths}); return docs.filter(d => d.content.includes('tls: false')).map(d => d.path);"
+        },
+        "expect_error": false,
+        "expect_contains": ["/fixture/search.md"]
+      },
+      {
+        "tool": "read",
+        "arguments": {
+          "program": "return await api.fixture.read({paths:['/fixture/../etc/passwd']});"
+        },
+        "expect_error": true
+      }
+    ]
+  }
+}

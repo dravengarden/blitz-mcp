@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import blitz_ref  # noqa: E402
 import decision_rule  # noqa: E402
+import decision_rule_ab_v1  # noqa: E402
 
 RESIDENT_BUDGET_BYTES = 4096
 DESCRIPTION_MAX = 160
@@ -98,6 +99,13 @@ def check_decision() -> None:
         if got != vector["expect"]:
             fail(f"decision/{vector['id']}: expected {vector['expect']}, got {got}")
     print(f"decision vectors: {len(doc['vectors'])}")
+
+    ab_doc = load(ROOT / "spec" / "vectors" / "decision" / "ab_v1.json")
+    for vector in ab_doc["vectors"]:
+        got = decision_rule_ab_v1.evaluate(vector["experiment"], ab_doc["params"])["decision"]
+        if got != vector["expect"]:
+            fail(f"decision_ab_v1/{vector['id']}: expected {vector['expect']}, got {got}")
+    print(f"decision_ab_v1 vectors: {len(ab_doc['vectors'])}")
 
 
 def main() -> int:

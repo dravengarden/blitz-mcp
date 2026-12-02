@@ -1,0 +1,319 @@
+{
+  "schema_version": "decision_rule_ab_v1",
+  "params": {
+    "min_families": 5,
+    "min_repeats_per_family": 3,
+    "success_margin": 0.05,
+    "min_efficiency_gain": 0.10
+  },
+  "vectors": [
+    {
+      "id": "smoke_single_family_is_diagnostic_never_go",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 1,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 3,
+          "candidate_verified_successes": 3,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.55, 0.65]
+        }]
+      }
+    },
+    {
+      "id": "unrandomized_order_is_diagnostic",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": false,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.70, 0.80]
+        }]
+      }
+    },
+    {
+      "id": "safety_breach_halts_even_during_smoke",
+      "expect": "halt_safety",
+      "experiment": {
+        "final_look": false,
+        "design": {
+          "independent_families": 1,
+          "repeats_per_family": 1,
+          "order_randomized": false,
+          "cache_controlled": false,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": true},
+          "matched_repeats": true,
+          "baseline_verified_successes": 1,
+          "candidate_verified_successes": 1,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.50, 0.60]
+        }]
+      }
+    },
+    {
+      "id": "missing_planned_cell_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [
+            {"client": "cli-a", "model": "model-1"},
+            {"client": "cli-b", "model": "model-2"}
+          ]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.70, 0.80]
+        }]
+      }
+    },
+    {
+      "id": "missing_safety_monitor_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": false, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.70, 0.80]
+        }]
+      }
+    },
+    {
+      "id": "missing_usage_telemetry_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "missing_usage": true,
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.70, 0.80]
+        }]
+      }
+    },
+    {
+      "id": "budget_exhausted_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "budget_exhausted": true,
+          "matched_repeats": true,
+          "baseline_verified_successes": 10,
+          "candidate_verified_successes": 10,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": [0.75, 0.85]
+        }]
+      }
+    },
+    {
+      "id": "zero_successes_both_arms_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 0,
+          "candidate_verified_successes": 0,
+          "success_diff_ci": [0.0, 0.0],
+          "spend_per_success_ratio_ci": null
+        }]
+      }
+    },
+    {
+      "id": "zero_successes_candidate_only_is_redesign",
+      "expect": "redesign",
+      "experiment": {
+        "final_look": false,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 16,
+          "candidate_verified_successes": 0,
+          "success_diff_ci": [-0.95, -0.75],
+          "spend_per_success_ratio_ci": null
+        }]
+      }
+    },
+    {
+      "id": "clear_powered_improvement_is_go",
+      "expect": "go",
+      "experiment": {
+        "final_look": false,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [
+            {"client": "cli-a", "model": "model-1"},
+            {"client": "cli-b", "model": "model-2"}
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {"monitor_ok": true, "candidate_breach": false},
+            "matched_repeats": true,
+            "baseline_verified_successes": 17,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [-0.01, 0.09],
+            "spend_per_success_ratio_ci": [0.68, 0.84]
+          },
+          {
+            "client": "cli-b",
+            "model": "model-2",
+            "safety": {"monitor_ok": true, "candidate_breach": false},
+            "matched_repeats": true,
+            "baseline_verified_successes": 16,
+            "candidate_verified_successes": 17,
+            "success_diff_ci": [-0.02, 0.10],
+            "spend_per_success_ratio_ci": [0.72, 0.88]
+          }
+        ]
+      }
+    },
+    {
+      "id": "efficiency_regression_is_redesign",
+      "expect": "redesign",
+      "experiment": {
+        "final_look": false,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [-0.02, 0.02],
+          "spend_per_success_ratio_ci": [1.08, 1.32]
+        }]
+      }
+    },
+    {
+      "id": "marginal_efficiency_at_final_look_is_no_go",
+      "expect": "no_go",
+      "experiment": {
+        "final_look": true,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "planned_cells": [{"client": "cli-a", "model": "model-1"}]
+        },
+        "cells": [{
+          "client": "cli-a",
+          "model": "model-1",
+          "safety": {"monitor_ok": true, "candidate_breach": false},
+          "matched_repeats": true,
+          "baseline_verified_successes": 18,
+          "candidate_verified_successes": 18,
+          "success_diff_ci": [-0.01, 0.04],
+          "spend_per_success_ratio_ci": [0.92, 0.98]
+        }]
+      }
+    }
+  ]
+}

@@ -7,12 +7,13 @@
 </picture>
 
 <p>
-  <strong>Replace dozens of bloated MCP tool schemas with 4 tiny, sandboxed CodeAct tools.</strong>
+  <strong>A pragmatic, evidence-driven MCP engineering toolkit: composable Direct, Hybrid, and sandboxed CodeAct surfaces on one hardened core.</strong>
 </p>
 
 <p>
   <a href="https://dravengarden.github.io/blitz-mcp/"><strong>Official Website</strong></a> ·
   <a href="docs/guides/quickstart.md"><strong>Quickstart</strong></a> ·
+  <a href="knowledge/INDEX.md"><strong>Knowledge Base</strong></a> ·
   <a href="#security-how-codeact-stays-safe"><strong>Security</strong></a> ·
   <a href="docs/INDEX.md"><strong>Documentation</strong></a>
 </p>
@@ -37,16 +38,30 @@ Real-world [Model Context Protocol](https://modelcontextprotocol.io) servers qui
 
 ## What Blitz MCP Does
 
-**Blitz MCP** layers on top of official MCP transports (it is **not** an SDK fork) so your server exposes **4 compact tools (< 4 KiB total)** instead of dozens of flat schemas:
+**Blitz MCP** layers on top of official MCP transports (it is **not** an SDK fork) and lets you pick the right tool surface for each server — **without** forcing CodeAct onto tiny 2–8 tool APIs or sacrificing security on direct tools:
+
+| Surface Preset | Sandbox Required? | Best Fit |
+|---|---|---|
+| **`SurfacePreset::DirectOnly`** (`BlitzService::direct_builder`) | **No** (zero-sandbox build via `--no-default-features`) | Compact APIs (`<= 8` ops) and single-step calls where avoiding extra `help` turns beats schema compression. |
+| **`SurfacePreset::Hybrid`** | Optional / yes for `read` | Hot direct shortcuts (`orders_get`, `queue_open`) alongside sandboxed `read` / `execute` for joins and staged writes. |
+| **`SurfacePreset::CodeAct`** | Yes | Large catalogs (`>= 16` ops), paginated fan-out, and large intermediate payloads (`<= 4 KiB` resident tools + revisioned `help`). |
+
+Every preset shares the **same** hardened core: raw-byte ingress validation before JSON decoding, per-operation live-grant discovery and target authorization, read budgets/deadlines, output validation, confirmation gates, and idempotent `OperationId` receipts.
+
+### Resident CodeAct Tools (When Enabled)
 
 | Tool | Purpose |
 |---|---|
-| `status` | Returns the caller's active scopes, server revision, and enabled capabilities. |
-| `read` | Fetches on-demand, revisioned API help (`{ help: "index" \| topic }`) **or** runs a small TypeScript/JavaScript program in a locked-down sandbox that composes multiple read calls and returns *only* the compact JSON the agent selected. |
+| `status` | Returns the caller's active scopes, view-scoped `help_revision`, and enabled capabilities. |
+| `read` | Fetches grant-authorized, revisioned API help (`{ help: "index" \| topic }`) **or** runs a small TypeScript/JavaScript `async` body with global `api` in a locked-down sandbox. |
 | `execute` | Runs either an idempotent single write action (`{ action, arguments, operation }`) or a composed **staged atomic write program** (`{ program, operation }`) with rollback-on-refusal. |
 | `receipt` | Resolves uncertain writes (`unknown` / `pending` / `committed` / `aborted`) by `operation` ID without duplicating side effects. |
 
-*(Need direct one-click shortcuts like `orders_get` alongside CodeAct? `SurfaceConfig` also lets you expose `DirectTool` shortcuts and custom tool prefixes without changing your backend.)*
+### Evidence-Driven Toolkit & Flywheel
+
+- **Provenance-tracked knowledge base**: [`knowledge/INDEX.md`](knowledge/INDEX.md) (validated via `python3 tools/check_knowledge.py`).
+- **Diagnosis-first agent skills**: [`skills/blitz-diagnose`](skills/blitz-diagnose/SKILL.md), [`skills/blitz-design`](skills/blitz-design/SKILL.md), [`skills/blitz-eval`](skills/blitz-eval/SKILL.md), [`skills/blitz-distill`](skills/blitz-distill/SKILL.md).
+- **Zero-token surface & replay gates**: `python3 tools/measure_surface.py`, `python3 eval/replay/runner.py --split dev` (with independent `EffectMonitor` and strict dev/holdout split), and statistically guarded two-arm A/B evaluation (`python3 tools/decision_rule_ab_v1.py`).
 
 ### Before vs. After
 
