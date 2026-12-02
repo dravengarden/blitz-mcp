@@ -386,3 +386,10 @@ nix develop -c python3 eval/native/run.py run --case WEB-01 --write-discovery \
 python3 eval/native/run.py report --case WEB-01 --write-discovery \
   --records web01-write-discovery.jsonl
 ```
+
+The checked-in follow-up at `77a7c25` passed all four arms. Replay it with
+`python3 eval/native/run.py report --case WEB-01 --write-discovery --records eval/native/results/web01-write-discovery.jsonl`.
+The direct arm attempted 11 execute calls and the hinted direct arm issued
+three; both submitted exactly three writes with three explicit revisits.
+The canonical queue-topic hint again used one help call, versus three for
+canonical Blitz. Results come from one fixed-order trial per arm.
