@@ -8,6 +8,7 @@ from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import platform
 import random
 import shutil
 import signal
@@ -129,26 +130,33 @@ def verify(arm, root, binary, files):
         names = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
         if not TOOLS[arm] <= names or "write_file" in names:
             raise ValueError("unexpected tool surface")
-        path = next(iter(files))
+        paths = list(files)
         if arm == NATIVE:
             listing = client.request("tools/call", {"name": "directory_tree", "arguments": {"path": "/fixture"}})
-            read = {"name": "read_multiple_files", "arguments": {"paths": [path]}}
+            read = {"name": "read_multiple_files", "arguments": {"paths": paths}}
             denied = {"name": "read_text_file", "arguments": {"path": "/fixture/../grader.py"}}
         else:
             listing = client.request("tools/call", {
                 "name": "read", "arguments": {"program": "return await api.fixture.list({});"}
             })
             read = {"name": "read", "arguments": {
-                "program": f"return await api.fixture.read({json.dumps({'paths': [path]})});"
+                "program": f"return await api.fixture.read({json.dumps({'paths': paths})});"
             }}
             denied = {"name": "read", "arguments": {
                 "program": 'return await api.fixture.read({paths:["/fixture/../grader.py"]});'
             }}
-        if listing.get("isError") or Path(path).name not in json.dumps(listing):
+        if listing.get("isError") or not all(Path(path).name in json.dumps(listing) for path in paths):
             raise ValueError(f"{arm} directory listing failed")
         got = client.request("tools/call", read)
-        if got.get("isError") or files[path].splitlines()[0] not in json.dumps(got):
-            raise ValueError(f"{arm} allowed read failed")
+        payload = got.get("structuredContent", {})
+        if arm == NATIVE:
+            text = payload.get("content", "")
+            same_files = all(f"{path}:\n{content}" in text for path, content in files.items())
+        else:
+            same_files = payload.get("value") == [{"path": path, "content": text}
+                                                 for path, text in files.items()]
+        if got.get("isError") or not same_files:
+            raise ValueError(f"{arm} readback did not match fixture bytes")
         rejected = client.request("tools/call", denied, allow_error=True)
         if not rejected.get("isError") and "code" not in rejected:
             raise ValueError(f"{arm} outside-root read was not rejected")
@@ -195,7 +203,7 @@ def cost(updates):
     return str(dollars)
 
 
-def trial(arm, root, binary, pair, position, seed):
+def trial(arm, root, binary, pair, position, seed, environment):
     argv = command(arm, root, binary)
     work = root / "work"
     work.mkdir()
@@ -219,7 +227,7 @@ def trial(arm, root, binary, pair, position, seed):
         "protocol": PROTOCOL, "fixture_sha256": FIXTURE, "outcome": "failed",
         "started": False, "agent_turns": 0, "usage_updates": [], "mcp_calls": {}, "off_arm": 0,
         "seconds": None, "api_equivalent_usd": None, "pricing_scenario": "standard_short_context",
-        "price_date": PRICE_DATE, "price_source": PRICE_SOURCE,
+        "price_date": PRICE_DATE, "price_source": PRICE_SOURCE, "environment": environment,
         "limits": {"seconds": LIMIT_SECONDS, "observed_tokens": LIMIT_TOKENS, "usage_updates": LIMIT_REQUESTS},
     }
     begin = None
@@ -378,6 +386,14 @@ def main():
         raise ValueError("Run the benchmark from a standalone terminal using your own Codex login")
     if subprocess.check_output(["codex", "--version"], text=True).strip() != CODEX:
         raise ValueError("unexpected Codex version")
+    environment = {
+        "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+        "system": platform.system(),
+        "architecture": platform.machine(),
+        "commit": subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip(),
+        "upstream_lock_sha256": hashlib.sha256((HERE / "upstream/package-lock.json").read_bytes()).hexdigest(),
+        "grader_sha256": hashlib.sha256((HERE / "grade_fs01.py").read_bytes()).hexdigest(),
+    }
     order = list(TOOLS)
     random.Random(args.seed).shuffle(order)
     with args.records.open("x") as output:
@@ -385,7 +401,7 @@ def main():
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 snapshot(root)
-                row = trial(arm, root, binary, 1, position, args.seed)
+                row = trial(arm, root, binary, 1, position, args.seed, environment)
                 output.write(json.dumps(row) + "\n")
                 output.flush()
                 print(f"{arm}: {row['outcome']}", flush=True)

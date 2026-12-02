@@ -17,6 +17,8 @@ jobs:
         run: python3 tools/check_spec.py
       - name: P0 harness tests (zero model tokens)
         run: python3 -m unittest discover -s eval/p0
+      - name: Native benchmark grader and reporting tests (zero model tokens)
+        run: python3 -m unittest discover -s eval/native
 
   rust:
     runs-on: ubuntu-24.04
