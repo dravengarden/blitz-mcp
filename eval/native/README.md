@@ -9,7 +9,7 @@ calls. Record timeouts as failures and include their usage in spend.
 | Case | Native baseline | Workflow and grader | Status |
 | --- | --- | --- | --- |
 | FS-01 Contract amendment audit | [Official Filesystem MCP](https://github.com/modelcontextprotocol/servers/blob/main/src/filesystem/README.md), npm 2.4.1 | Resolve executed amendments against a reporting date and cite source sections. Compare answers with the fixed expected fields. | Fixture ready |
-| FS-02 Cross-document terms audit | Official Filesystem MCP | Trace revised references across document versions and verify each quoted reference and source. Start from [Toolathlon detect-revised-terms](https://github.com/hkust-nlp/Toolathlon/tree/main/tasks/finalpool/detect-revised-terms). | Candidate |
+| FS-02 Cross-document release audit | Official Filesystem MCP | Join a deployment register, baseline controls, effective amendments and board decisions. Grade three deployments and seven excluded documents across a frozen 19-document fixture. | Runnable |
 | GH-01 Release regression investigation | [Official GitHub MCP](https://github.com/github/github-mcp-server) | Follow failures across attempts, jobs, linked PRs and commits. Grade the run, job, commit and evidence links against a frozen fixture. | Candidate |
 | WEB-01 Exception queue reconciliation | [Microsoft Playwright MCP](https://github.com/microsoft/playwright-mcp) | Navigate a local business app, reconcile paginated records and correct eligible entries. Grade the resulting database state and check for extra writes. | Candidate |
 | MULTI-01 Release evidence packet | GitHub MCP and Filesystem MCP | Match release evidence to local change approvals and summarize unresolved discrepancies. Grade IDs, sources and omissions. | Candidate |
@@ -143,3 +143,25 @@ on Linux x86-64 and seed 42, with Blitz first. Both arms passed. This run
 preceded the addition of the per-record environment metadata. Use it to test
 offline replay and inspect the measurement. A single pair provides no
 estimate of uncertainty or release verdict.
+
+## Run FS-02
+
+Use the same setup as FS-01 and select the complex release audit explicitly.
+
+```sh
+nix develop -c python3 eval/native/run.py verify --case FS-02
+nix develop -c python3 eval/native/run.py run --case FS-02 --seed 43 --records fs02.jsonl
+python3 eval/native/run.py report --case FS-02 --records fs02.jsonl
+```
+
+The case covers per-field supersession, an inclusive cutoff, scope filtering,
+approval pins, a subsequent revocation and an approver changed by a signed
+notice. The grader checks each control, evidence path and excluded document.
+The prompt, data, and answers are synthetic. Both arms expose the same
+listing and batch-read capabilities as FS-01. FS-02 uses the same wall-time
+limit with an observed ceiling of 180,000 tokens and 16 usage updates per arm.
+The runner records Blitz help and program call counts when the client reports
+the arguments. It discards the arguments themselves.
+
+Each case has its own report. Two cases remain a calibration set and
+support descriptive comparisons only.

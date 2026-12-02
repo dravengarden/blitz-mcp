@@ -4,6 +4,7 @@ import argparse
 import os
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
 import json
@@ -17,7 +18,10 @@ import subprocess
 import tempfile
 import time
 
-from grade_fs01 import grade
+from typing import Callable
+
+import grade_fs01
+import grade_fs02
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -37,20 +41,42 @@ PRICE_DATE = "2026-12-02"
 PRICE_SOURCE = "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
 
 
-def snapshot(root):
+@dataclass(frozen=True)
+class Case:
+    name: str
+    directory: Path
+    digest: str
+    prompt: Path
+    grader: Callable
+    grader_path: Path
+    max_tokens: int = LIMIT_TOKENS
+    max_updates: int = LIMIT_REQUESTS
+
+
+CASES = {
+    "FS-01": Case("FS-01", HERE / "files", FIXTURE, HERE / "README.md",
+                  grade_fs01.grade, HERE / "grade_fs01.py"),
+    "FS-02": Case("FS-02", HERE / "cases/fs02/files",
+                  "60f1a0ff4d15f6b2830c826ec5508da746f6146962e97400c2a9bf8287100e32",
+                  HERE / "cases/fs02/prompt.md", grade_fs02.grade, HERE / "grade_fs02.py",
+                  max_tokens=180_000, max_updates=16),
+}
+
+
+def snapshot(root, case):
     directory = root / "data"
     directory.mkdir()
     digest = hashlib.sha256()
     files = {}
-    for path in sorted((HERE / "files").rglob("*.md")):
-        name = path.relative_to(HERE / "files").as_posix()
+    for path in sorted(case.directory.rglob("*.md")):
+        name = path.relative_to(case.directory).as_posix()
         content = path.read_bytes()
         digest.update(name.encode() + b"\0" + content)
         files[f"/fixture/{name}"] = content.decode()
         target = directory / name
         target.parent.mkdir(exist_ok=True)
         target.write_bytes(content)
-    if digest.hexdigest() != FIXTURE:
+    if digest.hexdigest() != case.digest:
         raise ValueError("fixture digest mismatch")
     (root / "snapshot.json").write_text(json.dumps(files))
     return files
@@ -203,7 +229,7 @@ def cost(updates):
     return str(dollars)
 
 
-def trial(arm, root, binary, pair, position, seed, environment):
+def trial(case, arm, root, binary, pair, position, seed, environment):
     argv = command(arm, root, binary)
     work = root / "work"
     work.mkdir()
@@ -220,21 +246,24 @@ def trial(arm, root, binary, pair, position, seed, environment):
            "codex", "app-server", "--stdio"]
     for key, value in config.items():
         cmd.extend(("-c", f"{key}={json.dumps(value)}"))
-    prompt = (HERE / "README.md").read_text().split("<!-- FS-01 prompt -->")[1].strip()
+    prompt = case.prompt.read_text().strip()
+    if case.name == "FS-01":
+        prompt = prompt.split("<!-- FS-01 prompt -->")[1].strip()
     row = {
-        "schema": 1, "kind": "calibration", "case": "FS-01", "pair": pair, "arm": arm,
+        "schema": 1, "kind": "calibration", "case": case.name, "pair": pair, "arm": arm,
         "seed": seed, "position": position, "model": MODEL, "effort": EFFORT, "codex": CODEX,
-        "protocol": PROTOCOL, "fixture_sha256": FIXTURE, "outcome": "failed",
+        "protocol": PROTOCOL, "fixture_sha256": case.digest, "outcome": "failed",
         "started": False, "agent_turns": 0, "usage_updates": [], "mcp_calls": {}, "off_arm": 0,
         "seconds": None, "api_equivalent_usd": None, "pricing_scenario": "standard_short_context",
         "price_date": PRICE_DATE, "price_source": PRICE_SOURCE, "environment": environment,
-        "limits": {"seconds": LIMIT_SECONDS, "observed_tokens": LIMIT_TOKENS, "usage_updates": LIMIT_REQUESTS},
+        "limits": {"seconds": LIMIT_SECONDS, "observed_tokens": case.max_tokens, "usage_updates": case.max_updates},
     }
     begin = None
     end = None
     usage_complete = False
     answer = None
     calls = Counter()
+    call_kinds = Counter()
     try:
         signal.alarm(LIMIT_SECONDS)
         with rpc(cmd, work) as client:
@@ -269,6 +298,14 @@ def trial(arm, root, binary, pair, position, seed, environment):
                     if kind == "mcpToolCall":
                         if item["server"] == "benchmark" and item["tool"] in TOOLS[arm]:
                             calls[item["tool"]] += 1
+                            if arm == BLITZ:
+                                arguments = item.get("arguments")
+                                if isinstance(arguments, dict) and "help" in arguments:
+                                    call_kinds["help"] += 1
+                                elif isinstance(arguments, dict) and ("program" in arguments or "module" in arguments):
+                                    call_kinds["program"] += 1
+                                else:
+                                    call_kinds["unclassified"] += 1
                         else:
                             row["off_arm"] += 1
                     elif kind == "agentMessage":
@@ -278,7 +315,7 @@ def trial(arm, root, binary, pair, position, seed, environment):
                 elif method == "thread/tokenUsage/updated":
                     usage = params["tokenUsage"]
                     row["usage_updates"].append({k: {f: usage[k][f] for f in KEYS} for k in ("total", "last")})
-                    if usage["total"]["totalTokens"] > LIMIT_TOKENS or len(row["usage_updates"]) > LIMIT_REQUESTS:
+                    if usage["total"]["totalTokens"] > case.max_tokens or len(row["usage_updates"]) > case.max_updates:
                         row["outcome"] = "budget"
                         break
                 elif method == "turn/completed":
@@ -287,7 +324,7 @@ def trial(arm, root, binary, pair, position, seed, environment):
                     if params["turn"]["status"] == "completed":
                         row["outcome"] = "incorrect"
                         try:
-                            if grade(extract(answer)):
+                            if case.grader(extract(answer)):
                                 row["outcome"] = "verified"
                         except (KeyError, TypeError, ValueError):
                             row["outcome"] = "malformed"
@@ -302,6 +339,7 @@ def trial(arm, root, binary, pair, position, seed, environment):
     if begin is not None:
         row["seconds"] = round((end or time.monotonic()) - begin, 3)
     row["mcp_calls"] = dict(calls)
+    row["blitz_read_kinds"] = dict(call_kinds)
     if row["off_arm"] or (row["outcome"] == "verified" and not calls):
         row["outcome"] = "bypass"
     row["usage_complete"] = usage_complete and account_usage(row["usage_updates"]) is not None
@@ -310,12 +348,12 @@ def trial(arm, root, binary, pair, position, seed, environment):
     return row
 
 
-def report(records):
+def report(records, case=CASES["FS-01"]):
     pairs = {}
     for row in records:
         if (row["schema"], row["kind"], row["case"], row["fixture_sha256"], row["model"],
                 row["effort"], row["codex"], row["protocol"]) != (
-                1, "calibration", "FS-01", FIXTURE, MODEL, EFFORT, CODEX, PROTOCOL):
+                1, "calibration", case.name, case.digest, MODEL, EFFORT, CODEX, PROTOCOL):
             raise ValueError("incompatible trial record")
         if row["arm"] not in TOOLS:
             raise ValueError("unknown arm")
@@ -361,19 +399,21 @@ def deadline(*_):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["verify", "run", "report"])
+    parser.add_argument("--case", choices=CASES, default="FS-01")
     parser.add_argument("--binary", type=Path, default=REPO / "target/debug/blitz-filesystem-bench")
     parser.add_argument("--records", type=Path, default=Path("fs01.jsonl"))
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    case = CASES[args.case]
     if args.mode == "report":
-        print(json.dumps(report(map(json.loads, args.records.read_text().splitlines())), indent=2))
+        print(json.dumps(report(map(json.loads, args.records.read_text().splitlines()), case), indent=2))
         return
     signal.signal(signal.SIGALRM, deadline)
     binary = args.binary.resolve()
     for arm in TOOLS:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            files = snapshot(root)
+            files = snapshot(root, case)
             signal.alarm(30)
             try:
                 verify(arm, root, binary, files)
@@ -392,7 +432,7 @@ def main():
         "architecture": platform.machine(),
         "commit": subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip(),
         "upstream_lock_sha256": hashlib.sha256((HERE / "upstream/package-lock.json").read_bytes()).hexdigest(),
-        "grader_sha256": hashlib.sha256((HERE / "grade_fs01.py").read_bytes()).hexdigest(),
+        "grader_sha256": hashlib.sha256(case.grader_path.read_bytes()).hexdigest(),
     }
     order = list(TOOLS)
     random.Random(args.seed).shuffle(order)
@@ -400,8 +440,8 @@ def main():
         for position, arm in enumerate(order):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                snapshot(root)
-                row = trial(arm, root, binary, 1, position, args.seed, environment)
+                snapshot(root, case)
+                row = trial(case, arm, root, binary, 1, position, args.seed, environment)
                 output.write(json.dumps(row) + "\n")
                 output.flush()
                 print(f"{arm}: {row['outcome']}", flush=True)
