@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+preview = ["blitz-server/preview"]
+
 [dependencies]
 blitz-core = { version = "0.1.0", path = "../blitz-core" }
 blitz-manifest = { version = "0.1.0", path = "../blitz-manifest" }

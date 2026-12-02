@@ -117,6 +117,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().ok_or("fixture snapshot is required")?;
     let mut action = None;
+    #[cfg(feature = "preview")]
+    let mut exact_help = false;
     let mut browser_surface = SurfaceConfig {
         max_timeout_ms: 10_000,
         expose_direct_tools: false,
@@ -153,6 +155,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .trim()
                         .into(),
                 );
+                include_bytes!("../browser.json").as_slice()
+            }
+            #[cfg(feature = "preview")]
+            Some("exact-help") => {
+                exact_help = true;
                 include_bytes!("../browser.json").as_slice()
             }
             Some("blitz" | "batch") => include_bytes!("../browser.json").as_slice(),
@@ -229,6 +236,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_receipt_store(Arc::new(MemoryReceiptStore::new()))
             .with_surface(browser_surface);
     }
+    #[cfg(feature = "preview")]
+    let builder = builder
+        .with_exact_help(exact_help)
+        .with_help_hints(exact_help);
     let server = BlitzServer::from_service(builder.build());
     server
         .serve(rmcp::transport::stdio())
