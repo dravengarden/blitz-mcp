@@ -7,6 +7,7 @@ members = [
     "crates/blitz-discovery",
     "crates/blitz-mrtr",
     "crates/blitz-tasks",
+    "crates/blitz-security",
     "crates/blitz-observability",
     "crates/blitz-ui",
     "crates/blitz-client",
@@ -31,6 +32,7 @@ blitz-resources = { version = "=2.0.0", path = "crates/blitz-resources" }
 blitz-discovery = { version = "=2.0.0", path = "crates/blitz-discovery" }
 blitz-mrtr = { version = "=2.0.0", path = "crates/blitz-mrtr" }
 blitz-tasks = { version = "=2.0.0", path = "crates/blitz-tasks" }
+blitz-security = { version = "=2.0.0", path = "crates/blitz-security" }
 blitz-observability = { version = "=2.0.0", path = "crates/blitz-observability" }
 blitz-ui = { version = "=2.0.0", path = "crates/blitz-ui" }
 blitz-client = { version = "=2.0.0", path = "crates/blitz-client" }

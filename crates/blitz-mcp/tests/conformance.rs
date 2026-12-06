@@ -7,6 +7,7 @@
     feature = "discovery",
     feature = "mrtr",
     feature = "tasks",
+    feature = "security",
     feature = "observability",
     feature = "ui",
     feature = "experimental-2027-03-30"
@@ -394,6 +395,66 @@ fn ui() {
         assert_eq!(operation, "ui.bundle");
         blitz_mcp::ui::validate_bundle(&v["bundle"], count(v, "summaryBudgetBytes"))?;
         Ok(json!({"ok":true}))
+    });
+}
+
+#[cfg(feature = "security")]
+#[test]
+fn security() {
+    use blitz_mcp::security::{
+        AccessGrant, AuthorizationPolicy, CimdFetch, CimdOptions, LockfileVerification, authorize,
+        check_cimd, validate_issuer, verify_lockfile,
+    };
+    suite("security", |operation, v| match operation {
+        "security.authorize" => {
+            let policy = AuthorizationPolicy::new(
+                string(v, "resource"),
+                string(v, "resourceMetadata"),
+                decode::<Vec<String>>(v, "requiredScopes")?,
+            )?;
+            let grant = AccessGrant {
+                verified: boolean(v, "verified"),
+                audiences: decode(v, "audiences")?,
+                scopes: decode(v, "scopes")?,
+                ..AccessGrant::default()
+            };
+            let decision = authorize(&policy, &grant);
+            // The fixture contract carries only the step-up challenge; the
+            // library also emits the RFC 9728 challenge on 401.
+            let mut projected = json!({"status": decision.status});
+            if let Some(error) = decision.error {
+                projected["error"] = json!(error);
+            }
+            if decision.status == 403 {
+                projected["wwwAuthenticate"] = json!(decision.www_authenticate);
+            }
+            Ok(projected)
+        }
+        "security.issuer" => Ok(json!(validate_issuer(
+            string(v, "expectedIssuer"),
+            v["iss"].as_str()
+        ))),
+        "security.cimd" => {
+            check_cimd(
+                &CimdFetch {
+                    draft: string(v, "draft"),
+                    document: &v["document"],
+                    requested_id: string(v, "requestedId"),
+                    fetched_id: string(v, "fetchedId"),
+                    status: u16::try_from(number(v, "status")).unwrap(),
+                    redirected: boolean(v, "redirected"),
+                },
+                &CimdOptions::default(),
+            )?;
+            Ok(json!({"ok":true}))
+        }
+        "security.lockfile" => Ok(match verify_lockfile(&v["lockfile"], &v["snapshots"])? {
+            LockfileVerification::Verified => json!({"ok":true}),
+            LockfileVerification::Mismatch(changed) => {
+                json!({"ok":false,"reason":"digest_mismatch","changed":changed})
+            }
+        }),
+        other => panic!("unhandled security operation {other}"),
     });
 }
 

@@ -64,6 +64,20 @@ from blitz_mcp.resources import (
     guard_resource,
     notification_frames,
 )
+from blitz_mcp.security import (
+    AccessGrant,
+    AuthorizationPolicy,
+    CimdFetch,
+    authorize,
+    check_cimd,
+    parse_lockfile,
+    validate_authorization_server_metadata,
+    validate_cimd_document,
+    validate_dpop_shape,
+    validate_issuer,
+    validate_protected_resource_metadata,
+    verify_lockfile,
+)
 from blitz_mcp.skills import (
     EntryProvider,
     Skill,
@@ -333,6 +347,74 @@ async def ui_bundle(data: JsonObject) -> JsonValue:
     return ok()
 
 
+async def security_authorize(data: JsonObject) -> JsonValue:
+    decision = authorize(
+        AuthorizationPolicy(
+            string(data["resource"]),
+            string(data["resourceMetadata"]),
+            tuple(strings(data["requiredScopes"])),
+        ),
+        AccessGrant(
+            verified=boolean(data["verified"]),
+            audiences=tuple(strings(data["audiences"])),
+            scopes=tuple(strings(data["scopes"])),
+        ),
+    )
+    # The fixture contract only carries the step-up challenge header.
+    result: JsonObject = {"status": decision.status}
+    if decision.error is not None:
+        result["error"] = decision.error
+    if decision.status == 403 and decision.www_authenticate is not None:
+        result["wwwAuthenticate"] = decision.www_authenticate
+    return result
+
+
+async def security_issuer(data: JsonObject) -> JsonValue:
+    return validate_issuer(string(data["expectedIssuer"]), string(data["iss"]))
+
+
+async def security_cimd(data: JsonObject) -> JsonValue:
+    check_cimd(
+        CimdFetch(
+            draft=string(data["draft"]),
+            document=object_value(data["document"]),
+            requested_id=string(data["requestedId"]),
+            fetched_id=string(data["fetchedId"]),
+            status=integer(data["status"]),
+            redirected=boolean(data["redirected"]),
+        )
+    )
+    return ok()
+
+
+async def security_lockfile(data: JsonObject) -> JsonValue:
+    snapshots = object_value(data["snapshots"])
+    return verify_lockfile(parse_lockfile(data["lockfile"]), snapshots).to_json()
+
+
+# Runtime parsers cross-checked against the JSON Schema for security schema cases.
+SECURITY_SCHEMA = "2026-07-28/security.schema.json#/$defs/"
+RUNTIME_SCHEMAS: Mapping[str, Callable[[JsonValue], object]] = {
+    SECURITY_SCHEMA + "ProtectedResourceMetadata": validate_protected_resource_metadata,
+    SECURITY_SCHEMA + "AuthorizationServerMetadata": validate_authorization_server_metadata,
+    SECURITY_SCHEMA + "CimdDraft00": validate_cimd_document,
+    SECURITY_SCHEMA + "DpopProofShape": validate_dpop_shape,
+    SECURITY_SCHEMA + "Lockfile": parse_lockfile,
+}
+
+
+def runtime_valid(schema: str, value: JsonValue) -> bool | None:
+    """The runtime parser's verdict for a schema, or ``None`` if none is registered."""
+    parse = RUNTIME_SCHEMAS.get(schema)
+    if parse is None:
+        return None
+    try:
+        parse(value)
+    except PolicyError:
+        return False
+    return True
+
+
 async def preview_gate(data: JsonObject) -> JsonValue:
     result = negotiate(
         boolean(data["enabled"]), strings(data["requested"]), strings(data["peerExtensions"])
@@ -434,6 +516,10 @@ BEHAVIORS: Mapping[str, Behavior] = {
     "observability.trace": observability_trace,
     "observability.redact": observability_redact,
     "ui.bundle": ui_bundle,
+    "security.authorize": security_authorize,
+    "security.issuer": security_issuer,
+    "security.cimd": security_cimd,
+    "security.lockfile": security_lockfile,
     "experimental-2027-03-30.gate": preview_gate,
     "experimental-2027-03-30.cimd": preview_cimd,
     "experimental-2027-03-30.files": preview_files,

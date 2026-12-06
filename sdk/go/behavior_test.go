@@ -298,6 +298,8 @@ func behavior(t *testing.T, c *jsonschema.Compiler, op string, d object) any {
 			return no("inline_html")
 		}
 		return ok()
+	case "security.authorize", "security.issuer", "security.cimd", "security.lockfile":
+		return securityBehavior(t, op, d)
 	case "experimental-2027-03-30.gate":
 		enabled := d["enabled"] == true
 		version := protocol.Version

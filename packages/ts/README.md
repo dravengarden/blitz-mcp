@@ -25,7 +25,6 @@ nix develop ../.. --no-update-lock-file -c bash -eu -o pipefail -c '
 `npm test` also builds the package; the conformance tests consume the shared
 `../../conformance/*/vectors.json` and local JSON Schema contracts from
 `../../spec/`. No model calls, external endpoints, or credentials are needed.
-The security module is a separate integration task.
 
 ## Basic composition
 
@@ -98,6 +97,7 @@ not proof of runtime capabilities.
 | `blitz-mcp/tasks`                   | SEP-2663 task creation, get/update/cancel, Memory and SQLite stores, task-aware client and polling                                         |
 | `blitz-mcp/observability`           | Trace context propagation and bounded MCP/GenAI telemetry sinks                                                                            |
 | `blitz-mcp/ui`                      | MCP Apps resource registration, explicit CSP and separate model summaries                                                                  |
+| `blitz-mcp/security`                | OAuth 2.1 resource server middleware, DPoP/CIMD/token-exchange checks, lockfile pinning and a static metadata/schema auditor               |
 | `blitz-mcp/client`                  | Pinned SDK client, discovery, cache-aware SDK requests, lazy resource links and subscription consumption                                   |
 | `blitz-mcp/experimental/2027-03-30` | **Explicitly opted-in draft projections**, not a released protocol implementation                                                          |
 
@@ -260,6 +260,39 @@ no wildcards). The SDK tool can advertise its link using `uiToolMeta`.
 `appResult` returns a compact separate structured summary; `appBundle`
 also validates URI binding and prevents the full HTML from being included in
 the model result. The host is responsible for actually sandboxing the app.
+
+### Security
+
+`withBearerAuth(handler, { policy, verifyToken })` wraps any Fetch API
+handler as an OAuth 2.1 resource server. The host-supplied `verifyToken`
+hook validates the bearer token (JWT, introspection, ...) and returns an
+`AccessGrant`; Blitz never parses tokens and never logs or echoes them.
+Missing credentials get a `401` with `WWW-Authenticate: Bearer
+resource_metadata="..."`, malformed credentials or query-string tokens a
+`400 invalid_request`, failed verification or an audience mismatch (exact
+RFC 8707 resource match) a `401 invalid_token`, and missing scopes a `403
+insufficient_scope` step-up challenge listing the sorted required scopes.
+On success the handler receives `{ grant, authInfo }`; pass `authInfo` to
+`McpHttpHandler.fetch(request, { authInfo })`. `authorize(policy, grant)`
+exposes the same decision without HTTP. `protectedResourceMetadataHandler`
+serves validated RFC 9728 metadata at the well-known path derived by
+`protectedResourceMetadataUrl`.
+
+The module also validates authorization server metadata (PKCE `S256`
+required), RFC 9207 issuers, stable CIMD draft-00 fetch outcomes
+(`checkCimdFetch`; draft-03 only when the caller passes
+`{ previewValidators: { "03": draft.checkCimdFetch } }` from the
+experimental entrypoint), decoded DPoP proofs (`verifyDpopBinding`,
+`jwkThumbprint`, `accessTokenHash`, and `verifyDpop` with host signature and
+replay hooks), and RFC 8693 token-exchange forms and responses.
+
+`createLockfile`, `verifyLockfile` and `verifySnapshot` pin tool lists,
+Server Cards and skill manifests by canonical-JSON SHA-256 and fail closed
+on any missing, extra or changed pin. `auditTools`, `auditSkillMetadata`
+and `lintStrictSchema` return sorted, deterministic findings for CI
+(`hasErrors(findings)`): strict structured-output schema rules, annotation
+consistency with declared behavior, hidden characters, instruction
+injection markers and secret-like values.
 
 ### Experimental 2027-03-30
 

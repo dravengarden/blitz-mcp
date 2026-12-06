@@ -27,12 +27,12 @@ const STABLE: &[(&str, &str)] = &[
     schema!("2026-07-28/tasks.schema.json"),
     schema!("2026-07-28/observability.schema.json"),
     schema!("2026-07-28/ui.schema.json"),
+    schema!("2026-07-28/security.schema.json"),
 ];
 
 #[cfg(feature = "experimental-2027-03-30")]
 const PREVIEW: &[(&str, &str)] = &[
-    // Draft-03 CIMD inherits the released draft-00 shape.
-    schema!("2026-07-28/security.schema.json"),
+    // Draft-03 CIMD inherits the released draft-00 shape from STABLE.
     schema!("experimental/2027-03-30/core.schema.json"),
     schema!("experimental/2027-03-30/files.schema.json"),
     schema!("experimental/2027-03-30/interceptors.schema.json"),

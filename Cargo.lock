@@ -193,6 +193,7 @@ dependencies = [
  "blitz-observability",
  "blitz-protocol",
  "blitz-resources",
+ "blitz-security",
  "blitz-skills",
  "blitz-tasks",
  "blitz-ui",
@@ -258,6 +259,22 @@ dependencies = [
  "tower",
  "uri-template-core",
  "uuid",
+]
+
+[[package]]
+name = "blitz-security"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "blitz-protocol",
+ "fluent-uri",
+ "http",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

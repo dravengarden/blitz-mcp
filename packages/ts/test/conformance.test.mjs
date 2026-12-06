@@ -11,6 +11,7 @@ import * as mrtr from "blitz-mcp/mrtr";
 import * as tasks from "blitz-mcp/tasks";
 import * as observability from "blitz-mcp/observability";
 import * as ui from "blitz-mcp/ui";
+import * as security from "blitz-mcp/security";
 import * as draft from "blitz-mcp/experimental/2027-03-30";
 
 const specRoot = new URL("../../../spec/", import.meta.url);
@@ -113,6 +114,14 @@ const operations = {
   "observability.trace": (input) => observability.propagateTrace(input._meta),
   "observability.redact": observability.telemetryAttributes,
   "ui.bundle": (input) => ui.checkUiBundle(input.bundle, input.summaryBudgetBytes),
+  "security.authorize": (input) => {
+    const { wwwAuthenticate, ...decision } = security.authorize(input, input);
+    // Fixtures carry only the step-up challenge; other challenges are covered by unit tests.
+    return decision.status === 403 ? { ...decision, wwwAuthenticate } : decision;
+  },
+  "security.issuer": (input) => security.validateIssuer(input.expectedIssuer, input.iss),
+  "security.cimd": (input) => security.checkCimdFetch(input),
+  "security.lockfile": (input) => security.verifyLockfile(input.lockfile, input.snapshots),
   "experimental-2027-03-30.gate": (input) =>
     draft.negotiatePreview({ ...input, preview: input.enabled }),
   "experimental-2027-03-30.cimd": draft.checkCimdFetch,
@@ -139,6 +148,13 @@ const runtimeSchemas = {
   "2026-07-28/tasks.schema.json#/$defs/GetTaskResult": tasks.detailedTaskSchema,
   "2026-07-28/observability.schema.json#/$defs/TraceContext": observability.traceContextSchema,
   "2026-07-28/ui.schema.json#/$defs/UiResource": ui.uiResourceSchema,
+  "2026-07-28/security.schema.json#/$defs/ProtectedResourceMetadata":
+    security.protectedResourceMetadataSchema,
+  "2026-07-28/security.schema.json#/$defs/AuthorizationServerMetadata":
+    security.authorizationServerMetadataSchema,
+  "2026-07-28/security.schema.json#/$defs/CimdDraft00": security.cimdDraft00Schema,
+  "2026-07-28/security.schema.json#/$defs/DpopProofShape": security.dpopProofSchema,
+  "2026-07-28/security.schema.json#/$defs/Lockfile": security.lockfileSchema,
   "experimental/2027-03-30/core.schema.json#/$defs/CimdDraft03": draft.cimdDraft03Schema,
   "experimental/2027-03-30/files.schema.json#/$defs/UploadTarget": draft.uploadTargetSchema,
   "experimental/2027-03-30/files.schema.json#/$defs/UploadRequiredResult":
@@ -156,9 +172,18 @@ const suiteNames = [
   "tasks",
   "observability",
   "ui",
+  "security",
   "experimental-2027-03-30",
 ];
 const digests = json("digests.json", vectorRoot);
+test("every published conformance suite is exercised", () => {
+  assert.deepEqual(
+    [...suiteNames].sort(),
+    Object.keys(digests.files)
+      .map((path) => path.split("/")[0])
+      .sort(),
+  );
+});
 for (const suiteName of suiteNames) {
   const path = suiteName + "/vectors.json";
   const suite = json(path, vectorRoot);

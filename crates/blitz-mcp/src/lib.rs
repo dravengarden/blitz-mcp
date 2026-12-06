@@ -13,6 +13,8 @@ pub use blitz_protocol as protocol;
 pub use blitz_protocol::experimental;
 #[cfg(feature = "resources")]
 pub use blitz_resources as resources;
+#[cfg(feature = "security")]
+pub use blitz_security as security;
 #[cfg(feature = "skills")]
 pub use blitz_skills as skills;
 #[cfg(feature = "tasks")]

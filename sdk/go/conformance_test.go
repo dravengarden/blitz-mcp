@@ -3,6 +3,7 @@ package blitz_test
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"github.com/dravengarden/blitz-mcp/sdk/go/protocol"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -106,6 +107,13 @@ func TestConformance(t *testing.T) {
 	if len(index) != 9 {
 		t.Fatalf("expected nine suite digests, got %d", len(index))
 	}
+	vectors := 0
+	defer func() {
+		// Only meaningful when no -run filter selected a subset of suites.
+		if f := flag.Lookup("test.run"); !t.Failed() && (f == nil || f.Value.String() == "") && vectors != 220 {
+			t.Errorf("expected 220 vectors across nine suites, ran %d", vectors)
+		}
+	}()
 	for file, digest := range index {
 		t.Run(file, func(t *testing.T) {
 			doc := readJSON(t, "../../conformance/"+file).(object)
@@ -120,14 +128,12 @@ func TestConformance(t *testing.T) {
 			if protocol.Digest(b) != digest {
 				t.Fatal("digest mismatch")
 			}
-			if strings.HasPrefix(file, "security/") {
-				return
-			}
 			for _, raw := range doc["vectors"].([]any) {
 				v := raw.(object)
+				vectors++
 				t.Run(v["id"].(string), func(t *testing.T) {
 					if v["operation"] == "schema" {
-						assertJSON(t, valid(t, c, v["schema"].(string), v["input"]), v["expected"])
+						assertSchema(t, c, v["schema"].(string), v["input"], v["expected"])
 					} else {
 						got := behavior(t, c, v["operation"].(string), v["input"].(object))
 						assertJSON(t, got, v["expected"])
@@ -135,12 +141,22 @@ func TestConformance(t *testing.T) {
 					if checks, ok := v["checks"].([]any); ok {
 						for _, raw := range checks {
 							check := raw.(object)
-							assertJSON(t, valid(t, c, check["schema"].(string), pointer(v, check["target"].(string))), check["valid"])
+							assertSchema(t, c, check["schema"].(string), pointer(v, check["target"].(string)), check["valid"])
 						}
 					}
 				})
 			}
 		})
+	}
+}
+
+// assertSchema checks a structural assertion with the JSON Schema catalog
+// and, for security definitions, with the matching runtime validator.
+func assertSchema(t *testing.T, c *jsonschema.Compiler, schema string, v, want any) {
+	t.Helper()
+	assertJSON(t, valid(t, c, schema, v), want)
+	if got, checked := securityRuntimeValid(t, schema, v); checked {
+		assertJSON(t, got, want)
 	}
 }
 func decode[T any](v any) T {

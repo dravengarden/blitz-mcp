@@ -1,4 +1,4 @@
-"""All 202 non-security vectors and all nine canonical suite digests."""
+"""All 220 vectors across the nine suites, and every canonical suite digest."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import cast
 
 import anyio
 import pytest
-from conformance_adapters import BEHAVIORS, refused
+from conformance_adapters import BEHAVIORS, refused, runtime_valid
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import Schema, SchemaRegistry
@@ -39,6 +39,7 @@ SUITES = {
     "tasks": 20,
     "observability": 7,
     "ui": 9,
+    "security": 18,
     "experimental-2027-03-30": 59,
 }
 
@@ -71,7 +72,7 @@ def _cases() -> list[Case]:
         vectors.extend(
             Case(suite, string(item["id"]), string(item["operation"]), item) for item in entries
         )
-    assert len(vectors) == 202
+    assert len(vectors) == 220
     return vectors
 
 
@@ -111,7 +112,10 @@ def schemas() -> SchemaCorpus:
 
 async def evaluate(case: Case, schemas: SchemaCorpus) -> JsonValue:
     if case.operation == "schema":
-        return schemas.valid(string(case.document["schema"]), case.document["input"])
+        schema = string(case.document["schema"])
+        valid = schemas.valid(schema, case.document["input"])
+        assert runtime_valid(schema, case.document["input"]) in (None, valid), case.name
+        return valid
     assert case.operation in BEHAVIORS, case.operation
     try:
         return await BEHAVIORS[case.operation](object_value(case.document["input"]))
@@ -131,9 +135,9 @@ def test_vector(case: Case, schemas: SchemaCorpus) -> None:
     )
     checked = {**case.document, "expected": actual}
     for check in objects(case.document.get("checks", [])):
-        assert schemas.valid(
-            string(check["schema"]), pointer(checked, string(check["target"]))
-        ) is boolean(check["valid"])
+        schema, target = string(check["schema"]), pointer(checked, string(check["target"]))
+        assert schemas.valid(schema, target) is boolean(check["valid"])
+        assert runtime_valid(schema, target) in (None, boolean(check["valid"]))
 
 
 def _digests() -> list[tuple[str, str]]:
@@ -141,7 +145,7 @@ def _digests() -> list[tuple[str, str]]:
     assert index["algorithm"] == "sha256"
     assert index["canonicalization"] == "blitz-conformance-json-v1"
     files = object_value(index["files"])
-    assert set(files) == {f"{suite}/vectors.json" for suite in (*SUITES, "security")}
+    assert set(files) == {f"{suite}/vectors.json" for suite in SUITES}
     return [(file, string(digest)) for file, digest in sorted(files.items())]
 
 

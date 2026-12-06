@@ -13,16 +13,21 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["skills", "resources", "discovery", "mrtr", "tasks", "observability", "ui", "client"]
+default = ["skills", "resources", "discovery", "mrtr", "tasks", "security", "observability", "ui", "client"]
 skills = ["dep:blitz-skills"]
 resources = ["dep:blitz-resources"]
 discovery = ["dep:blitz-discovery"]
 mrtr = ["dep:blitz-mrtr"]
 tasks = ["dep:blitz-tasks"]
+security = ["dep:blitz-security"]
 observability = ["dep:blitz-observability"]
 ui = ["dep:blitz-ui"]
 client = ["dep:blitz-client"]
-experimental-2027-03-30 = ["blitz-protocol/experimental-2027-03-30", "blitz-client?/experimental-2027-03-30"]
+experimental-2027-03-30 = [
+    "blitz-protocol/experimental-2027-03-30",
+    "blitz-client?/experimental-2027-03-30",
+    "blitz-security?/experimental-2027-03-30",
+]
 
 [dependencies]
 blitz-protocol.workspace = true
@@ -31,6 +36,7 @@ blitz-resources = { workspace = true, optional = true }
 blitz-discovery = { workspace = true, optional = true }
 blitz-mrtr = { workspace = true, optional = true }
 blitz-tasks = { workspace = true, optional = true }
+blitz-security = { workspace = true, optional = true }
 blitz-observability = { workspace = true, optional = true }
 blitz-ui = { workspace = true, optional = true }
 blitz-client = { workspace = true, optional = true }

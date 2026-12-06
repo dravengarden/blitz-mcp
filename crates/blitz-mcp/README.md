@@ -12,13 +12,11 @@ application tool surface.
 | discovery | blitz-discovery | Discover, Server Card, AI Catalog, Registry, tool catalog and HTTP mirrors |
 | mrtr | blitz-mrtr | Form/URL input, stateless HMAC continuation tokens and response validation |
 | tasks | blitz-tasks | Task lifecycle, memory and SQLite stores, cooperative cancellation |
+| security | blitz-security | OAuth 2.1 resource-server policy and Bearer Tower layer, CIMD, DPoP binding hooks, token exchange, SHA-256 lockfile pinning, strict-schema/annotation/metadata auditors |
 | observability | blitz-observability | W3C carriers, bounded telemetry and OpenTelemetry/Tower adapters |
 | ui | blitz-ui | App HTML resources, restrictive resource CSP and compact model output |
 | client | blitz-client | Composed SDK client |
-| experimental-2027-03-30 | blitz-protocol, blitz-client | Explicit draft opt-in; not advertised by stable entrypoints |
-
-Security and lockfile/audit adapters are deliberately separate from this
-workspace slice.
+| experimental-2027-03-30 | blitz-protocol, blitz-client, blitz-security | Explicit draft opt-in; not advertised by stable entrypoints |
 
 All stable modules are available with the default features. Select only
 the modules needed, or depend directly on independent crates:
@@ -52,6 +50,13 @@ blitz-mcp = { version = "=2.0.0", default-features = false, features = ["skills"
   CallToolResponse. Ensure resources/read can resolve the store's returned
   URI. Overflow applies only to complete results; input-required and task
   handles pass through.
+- Protect the HTTP transport with security::BearerAuthLayer and a host
+  security::TokenVerifier; publish security::metadata_response at
+  security::metadata_path. Verified grants are placed in request
+  extensions; denials carry RFC 6750/9728 WWW-Authenticate challenges,
+  including step-up insufficient_scope. Clients pin tools/list, the Server
+  Card and skill entries with security::Lockfile and refuse drift; CI can
+  run security::audit_tools over a catalog.
 - For MRTR, seal server-owned state with mrtr::ContinuationCodec and use
   the authenticated principal, original method/name and current time to
   open it. Signed tokens are visible to holders, not encrypted; do not
@@ -128,7 +133,7 @@ cargo test --workspace --all-features --locked
 cargo test -p blitz-mcp --no-default-features --locked
 ```
 
-The workspace tests run the shared eight non-security conformance suites,
+The workspace tests run all nine shared conformance suites (220 vectors),
 including independent schema assertions and canonical fixture digest checks.
 Live tests exercise actual rmcp client/server messages over duplex streams
 and loopback HTTP with no model calls.

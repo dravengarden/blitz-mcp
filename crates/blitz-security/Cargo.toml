@@ -1,0 +1,28 @@
+[package]
+name = "blitz-security"
+description = "OAuth 2.1 resource-server policy, SHA-256 lockfile pinning and static MCP metadata auditing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+experimental-2027-03-30 = ["blitz-protocol/experimental-2027-03-30"]
+
+[dependencies]
+blitz-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
+fluent-uri.workspace = true
+percent-encoding.workspace = true
+http.workspace = true
+tower.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
