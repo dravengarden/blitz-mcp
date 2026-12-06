@@ -7,7 +7,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
 	"io/fs"
+	"math"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -31,8 +33,11 @@ func ReadFS(ctx context.Context, source fs.FS, path string, max int64) ([]byte, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !fs.ValidPath(path) || strings.Contains(path, "\\") || max < 0 || max == int64(^uint64(0)>>1) {
+	if !fs.ValidPath(path) || strings.Contains(path, "\\") || max < 0 || max == math.MaxInt64 {
 		return nil, fmt.Errorf("invalid path or limit")
+	}
+	if err := rejectSymlink(source, path); err != nil {
+		return nil, err
 	}
 	f, err := source.Open(path)
 	if err != nil {
@@ -50,7 +55,7 @@ func ReadFS(ctx context.Context, source fs.FS, path string, max int64) ([]byte, 
 }
 func Guard(uri, scheme string) error {
 	u, err := url.Parse(uri)
-	if err != nil || u.Scheme != scheme || u.User != nil {
+	if err != nil || u.Scheme != scheme || u.User != nil || u.Host == "" || u.Fragment != "" || strings.ContainsRune(u.Path, 0) {
 		return fmt.Errorf("invalid URI")
 	}
 	for _, part := range strings.Split(u.Path, "/") {
@@ -62,4 +67,29 @@ func Guard(uri, scheme string) error {
 }
 func Fresh(received, now time.Time, ttl time.Duration, scope, principal, cachedFor string) bool {
 	return ttl > 0 && !now.Before(received) && now.Sub(received) < ttl && (scope == "public" || scope == "private" && principal == cachedFor)
+}
+
+func rejectSymlink(source fs.FS, name string) error {
+	if name == "." {
+		return nil
+	}
+	parent := path.Dir(name)
+	if parent != "." {
+		if err := rejectSymlink(source, parent); err != nil {
+			return err
+		}
+	}
+	entries, err := fs.ReadDir(source, parent)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == path.Base(name) {
+			if entry.Type()&fs.ModeSymlink != 0 {
+				return fmt.Errorf("symlink forbidden")
+			}
+			return nil
+		}
+	}
+	return fs.ErrNotExist
 }

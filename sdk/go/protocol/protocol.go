@@ -2,12 +2,9 @@
 package protocol
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,32 +19,15 @@ func AddTool[In, Out any](s *mcp.Server, t *mcp.Tool, h ToolHandler[In, Out]) {
 
 func Digest(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
-// CanonicalJSON encodes the restricted conformance JSON subset.
-func CanonicalJSON(v any) ([]byte, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var x any
-	if err = d.Decode(&x); err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	if err = enc.Encode(x); err != nil {
-		return nil, err
-	}
-	return []byte(strings.TrimSuffix(out.String(), "\n")), nil
-}
-
 func NewServer(name, version string, caps *mcp.ServerCapabilities) *mcp.Server {
-	if caps == nil {
-		caps = &mcp.ServerCapabilities{}
+	return NewServerWithOptions(name, version, mcp.ServerOptions{Capabilities: caps})
+}
+func NewServerWithOptions(name, version string, opts mcp.ServerOptions) *mcp.Server {
+	if opts.Capabilities == nil {
+		opts.Capabilities = &mcp.ServerCapabilities{}
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, &mcp.ServerOptions{Capabilities: caps, SupportedProtocolVersions: []string{Version}})
+	opts.SupportedProtocolVersions = []string{Version}
+	s := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, &opts)
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "initialize" || method == "notifications/initialized" {
@@ -56,5 +36,6 @@ func NewServer(name, version string, caps *mcp.ServerCapabilities) *mcp.Server {
 			return next(ctx, method, req)
 		}
 	})
+	s.AddReceivingMiddleware(RequireExtensions(map[string]string{"skills/list": "io.modelcontextprotocol/skills", "skills/get": "io.modelcontextprotocol/skills", "resources/directory/read": "io.modelcontextprotocol/skills", "tasks/get": "io.modelcontextprotocol/tasks", "tasks/update": "io.modelcontextprotocol/tasks", "tasks/cancel": "io.modelcontextprotocol/tasks"}))
 	return s
 }

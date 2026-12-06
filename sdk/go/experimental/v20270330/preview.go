@@ -21,3 +21,8 @@ func Negotiate(preview bool, local, peer []string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// Methods maps preview RPC names to their negotiated capability.
+func Methods() map[string]string {
+	return map[string]string{"events/list": "io.modelcontextprotocol/events", "events/poll": "io.modelcontextprotocol/events", "events/stream": "io.modelcontextprotocol/events", "resources/stat": "io.modelcontextprotocol/filesystems", "resources/write": "io.modelcontextprotocol/filesystems", "resources/delete": "io.modelcontextprotocol/filesystems", "interceptors/list": "io.modelcontextprotocol/interceptors"}
+}

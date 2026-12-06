@@ -4,13 +4,15 @@ package observability
 import (
 	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"regexp"
 	"strings"
 )
 
 type traceKey struct{}
 
-var parentPattern = regexp.MustCompile("^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
+var parentPattern = regexp.MustCompile("^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
 
 func Extract(ctx context.Context, meta map[string]any) context.Context {
 	p, ok := meta["traceparent"].(string)
@@ -19,13 +21,22 @@ func Extract(ctx context.Context, meta map[string]any) context.Context {
 	}
 	out := map[string]string{"traceparent": p}
 	for _, k := range []string{"tracestate", "baggage"} {
-		if v, ok := meta[k].(string); ok {
+		if v, ok := meta[k].(string); ok && ((k == "tracestate" && len(v) <= 512) || (k == "baggage" && len(v) <= 8192)) {
 			out[k] = v
 		}
 	}
+	ctx = propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}).Extract(ctx, propagation.MapCarrier(out))
 	return context.WithValue(ctx, traceKey{}, out)
 }
 func Inject(ctx context.Context, meta map[string]any) {
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() && !span.IsRemote() {
+		carrier := propagation.MapCarrier{}
+		propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}).Inject(ctx, carrier)
+		for k, v := range carrier {
+			meta[k] = v
+		}
+		return
+	}
 	if trace, ok := ctx.Value(traceKey{}).(map[string]string); ok {
 		for k, v := range trace {
 			meta[k] = v

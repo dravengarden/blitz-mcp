@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -32,6 +33,9 @@ func (c *Codec) sign(b string) []byte {
 	return h.Sum(nil)
 }
 func (c *Codec) Encode(claims Claims) (string, error) {
+	if claims.Principal == "" || claims.Method == "" || claims.Name == "" || claims.ExpiresAtMs <= claims.IssuedAtMs {
+		return "", fmt.Errorf("invalid continuation claims")
+	}
 	b, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
@@ -41,6 +45,9 @@ func (c *Codec) Encode(claims Claims) (string, error) {
 }
 func (c *Codec) Decode(token, principal, method, name string, now time.Time) (Claims, error) {
 	var a Claims
+	if len(token) > 16384 {
+		return a, fmt.Errorf("continuation too large")
+	}
 	body, sig, ok := strings.Cut(token, ".")
 	mac, err := base64.RawURLEncoding.DecodeString(sig)
 	if !ok || err != nil || !hmac.Equal(mac, c.sign(body)) {
@@ -53,8 +60,18 @@ func (c *Codec) Decode(token, principal, method, name string, now time.Time) (Cl
 	if err = json.Unmarshal(b, &a); err != nil {
 		return a, err
 	}
-	if a.Principal != principal || a.Method != method || a.Name != name || now.UnixMilli() < a.IssuedAtMs || now.UnixMilli() >= a.ExpiresAtMs {
-		return Claims{}, errors.New("continuation binding or lifetime invalid")
+	if err := CheckClaims(a, principal, method, name, now); err != nil {
+		return Claims{}, err
 	}
 	return a, nil
+}
+
+func CheckClaims(a Claims, principal, method, name string, now time.Time) error {
+	if now.UnixMilli() < a.IssuedAtMs || now.UnixMilli() >= a.ExpiresAtMs {
+		return fmt.Errorf("expired_or_not_yet_valid")
+	}
+	if a.Principal == "" || a.Method == "" || a.Name == "" || a.Principal != principal || a.Method != method || a.Name != name {
+		return fmt.Errorf("binding_mismatch")
+	}
+	return nil
 }
