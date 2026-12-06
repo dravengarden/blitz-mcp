@@ -1,34 +1,321 @@
-# blitz-mcp (TypeScript / Node.js)
+# blitz-mcp — TypeScript
 
-Zero-dependency TypeScript/Node.js SDK (`Node >= 20`) for [Blitz MCP](https://github.com/dravengarden/blitz-mcp), verified against the shared cross-language `spec/vectors/` suite.
+Composable server and client building blocks for **stateless MCP 2026-07-28**.
+Blitz uses the official MCP Server and Client SDKs (both pinned to 2.4.0) and
+Zod v4. It does not define a mandatory application tool surface, perform a
+compatibility handshake, create MCP sessions, or fork the SDK. Node.js 24+
+is supported. All modules are side-effect-free ESM with TypeScript declarations.
 
-## Install
+## Build and verify
 
-```bash
-npm install blitz-mcp
+From `packages/ts`, use the repository's pinned development environment:
+
+```sh
+nix develop ../.. --no-update-lock-file -c bash -eu -o pipefail -c '
+  npm ci
+  npm run build
+  tsgo --noEmit
+  oxlint
+  oxfmt --check
+  npm test
+  npm pack --dry-run
+'
 ```
+
+`npm test` also builds the package; the conformance tests consume the shared
+`../../conformance/*/vectors.json` and local JSON Schema contracts from
+`../../spec/`. No model calls, external endpoints, or credentials are needed.
+The security module is a separate integration task.
+
+## Basic composition
+
+```ts
+import { z } from "zod";
+import {
+  createServer,
+  createHttpHandler,
+  inputSchema,
+  outputSchema,
+  registerTypedTool,
+} from "blitz-mcp";
+import { connectHttp } from "blitz-mcp/client";
+import { installOrderedToolCatalog } from "blitz-mcp/discovery";
+
+const handler = createHttpHandler(() => {
+  const server = createServer({ name: "example.test/notes", version: "2.0.0" });
+  const echo = registerTypedTool(
+    server,
+    "echo",
+    {
+      inputSchema: inputSchema({ message: z.string() }),
+      outputSchema: outputSchema(z.object({ message: z.string() })),
+    },
+    ({ message }) => ({ message }),
+  );
+  installOrderedToolCatalog(server, [{ name: "echo", registration: echo }], 4096);
+  return server;
+});
+
+// Mount handler.fetch in a Fetch-compatible HTTP host.
+// The factory constructs a new SDK server for each request.
+
+const client = await connectHttp(new URL("https://example.test/mcp"), {
+  name: "example.test/client",
+  version: "2.0.0",
+});
+try {
+  const result = await client.callTool({
+    name: "echo",
+    arguments: { message: "Hello MCP" },
+  });
+  if (!result.isError) {
+    const output = z.object({ message: z.string() }).parse(result.structuredContent);
+    void output.message;
+  }
+} finally {
+  await client.close();
+  await handler.close();
+}
+```
+
+The returned objects are ordinary official SDK instances; use SDK features
+directly where no Blitz helper is necessary. For other transports, use
+`createClient` with `connectClient` (both enforce the pinned discovery flow)
+and the SDK's strict serving entry, e.g. `serveStdio(factory, { legacy: "reject" })`.
+For pre-discovery, `connectClient` accepts a fresh `priorDiscovery` snapshot
+from the same origin and authorization context. Server Card metadata alone is
+not proof of runtime capabilities.
 
 ## Modules
 
-- **`blitz-mcp/ingress`** — Strict raw-byte JSON ingress validator (`ingest`), RFC 8785 canonical JSON (`jcs`), and `sha256:` operation digests (`digest`).
-- **`blitz-mcp/frame`** — HMAC-SHA256 authenticated frame protocol (`Channel`, `mac`, `constantTimeEq`) matching `blitz-core::frame`.
-- **`blitz-mcp/writes`** — `parseOperationId`, `validateDomain`, `operationFingerprint`, `MemoryReceiptStore`, and receipt status types matching `blitz-core::writes`.
-- **`blitz-mcp/client`** — Dual-era (`2026-07-28` + `2025-11-25`) HTTP JSON-RPC client (`BlitzClient`) supporting `status`, `read`, `help`, `execute`, `receipt`, `listTools`, and `readResource`.
+| Import                              | Purpose                                                                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `blitz-mcp`                         | Modern server and client factories, nominal IDs, deterministic JSON, Zod tool helpers                                                      |
+| `blitz-mcp/skills`                  | SEP-2640 YAML and raw-byte manifests, memory/directory/embedded and custom providers, filtering, directory listings, verified lazy loading |
+| `blitz-mcp/resources`               | Static and RFC 6570 template resources, path and byte guards, overflow middleware/store, cache policy and subscriptions                    |
+| `blitz-mcp/discovery`               | Discovery negotiation, Server Cards, AI Catalog and Registry documents, ordered tool catalog and routing headers                           |
+| `blitz-mcp/mrtr`                    | Form/URL MRTR elicitation and signed, typed continuations                                                                                  |
+| `blitz-mcp/tasks`                   | SEP-2663 task creation, get/update/cancel, Memory and SQLite stores, task-aware client and polling                                         |
+| `blitz-mcp/observability`           | Trace context propagation and bounded MCP/GenAI telemetry sinks                                                                            |
+| `blitz-mcp/ui`                      | MCP Apps resource registration, explicit CSP and separate model summaries                                                                  |
+| `blitz-mcp/client`                  | Pinned SDK client, discovery, cache-aware SDK requests, lazy resource links and subscription consumption                                   |
+| `blitz-mcp/experimental/2027-03-30` | **Explicitly opted-in draft projections**, not a released protocol implementation                                                          |
 
-## Quickstart
+### Resources and subscriptions
 
 ```ts
-import { BlitzClient } from "blitz-mcp";
+import { resourceUri } from "blitz-mcp";
+import { UriTemplate, registerTemplateResource } from "blitz-mcp/resources";
 
-const client = new BlitzClient({
-  endpoint: "https://api.example.com/mcp/blitz",
-  headers: { Authorization: `Bearer ${process.env.TOKEN}` },
-});
+const template = new UriTemplate("mem://samples/reports/{file}{?start,limit}");
+const uri = template.expand({ file: "notes.txt", start: 1, limit: 2 });
+// A typo in these parameter names is a TypeScript error.
 
-const status = await client.status();
-const res = await client.read("return await api.orders.list({ limit: 5 });");
+registerTemplateResource(
+  server,
+  "report-page",
+  template,
+  {
+    root: resourceUri("mem://samples/reports"),
+    maxBytes: 4096,
+    cacheHint: { ttlMs: 1000, cacheScope: "private" },
+  },
+  (parameters) => ({ text: `Page ${parameters.start} of ${parameters.file}` }),
+);
 ```
+
+Variable names are inferred from literal templates, including expression
+operators, comma lists, prefix and explode modifiers. Values may be scalars,
+lists or maps. Since RFC 6570 expansion is not uniquely invertible,
+`match` uses strict de-substitution, rejects unsafe property names, and
+accepts only an exact expansion round-trip. Do not treat template matching
+as authorization; apply a trusted root/scheme and authorization policy before
+accessing a provider. `readBounded` collects async byte streams under an explicit
+byte limit. Plain resources default to zero TTL and private caching.
+
+Place a shared `OverflowStore` outside the HTTP factory. Wrap a tool's
+complete-result callback with `overflowMiddleware`, and mount its linked
+resource template with `attachOverflowStore`. `MemoryOverflowStore` has
+bounded entry and byte capacity and enforces the supplied principal and TTL.
+A summary contains a standard `resource_link`; `readLinkedResource` on the
+client loads it lazily over the same MCP connection. If an overflow-enabled
+tool advertises an output schema, it must also describe the compact summary.
+
+The SDK's `subscriptions/listen` implementation handles acknowledgment,
+correlation, cancellation and notification delivery. Set resource/list-change
+capabilities when registering notification producers, and publish through
+`handler.notify`. For protected resources, pass a `subscriptionPolicy` to
+`createHttpHandler` that returns the allowed filter based on the request's
+trusted authorization context. Blitz intersects it with the requested filters
+before the SDK acknowledges the stream. The client uses `listen` and SDK
+notification handlers. A separate `Subscription` class supports custom
+streams with the same acknowledgment and ID correlation policy.
+
+### Skills
+
+```ts
+import {
+  attachSkills,
+  loadDirectorySkills,
+  SKILLS_EXTENSION,
+  VerifiedSkills,
+} from "blitz-mcp/skills";
+
+const provider = await loadDirectorySkills("./skills");
+// Inside the server factory:
+attachSkills(server, { providers: [provider], directoryRead: true });
+
+// The SDK client must declare its extension before connecting:
+const client = await connectHttp(
+  new URL("https://example.test/mcp"),
+  { name: "example.test/client", version: "2.0.0" },
+  { capabilities: { extensions: { [SKILLS_EXTENSION]: {} } } },
+);
+const verified = new VerifiedSkills(client, {
+  onInvalidation: (_uri, reason) => {
+    // Invalidate host approval for the relevant origin and skill.
+    // Do not log instruction contents.
+    void reason;
+  },
+});
+const entries = await verified.list();
+for (const entry of entries) {
+  if (entry.resources !== "dynamic") {
+    const file = await verified.read(entry); // SKILL.md, verified before return
+    void file.text;
+  }
+}
+```
+
+Providers implement `SkillProvider.list(context)` and
+`SkillProvider.read(uri, context)`. Use `MemorySkillProvider` for embedded
+bytes, `loadSkillProvider` for an SDK `SkillFiles` adapter, and
+`loadDirectorySkills` for trusted local directories. Directory input is
+snapshotted; do not point it at a mutable or untrusted mount. Static manifests
+include all nested files, reject unsafe paths and duplicate URI identities,
+and enforce 512 files / 16 MiB per skill. Custom providers can advertise
+`resources: "dynamic"`, but dynamic contents do not inherit approval and
+`VerifiedSkills` will not return them as verified. The raw SDK remains
+available for explicit dynamic-loading policies.
+
+Filtering is applied per request to lists, get, file contents, and directory
+reads; setting a filter forces private cache hints. Overlapping nested
+manifests with denied entries are conservatively hidden. The application
+supplies the trusted filter and full authorization context. Approval
+`approvalValid` compares the manifest, frontmatter and origin; changed
+digests, missing files and origin changes invalidate approval.
+
+### MRTR and tasks
+
+`ContinuationCodec` wraps the SDK's HMAC request-state codec. Supply a
+shared key of at least 32 bytes, a short TTL, a Zod JSON payload schema and a
+trusted principal resolver. Install `codec.verify` as the server's
+`requestState.verify` hook. In the tool handler, call
+`codec.resume(ctx, "tool-name")` to verify the application binding, or
+`codec.mint(ctx, "tool-name", payload)` on the first round. Use
+`formRequest` / `urlRequest` with `requireInput` to require another round.
+Validate an accepted form using `acceptedContent` and the same schema.
+Tokens are signed, **not encrypted**; do not embed sensitive payloads.
+MRTR is stateless, not an exactly-once execution mechanism. A side-effecting
+application must independently enforce its business policy on retries.
+
+On the host, explicitly choose supported elicitation modes with
+`registerElicitation` and supply the host's own decision handler. The SDK
+bounds and drives MRTR; Blitz never makes an approval decision by default.
+
+Tasks are server-directed. Give `TaskManager` a shared `MemoryTaskStore`
+(process lifetime) or `await SqliteTaskStore.open(path)` (persistent), then
+install `attachTasks(server, manager, principalResolver)` in each factory.
+A tool may return `startTask(manager, ctx, principalResolver, options)`
+only for a request carrying the negotiated Tasks extension. It returns the
+flat `resultType: "task"` after the store accepts creation. Schedule work
+through the application's own worker; workers use manager methods
+`requestInput`, `complete`, `fail` and `acknowledgeCancellation`. Cancellation
+requests are cooperative, and compare-and-swap store updates cannot resurrect
+terminal tasks. Task TTL, ownership checks and the input-response key/schema
+checks run before updates.
+
+SDK 2.4.0's client codec understands `complete` and `input_required` but
+does not decode the Tasks extension's `task` result discriminator.
+`TaskClient.connect(info, transport)` uses an opt-in adapter over the
+official transport to receive this one extended tool-call result. The
+standard `tasks/get`, `tasks/update` and `tasks/cancel` methods use the
+SDK's custom request-schema API; no non-standard wire methods or SDK internals
+are used. The three possible `TaskClient.call` outcomes are discriminated;
+an `input_required` result on this task-aware path is manual. Use
+`TaskClient.poll` to wait for input or a terminal task, with an abort signal
+and bounded poll count.
+
+### Observability and UI
+
+`traceMeta` propagates version-00 W3C trace carriers in request metadata.
+`observe` wraps a tool with a duration and bounded-enum outcome. The
+`TelemetrySink` interface and `otelSink` adapter export only the fixed
+MCP/GenAI enum dimensions, not request state, arguments, contents, resource
+URIs, trace baggage, principal IDs, or exception messages.
+
+`appResource` and `registerAppResource` publish HTML with MIME
+`text/html;profile=mcp-app` and CSP metadata (explicit HTTPS origins only,
+no wildcards). The SDK tool can advertise its link using `uiToolMeta`.
+`appResult` returns a compact separate structured summary; `appBundle`
+also validates URI binding and prevents the full HTML from being included in
+the model result. The host is responsible for actually sandboxing the app.
+
+### Experimental 2027-03-30
+
+Only import `blitz-mcp/experimental/2027-03-30` when explicitly working
+with the draft. Call `negotiatePreview({ preview: true, requested,
+peerExtensions })`; `previewMeta` and extension builders require that
+negotiation. With `preview: false` the gate returns the released protocol
+and no experimental extensions. The module supplies local draft types and
+policies for restored embedded metadata, CIMD draft-03 document checks,
+metadata-first files and upload requirements, interceptor ordering and
+application, cursor/event deduplication, variants, and conditional resource
+operations. These **local projections** intentionally do not claim that
+SDK 2.4.0 implements the proposed 2027 transport or release; no uploads,
+external calls, automatic mutating filesystem actions, or draft
+advertisement occur from a default entrypoint.
+
+## Local interoperability helper
+
+After building, start an ordinary SDK server on an ephemeral loopback port:
+
+```sh
+./bin/interop server --port 0
+# stdout: {"endpoint":"http://127.0.0.1:<port>/mcp","protocolVersion":"2026-07-28"}
+
+./bin/interop client http://127.0.0.1:<port>/mcp
+# emits one JSON result; exits nonzero on failure
+```
+
+The synthetic contract is:
+
+- `echo`: input `{"text":"..."}`, structured output `{"text":"..."}`
+- `resources/read` at `mem://samples/notes.txt`: `Sample notes`
+- `skills/list` and `skills/get`: `skill://demo/SKILL.md` (static,
+  verified via `resources/read`)
+- `overflow`, `app`, `confirm` and `start_task` exercise the corresponding
+  extensions using synthetic values.
+
+For automated interop, the helper also accepts the same method-oriented flags
+as the Go fixture. For example:
+
+```sh
+./bin/interop -mode=server -transport=http -addr=127.0.0.1:8080
+./bin/interop -mode=client -transport=http -endpoint=http://127.0.0.1:8080/mcp -method=tools/call -tool=echo -text=hello
+./bin/interop -mode=client -transport=stdio -method=skills/list
+```
+
+Use `-uri=...` for resource/skill/task IDs and `-params='{"name":"echo","arguments":{"text":"hello"}}'`
+for explicit tool-call parameters. Each method-mode client prints a single
+JSON result (including the wire result discriminator).
+
+`server --stdio` serves the same fixture over the official strict STDIO
+entry, with only MCP messages on stdout. A client can also launch any
+compatible fixture via `client --stdio COMMAND [ARGS...]`. Both modes are
+intended solely for deterministic cross-language smoke tests, not production
+hosting.
 
 ## License
 
-Apache-2.0
+Apache-2.0.
