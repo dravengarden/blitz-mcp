@@ -1,0 +1,1568 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "experimental-2027-03-30",
+  "protocolVersion": "2027-03-30",
+  "experimental": true,
+  "vectors": [
+    {
+      "id": "explicit-opt-in-required",
+      "description": "Default resolution never exposes draft extensions.",
+      "operation": "experimental-2027-03-30.gate",
+      "input": {
+        "enabled": false,
+        "requested": [
+          "io.modelcontextprotocol/files",
+          "io.modelcontextprotocol/interceptors",
+          "io.modelcontextprotocol/events",
+          "io.modelcontextprotocol/variants",
+          "io.modelcontextprotocol/filesystems"
+        ],
+        "peerExtensions": [
+          "io.modelcontextprotocol/files",
+          "io.modelcontextprotocol/interceptors",
+          "io.modelcontextprotocol/events",
+          "io.modelcontextprotocol/variants",
+          "io.modelcontextprotocol/filesystems"
+        ]
+      },
+      "expected": {
+        "protocolVersion": "2026-07-28",
+        "extensions": []
+      }
+    },
+    {
+      "id": "explicit-opt-in",
+      "description": "Draft extension support is the intersection of explicit local requests and peer support.",
+      "operation": "experimental-2027-03-30.gate",
+      "input": {
+        "enabled": true,
+        "requested": [
+          "io.modelcontextprotocol/files",
+          "io.modelcontextprotocol/interceptors",
+          "io.modelcontextprotocol/events",
+          "io.modelcontextprotocol/variants",
+          "io.modelcontextprotocol/filesystems"
+        ],
+        "peerExtensions": [
+          "io.modelcontextprotocol/files",
+          "io.modelcontextprotocol/events"
+        ]
+      },
+      "expected": {
+        "protocolVersion": "2027-03-30",
+        "extensions": [
+          "io.modelcontextprotocol/events",
+          "io.modelcontextprotocol/files"
+        ]
+      }
+    },
+    {
+      "id": "draft-protocol-envelope",
+      "description": "The preview request profile has its own protocol revision and extension negotiation.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/RequestMetaObject",
+      "input": {
+        "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+        "io.modelcontextprotocol/clientCapabilities": {
+          "extensions": {
+            "io.modelcontextprotocol/files": {
+              "upload": {}
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-profile-rejects-draft",
+      "description": "The same draft envelope cannot be validated as a stable request.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/RequestMetaObject",
+      "input": {
+        "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+        "io.modelcontextprotocol/clientCapabilities": {
+          "extensions": {
+            "io.modelcontextprotocol/files": {
+              "upload": {}
+            }
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "restore-meta-create-message",
+      "description": "Draft restores optional _meta on CreateMessageRequestParams.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/CreateMessageRequestParams",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Sample."
+            }
+          }
+        ],
+        "maxTokens": 32,
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "optional-meta-create-message",
+      "description": "Draft still accepts CreateMessageRequestParams without _meta.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/CreateMessageRequestParams",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Sample."
+            }
+          }
+        ],
+        "maxTokens": 32
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-no-meta-create-message",
+      "description": "The stable profile does not declare embedded _meta on CreateMessageRequestParams.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/CreateMessageRequestParams",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Sample."
+            }
+          }
+        ],
+        "maxTokens": 32,
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "restore-meta-elicit-form",
+      "description": "Draft restores optional _meta on ElicitRequestFormParams.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitRequestFormParams",
+      "input": {
+        "mode": "form",
+        "message": "Choose a report title.",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "includeNotes": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "title"
+          ]
+        },
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "optional-meta-elicit-form",
+      "description": "Draft still accepts ElicitRequestFormParams without _meta.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitRequestFormParams",
+      "input": {
+        "mode": "form",
+        "message": "Choose a report title.",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "includeNotes": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "title"
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-no-meta-elicit-form",
+      "description": "The stable profile does not declare embedded _meta on ElicitRequestFormParams.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitRequestFormParams",
+      "input": {
+        "mode": "form",
+        "message": "Choose a report title.",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "includeNotes": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "title"
+          ]
+        },
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "restore-meta-elicit-url",
+      "description": "Draft restores optional _meta on ElicitRequestURLParams.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitRequestURLParams",
+      "input": {
+        "mode": "url",
+        "message": "Review the sample report in a browser.",
+        "url": "https://example.test/review",
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "optional-meta-elicit-url",
+      "description": "Draft still accepts ElicitRequestURLParams without _meta.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitRequestURLParams",
+      "input": {
+        "mode": "url",
+        "message": "Review the sample report in a browser.",
+        "url": "https://example.test/review"
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-no-meta-elicit-url",
+      "description": "The stable profile does not declare embedded _meta on ElicitRequestURLParams.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitRequestURLParams",
+      "input": {
+        "mode": "url",
+        "message": "Review the sample report in a browser.",
+        "url": "https://example.test/review",
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "restore-meta-elicit-result",
+      "description": "Draft restores optional _meta on ElicitResult.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "accept",
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "optional-meta-elicit-result",
+      "description": "Draft still accepts ElicitResult without _meta.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "accept"
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-no-meta-elicit-result",
+      "description": "The stable profile does not declare embedded _meta on ElicitResult.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "accept",
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "restore-meta-list-roots",
+      "description": "Draft restores optional _meta on ListRootsResult.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ListRootsResult",
+      "input": {
+        "roots": [
+          {
+            "uri": "file:///sample/notes",
+            "name": "Sample notes"
+          }
+        ],
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "optional-meta-list-roots",
+      "description": "Draft still accepts ListRootsResult without _meta.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/ListRootsResult",
+      "input": {
+        "roots": [
+          {
+            "uri": "file:///sample/notes",
+            "name": "Sample notes"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "stable-no-meta-list-roots",
+      "description": "The stable profile does not declare embedded _meta on ListRootsResult.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ListRootsResult",
+      "input": {
+        "roots": [
+          {
+            "uri": "file:///sample/notes",
+            "name": "Sample notes"
+          }
+        ],
+        "_meta": {
+          "example.test/sample": "metadata"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "cimd-draft-three",
+      "description": "The opted-in CIMD draft-03 accepts the metadata document at its exact client identifier.",
+      "operation": "experimental-2027-03-30.cimd",
+      "input": {
+        "draft": "03",
+        "document": {
+          "client_id": "https://client.example.test/metadata.json",
+          "client_name": "Sample client",
+          "redirect_uris": [
+            "https://client.example.test/callback"
+          ],
+          "token_endpoint_auth_method": "none"
+        },
+        "requestedId": "https://client.example.test/metadata.json",
+        "fetchedId": "https://client.example.test/metadata.json",
+        "status": 200,
+        "redirected": false
+      },
+      "expected": {
+        "ok": true
+      },
+      "checks": [
+        {
+          "target": "/input/document",
+          "schema": "experimental/2027-03-30/core.schema.json#/$defs/CimdDraft03",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "cimd-root-previous-draft",
+      "description": "The stable draft-00 allowed a root path component.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/CimdDraft00",
+      "input": {
+        "client_id": "https://client.example.test/",
+        "client_name": "Sample client",
+        "redirect_uris": [
+          "https://client.example.test/callback"
+        ],
+        "token_endpoint_auth_method": "none"
+      },
+      "expected": true
+    },
+    {
+      "id": "cimd-root-rejected",
+      "description": "Draft-03 requires a path other than the site root.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/core.schema.json#/$defs/CimdDraft03",
+      "input": {
+        "client_id": "https://client.example.test/",
+        "client_name": "Sample client",
+        "redirect_uris": [
+          "https://client.example.test/callback"
+        ],
+        "token_endpoint_auth_method": "none"
+      },
+      "expected": false
+    },
+    {
+      "id": "cimd-no-redirect",
+      "description": "Draft-03 does not follow redirects when obtaining the client document.",
+      "operation": "experimental-2027-03-30.cimd",
+      "input": {
+        "draft": "03",
+        "document": {
+          "client_id": "https://client.example.test/metadata.json",
+          "client_name": "Sample client",
+          "redirect_uris": [
+            "https://client.example.test/callback"
+          ],
+          "token_endpoint_auth_method": "none"
+        },
+        "requestedId": "https://client.example.test/metadata.json",
+        "fetchedId": "https://client.example.test/metadata.json",
+        "status": 200,
+        "redirected": true
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_fetch"
+      }
+    },
+    {
+      "id": "files-metadata-first",
+      "description": "Only non-empty metadata-only arguments require an out-of-band upload.",
+      "operation": "experimental-2027-03-30.files",
+      "input": {
+        "files": [
+          {
+            "id": "file-1",
+            "name": "sample.txt",
+            "mimeType": "text/plain",
+            "size": 4
+          },
+          {
+            "id": "file-2",
+            "mimeType": "text/plain",
+            "size": 3,
+            "data": "YWJj"
+          },
+          {
+            "id": "file-3",
+            "mimeType": "text/plain",
+            "size": 0
+          }
+        ],
+        "maxSize": 10,
+        "uploadSupported": true
+      },
+      "expected": {
+        "ok": true,
+        "uploadIds": [
+          "file-1"
+        ]
+      },
+      "checks": [
+        {
+          "target": "/input/files/0",
+          "schema": "experimental/2027-03-30/files.schema.json#/$defs/FileInput",
+          "valid": true
+        },
+        {
+          "target": "/input/files/1",
+          "schema": "experimental/2027-03-30/files.schema.json#/$defs/FileInput",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "files-no-negotiation",
+      "description": "Out-of-band data requires the negotiated upload capability.",
+      "operation": "experimental-2027-03-30.files",
+      "input": {
+        "files": [
+          {
+            "id": "file-1",
+            "name": "sample.txt",
+            "mimeType": "text/plain",
+            "size": 4
+          },
+          {
+            "id": "file-2",
+            "mimeType": "text/plain",
+            "size": 3,
+            "data": "YWJj"
+          },
+          {
+            "id": "file-3",
+            "mimeType": "text/plain",
+            "size": 0
+          }
+        ],
+        "maxSize": 10,
+        "uploadSupported": false
+      },
+      "expected": {
+        "ok": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "files-max-size",
+      "description": "Validate the declared byte budget before requesting upload.",
+      "operation": "experimental-2027-03-30.files",
+      "input": {
+        "files": [
+          {
+            "id": "file-1",
+            "name": "sample.txt",
+            "mimeType": "text/plain",
+            "size": 4
+          },
+          {
+            "id": "file-2",
+            "mimeType": "text/plain",
+            "size": 3,
+            "data": "YWJj"
+          },
+          {
+            "id": "file-3",
+            "mimeType": "text/plain",
+            "size": 0
+          }
+        ],
+        "maxSize": 3,
+        "uploadSupported": true
+      },
+      "expected": {
+        "ok": false,
+        "reason": "size_limit"
+      }
+    },
+    {
+      "id": "files-inline-size-mismatch",
+      "description": "An inline file's decoded byte count must match its metadata.",
+      "operation": "experimental-2027-03-30.files",
+      "input": {
+        "files": [
+          {
+            "id": "file-2",
+            "mimeType": "text/plain",
+            "size": 2,
+            "data": "YWJj"
+          }
+        ],
+        "maxSize": 10,
+        "uploadSupported": true
+      },
+      "expected": {
+        "ok": false,
+        "reason": "size_mismatch"
+      }
+    },
+    {
+      "id": "files-duplicate-id",
+      "description": "File IDs are unique within one tool call.",
+      "operation": "experimental-2027-03-30.files",
+      "input": {
+        "files": [
+          {
+            "id": "file-1",
+            "name": "sample.txt",
+            "mimeType": "text/plain",
+            "size": 4
+          },
+          {
+            "id": "file-1",
+            "name": "sample.txt",
+            "mimeType": "text/plain",
+            "size": 4
+          }
+        ],
+        "maxSize": 10,
+        "uploadSupported": true
+      },
+      "expected": {
+        "ok": false,
+        "reason": "duplicate_file_id"
+      }
+    },
+    {
+      "id": "files-upload-required",
+      "description": "Return an upload_required result with an opaque state and file target.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/files.schema.json#/$defs/UploadRequiredResult",
+      "input": {
+        "resultType": "upload_required",
+        "requestState": "opaque-upload-state",
+        "uploads": [
+          {
+            "fileId": "file-1",
+            "url": "https://upload.example.test/synthetic-file",
+            "method": "PUT",
+            "credentials": "omit",
+            "expiresAt": "2027-03-30T12:00:00Z"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "files-target-disjoint",
+      "description": "A target declares either a URL or a relative path, never both.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/files.schema.json#/$defs/UploadTarget",
+      "input": {
+        "fileId": "file-1",
+        "url": "https://upload.example.test/synthetic-file",
+        "method": "PUT",
+        "credentials": "omit",
+        "expiresAt": "2027-03-30T12:00:00Z",
+        "path": "/sample-file"
+      },
+      "expected": false
+    },
+    {
+      "id": "files-stable-not-complete",
+      "description": "The draft upload result is not a stable completed tool result.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+      "input": {
+        "resultType": "upload_required",
+        "requestState": "opaque-upload-state",
+        "uploads": [
+          {
+            "fileId": "file-1",
+            "url": "https://upload.example.test/synthetic-file",
+            "method": "PUT",
+            "credentials": "omit",
+            "expiresAt": "2027-03-30T12:00:00Z"
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "interceptors-list-request",
+      "description": "Discover interceptors in the explicit preview envelope.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/interceptors.schema.json#/$defs/ListInterceptorsRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "interceptors/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/interceptors": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "interceptors-list-result",
+      "description": "Interceptors declare validator or mutator types and lifecycle hooks.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/interceptors.schema.json#/$defs/ListInterceptorsResult",
+      "input": {
+        "resultType": "complete",
+        "interceptors": [
+          {
+            "name": "validate-notes",
+            "type": "validation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "failOpen": false
+          },
+          {
+            "name": "format-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": 10
+          },
+          {
+            "name": "redact-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": {
+              "request": -10
+            }
+          },
+          {
+            "name": "annotate-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": 10
+          },
+          {
+            "name": "response-only",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "response"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "interceptors-order",
+      "description": "Select hooks by event and phase and order mutations by priority and name.",
+      "operation": "experimental-2027-03-30.interceptors",
+      "input": {
+        "interceptors": [
+          {
+            "name": "validate-notes",
+            "type": "validation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "failOpen": false
+          },
+          {
+            "name": "format-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": 10
+          },
+          {
+            "name": "redact-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": {
+              "request": -10
+            }
+          },
+          {
+            "name": "annotate-notes",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "request"
+              }
+            ],
+            "priorityHint": 10
+          },
+          {
+            "name": "response-only",
+            "type": "mutation",
+            "hooks": [
+              {
+                "events": [
+                  "tools/call"
+                ],
+                "phase": "response"
+              }
+            ]
+          }
+        ],
+        "event": "tools/call",
+        "phase": "request"
+      },
+      "expected": {
+        "validators": [
+          "validate-notes"
+        ],
+        "mutators": [
+          "redact-notes",
+          "annotate-notes",
+          "format-notes"
+        ]
+      }
+    },
+    {
+      "id": "interceptors-validator-decision",
+      "description": "A validator returns a decision rather than a changed payload.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/interceptors.schema.json#/$defs/ValidationResult",
+      "input": {
+        "interceptor": "validate-notes",
+        "type": "validation",
+        "phase": "request",
+        "valid": false,
+        "severity": "error",
+        "messages": [
+          {
+            "message": "A required report title is missing."
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "interceptors-validator-not-mutation",
+      "description": "The validator shape cannot carry a replacement payload.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/interceptors.schema.json#/$defs/ValidationResult",
+      "input": {
+        "interceptor": "validate-notes",
+        "type": "validation",
+        "phase": "request",
+        "valid": false,
+        "severity": "error",
+        "messages": [
+          {
+            "message": "A required report title is missing."
+          }
+        ],
+        "payload": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "interceptors-mutator",
+      "description": "A mutator reports whether it transformed the payload.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/interceptors.schema.json#/$defs/MutationResult",
+      "input": {
+        "interceptor": "redact-notes",
+        "type": "mutation",
+        "phase": "request",
+        "modified": true,
+        "payload": {
+          "title": "Sample report"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "events-list",
+      "description": "List supported delivery modes and the event payload schema.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/events.schema.json#/$defs/ListEventsResult",
+      "input": {
+        "resultType": "complete",
+        "events": [
+          {
+            "name": "notes.updated",
+            "description": "A sample note changed.",
+            "delivery": [
+              "poll",
+              "push"
+            ],
+            "inputSchema": {
+              "type": "object"
+            },
+            "payloadSchema": {
+              "type": "object",
+              "properties": {
+                "noteId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "noteId"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "events-poll",
+      "description": "A poll request carries a cursor and its event filter.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/events.schema.json#/$defs/PollEventsRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "events/poll",
+        "params": {
+          "name": "notes.updated",
+          "arguments": {},
+          "cursor": "page-1",
+          "maxEvents": 5,
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/events": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "events-poll-result",
+      "description": "Poll returns a cursor, events and pacing hints.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/events.schema.json#/$defs/PollEventsResult",
+      "input": {
+        "resultType": "complete",
+        "events": [
+          {
+            "eventId": "sample-event-2",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": "note-2"
+            }
+          }
+        ],
+        "cursor": "page-2",
+        "hasMore": false,
+        "truncated": false,
+        "nextPollMs": 5000
+      },
+      "expected": true
+    },
+    {
+      "id": "events-stream-request",
+      "description": "Open a stateless event stream using the same filter.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/events.schema.json#/$defs/StreamEventsRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": "stream-1",
+        "method": "events/stream",
+        "params": {
+          "name": "notes.updated",
+          "arguments": {},
+          "cursor": null,
+          "heartbeatMs": 1000,
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/events": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "events-stream-notification",
+      "description": "A push occurrence is correlated to its stream ID.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/events.schema.json#/$defs/EventNotification",
+      "input": {
+        "jsonrpc": "2.0",
+        "method": "notifications/events/event",
+        "params": {
+          "eventId": "sample-event-2",
+          "name": "notes.updated",
+          "timestamp": "2027-03-30T12:00:00Z",
+          "data": {
+            "noteId": "note-2"
+          },
+          "cursor": "page-2",
+          "_meta": {
+            "io.modelcontextprotocol/subscriptionId": "stream-1"
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "events-deduplicate",
+      "description": "Within one subscription, deduplicate by eventId and validate the event payload schema.",
+      "operation": "experimental-2027-03-30.events",
+      "input": {
+        "name": "notes.updated",
+        "payloadSchema": {
+          "type": "object",
+          "properties": {
+            "noteId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "noteId"
+          ],
+          "additionalProperties": false
+        },
+        "seen": [
+          "sample-event-1"
+        ],
+        "events": [
+          {
+            "eventId": "sample-event-1",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": "note-1"
+            }
+          },
+          {
+            "eventId": "sample-event-2",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": "note-2"
+            }
+          },
+          {
+            "eventId": "sample-event-2",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": "note-2"
+            }
+          },
+          {
+            "eventId": "sample-event-3",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": 3
+            }
+          }
+        ]
+      },
+      "expected": {
+        "events": [
+          {
+            "eventId": "sample-event-2",
+            "name": "notes.updated",
+            "timestamp": "2027-03-30T12:00:00Z",
+            "data": {
+              "noteId": "note-2"
+            }
+          }
+        ],
+        "seen": [
+          "sample-event-1",
+          "sample-event-2"
+        ]
+      },
+      "checks": [
+        {
+          "target": "/expected/events/0",
+          "schema": "experimental/2027-03-30/events.schema.json#/$defs/EventOccurrence",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "variants-advertised",
+      "description": "The preview variants extension publishes available variants.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/variants.schema.json#/$defs/ServerSettings",
+      "input": {
+        "availableVariants": [
+          {
+            "id": "standard",
+            "description": "Detailed sample output.",
+            "status": "stable",
+            "hints": {
+              "contextSize": "standard"
+            }
+          },
+          {
+            "id": "compact",
+            "description": "Compact summary output.",
+            "status": "stable",
+            "hints": {
+              "contextSize": "compact"
+            }
+          }
+        ],
+        "moreVariantsAvailable": false
+      },
+      "expected": true
+    },
+    {
+      "id": "variants-per-request",
+      "description": "Per-request metadata selects a negotiated variant.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/variants.schema.json#/$defs/VariantRequestMeta",
+      "input": {
+        "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+        "io.modelcontextprotocol/clientCapabilities": {
+          "extensions": {
+            "io.modelcontextprotocol/variants": {}
+          }
+        },
+        "io.modelcontextprotocol/server-variant": "compact"
+      },
+      "expected": true
+    },
+    {
+      "id": "variants-select-default",
+      "description": "Without a selection, use the first negotiated variant.",
+      "operation": "experimental-2027-03-30.variants",
+      "input": {
+        "availableVariants": [
+          "standard",
+          "compact"
+        ],
+        "catalogs": {
+          "standard": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          ],
+          "compact": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object"
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "ok": true,
+        "variant": "standard",
+        "tools": [
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "variants-select-compact",
+      "description": "A selected variant uses its own response and tool schema.",
+      "operation": "experimental-2027-03-30.variants",
+      "input": {
+        "availableVariants": [
+          "standard",
+          "compact"
+        ],
+        "catalogs": {
+          "standard": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          ],
+          "compact": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object"
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "selected": "compact"
+      },
+      "expected": {
+        "ok": true,
+        "variant": "compact",
+        "tools": [
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object"
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "variants-unknown",
+      "description": "Do not silently fall back from an unknown requested variant.",
+      "operation": "experimental-2027-03-30.variants",
+      "input": {
+        "availableVariants": [
+          "standard",
+          "compact"
+        ],
+        "catalogs": {
+          "standard": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          ],
+          "compact": [
+            {
+              "name": "summarize",
+              "description": "Summarize sample notes.",
+              "inputSchema": {
+                "type": "object"
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "selected": "missing"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "unknown_variant"
+      }
+    },
+    {
+      "id": "filesystems-stat",
+      "description": "Stat uses a resource URI and the experimental extension.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/StatRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/stat",
+        "params": {
+          "uri": "mem://samples/notes/sample.md",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/filesystems": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "filesystems-stat-result",
+      "description": "Stat returns resource metadata and an opaque revision, without file contents.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/StatResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "resource": {
+          "uri": "mem://samples/notes/sample.md",
+          "name": "sample.md",
+          "mimeType": "text/markdown",
+          "size": 8
+        },
+        "revision": "revision-1"
+      },
+      "expected": true
+    },
+    {
+      "id": "filesystems-conditional-write",
+      "description": "A replacement declares its observed revision.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/WriteRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/write",
+        "params": {
+          "uri": "mem://samples/notes/sample.md",
+          "contents": {
+            "text": "# Notes\n",
+            "mimeType": "text/markdown"
+          },
+          "ifMatch": "revision-1",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/filesystems": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "filesystems-write-missing-precondition",
+      "description": "Unconditional writes are outside this preview profile.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/WriteRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/write",
+        "params": {
+          "uri": "mem://samples/notes/sample.md",
+          "contents": {
+            "text": "# Notes\n"
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/filesystems": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "filesystems-delete-request",
+      "description": "A delete is also guarded by an observed revision.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/DeleteRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/delete",
+        "params": {
+          "uri": "mem://samples/notes/sample.md",
+          "ifMatch": "revision-1",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/filesystems": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "filesystems-write-result",
+      "description": "The new revision and change set describe a successful conditional write.",
+      "operation": "schema",
+      "schema": "experimental/2027-03-30/filesystems.schema.json#/$defs/WriteResult",
+      "input": {
+        "resultType": "complete",
+        "resource": {
+          "uri": "mem://samples/notes/sample.md",
+          "name": "sample.md"
+        },
+        "revision": "revision-2",
+        "changes": [
+          {
+            "uri": "mem://samples/notes/sample.md",
+            "effect": "updated",
+            "revision": "revision-2",
+            "previousRevision": "revision-1"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "filesystems-replace",
+      "description": "A matching revision permits a replacement.",
+      "operation": "experimental-2027-03-30.filesystems",
+      "input": {
+        "method": "resources/write",
+        "currentRevision": "revision-1",
+        "ifMatch": "revision-1"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "filesystems-stale",
+      "description": "A stale revision leaves the resource unchanged.",
+      "operation": "experimental-2027-03-30.filesystems",
+      "input": {
+        "method": "resources/write",
+        "currentRevision": "revision-2",
+        "ifMatch": "revision-1"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "revision_mismatch"
+      }
+    },
+    {
+      "id": "filesystems-create-absent",
+      "description": "A new resource can be created only under the absence precondition.",
+      "operation": "experimental-2027-03-30.filesystems",
+      "input": {
+        "method": "resources/write",
+        "currentRevision": null,
+        "ifNoneMatch": "*"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "filesystems-create-existing",
+      "description": "Absence precondition fails when the resource exists.",
+      "operation": "experimental-2027-03-30.filesystems",
+      "input": {
+        "method": "resources/write",
+        "currentRevision": "revision-1",
+        "ifNoneMatch": "*"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "already_exists"
+      }
+    },
+    {
+      "id": "filesystems-delete-stale",
+      "description": "A delete with a stale revision must not remove a current resource.",
+      "operation": "experimental-2027-03-30.filesystems",
+      "input": {
+        "method": "resources/delete",
+        "currentRevision": "revision-2",
+        "ifMatch": "revision-1"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "revision_mismatch"
+      }
+    }
+  ]
+}

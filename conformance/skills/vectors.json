@@ -1,0 +1,1462 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "skills",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "frontmatter-valid",
+      "description": "Parse YAML fields and preserve extra metadata.",
+      "operation": "skills.frontmatter",
+      "input": {
+        "directory": "sample-notes",
+        "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+      },
+      "expected": {
+        "ok": true,
+        "frontmatter": {
+          "name": "sample-notes",
+          "description": "Summarize sample notes.",
+          "license": "Apache-2.0",
+          "metadata": {
+            "edition": "1"
+          }
+        }
+      },
+      "checks": [
+        {
+          "target": "/expected/frontmatter",
+          "schema": "2026-07-28/skills.schema.json#/$defs/Frontmatter",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "frontmatter-block-scalar",
+      "description": "Parse a folded description without discarding metadata.",
+      "operation": "skills.frontmatter",
+      "input": {
+        "directory": "sample-notes",
+        "text": "---\nname: sample-notes\ndescription: >-\n  Summarize sample\n  notes.\nmetadata:\n  edition: '2'\n---\n# Guide\n"
+      },
+      "expected": {
+        "ok": true,
+        "frontmatter": {
+          "name": "sample-notes",
+          "description": "Summarize sample notes.",
+          "metadata": {
+            "edition": "2"
+          }
+        }
+      }
+    },
+    {
+      "id": "frontmatter-name-mismatch",
+      "description": "Require the name to match the skill directory.",
+      "operation": "skills.frontmatter",
+      "input": {
+        "directory": "other-notes",
+        "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_frontmatter"
+      }
+    },
+    {
+      "id": "frontmatter-missing-description",
+      "description": "Reject incomplete frontmatter.",
+      "operation": "skills.frontmatter",
+      "input": {
+        "directory": "sample-notes",
+        "text": "---\nname: sample-notes\n---\n# Guide\n"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_frontmatter"
+      }
+    },
+    {
+      "id": "frontmatter-duplicate-key",
+      "description": "Do not silently choose one of two YAML keys.",
+      "operation": "skills.frontmatter",
+      "input": {
+        "directory": "sample-notes",
+        "text": "---\nname: sample-notes\nname: other-notes\ndescription: Sample notes.\n---\n"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_frontmatter"
+      }
+    },
+    {
+      "id": "manifest-bytes",
+      "description": "Manifest includes every file, sorted by URI, with SHA-256 over raw bytes.",
+      "operation": "skills.manifest",
+      "input": {
+        "skillPath": "samples/sample-notes",
+        "files": {
+          "references/guide.md": {
+            "text": "Match the heading.\nKeep the summary short.\n"
+          },
+          "SKILL.md": {
+            "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+          },
+          "assets/sample.bin": {
+            "blob": "AAEC/w=="
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "target": "/expected/skill",
+          "schema": "2026-07-28/skills.schema.json#/$defs/Skill",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "manifest-missing-entrypoint",
+      "description": "A static skill must include SKILL.md.",
+      "operation": "skills.manifest",
+      "input": {
+        "skillPath": "samples/sample-notes",
+        "files": {
+          "references/guide.md": {
+            "text": "Match the heading.\nKeep the summary short.\n"
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_skill"
+      }
+    },
+    {
+      "id": "manifest-dynamic-marker",
+      "description": "A generated skill uses the explicit dynamic marker.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/Skill",
+      "input": {
+        "uri": "skill://live-summary/SKILL.md",
+        "frontmatter": {
+          "name": "live-summary",
+          "description": "Generate a summary."
+        },
+        "resources": "dynamic"
+      },
+      "expected": true
+    },
+    {
+      "id": "manifest-missing-resources",
+      "description": "An omitted manifest is not equivalent to dynamic.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/Skill",
+      "input": {
+        "uri": "skill://live-summary/SKILL.md",
+        "frontmatter": {
+          "name": "live-summary",
+          "description": "Generate a summary."
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "manifest-invalid-digest",
+      "description": "Digests are tagged lowercase SHA-256 values.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/SkillResource",
+      "input": {
+        "uri": "skill://samples/sample-notes/SKILL.md",
+        "size": 10,
+        "digest": "sha256:invalid"
+      },
+      "expected": false
+    },
+    {
+      "id": "verify-entrypoint",
+      "description": "Read the entrypoint lazily and verify both its bytes and frontmatter.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/SKILL.md",
+        "contents": {
+          "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+        }
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "verify-blob",
+      "description": "Hash decoded binary content, not the base64 spelling.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/assets/sample.bin",
+        "contents": {
+          "blob": "AAEC/w=="
+        }
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "verify-digest-mismatch",
+      "description": "A same-size changed file is not approved content.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/references/guide.md",
+        "contents": {
+          "text": "Match the section.\nKeep the summary short.\n"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "digest_mismatch"
+      }
+    },
+    {
+      "id": "verify-size-mismatch",
+      "description": "Reject truncated reads before use.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/references/guide.md",
+        "contents": {
+          "text": "Match the heading.\nKeep the summary short."
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "digest_mismatch"
+      }
+    },
+    {
+      "id": "verify-unlisted-file",
+      "description": "An unlisted supporting file cannot be used with a held static entry.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/references/other.md",
+        "contents": {
+          "text": "Sample."
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "unlisted_file"
+      }
+    },
+    {
+      "id": "verify-frontmatter-mismatch",
+      "description": "A correct file digest does not excuse disagreement with listing frontmatter.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Different description.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "uri": "skill://samples/sample-notes/SKILL.md",
+        "contents": {
+          "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "frontmatter_mismatch"
+      }
+    },
+    {
+      "id": "verify-dynamic-policy",
+      "description": "Content-bound approval is unavailable for dynamic content.",
+      "operation": "skills.verify",
+      "input": {
+        "skill": {
+          "uri": "skill://live-summary/SKILL.md",
+          "frontmatter": {
+            "name": "live-summary",
+            "description": "Generate a summary."
+          },
+          "resources": "dynamic"
+        },
+        "uri": "skill://live-summary/SKILL.md",
+        "contents": {
+          "text": "---\nname: sample-notes\ndescription: Summarize sample notes.\nlicense: Apache-2.0\nmetadata:\n  edition: '1'\n---\n\n# Sample notes\n\nSummarize the supplied sample.\n"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "not_content_bound"
+      }
+    },
+    {
+      "id": "approval-invalidated",
+      "description": "Any supporting-file digest change invalidates content-bound approval.",
+      "operation": "skills.approval",
+      "input": {
+        "approved": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "current": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:e924eb3a43e647e2a67caeb19b92d0ac319dabf3a640cfeb9b4db72d9c13a159"
+            }
+          ]
+        },
+        "approvedOrigin": "sample-server",
+        "currentOrigin": "sample-server"
+      },
+      "expected": false
+    },
+    {
+      "id": "approval-order-independent",
+      "description": "Reordering identical manifest entries is not a content change.",
+      "operation": "skills.approval",
+      "input": {
+        "approved": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "current": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            }
+          ]
+        },
+        "approvedOrigin": "sample-server",
+        "currentOrigin": "sample-server"
+      },
+      "expected": true
+    },
+    {
+      "id": "approval-origin-bound",
+      "description": "Identical URIs from different servers do not share approval.",
+      "operation": "skills.approval",
+      "input": {
+        "approved": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "current": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        },
+        "approvedOrigin": "sample-server-a",
+        "currentOrigin": "sample-server-b"
+      },
+      "expected": false
+    },
+    {
+      "id": "list-request",
+      "description": "Discover the catalog with the skills extension declared per request.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/ListSkillsRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "skills/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/skills": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "list-response",
+      "description": "List results include manifests and SEP-2549 cache hints.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/ListSkillsResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "skills": [
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          },
+          {
+            "uri": "skill://live-summary/SKILL.md",
+            "frontmatter": {
+              "name": "live-summary",
+              "description": "Generate a summary."
+            },
+            "resources": "dynamic"
+          }
+        ],
+        "nextCursor": "page-2"
+      },
+      "expected": true
+    },
+    {
+      "id": "get-request",
+      "description": "Fetch a skill by its full SKILL.md URI.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/GetSkillRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "skills/get",
+        "params": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/skills": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "get-response",
+      "description": "Get returns the entry rather than its file contents.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/GetSkillResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "list-tenant-filter",
+      "description": "A tenant-filtered listing is private and omits other tenants' entries.",
+      "operation": "skills.catalog",
+      "input": {
+        "entries": [
+          {
+            "skill": {
+              "uri": "skill://live-summary/SKILL.md",
+              "frontmatter": {
+                "name": "live-summary",
+                "description": "Generate a summary."
+              },
+              "resources": "dynamic"
+            },
+            "principals": [
+              "tenant-b"
+            ]
+          },
+          {
+            "skill": {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "frontmatter": {
+                "name": "sample-notes",
+                "description": "Summarize sample notes.",
+                "license": "Apache-2.0",
+                "metadata": {
+                  "edition": "1"
+                }
+              },
+              "resources": [
+                {
+                  "uri": "skill://samples/sample-notes/SKILL.md",
+                  "size": 157,
+                  "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/assets/sample.bin",
+                  "size": 4,
+                  "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/references/guide.md",
+                  "size": 43,
+                  "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+                }
+              ]
+            },
+            "principals": [
+              "tenant-a"
+            ]
+          }
+        ],
+        "principal": "tenant-a",
+        "tenantFiltered": true,
+        "ttlMs": 1000,
+        "method": "skills/list"
+      },
+      "expected": {
+        "resultType": "complete",
+        "ttlMs": 1000,
+        "cacheScope": "private",
+        "skills": [
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          }
+        ]
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/skills.schema.json#/$defs/ListSkillsResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "get-tenant-filter",
+      "description": "A permitted single-entry result also uses private caching.",
+      "operation": "skills.catalog",
+      "input": {
+        "entries": [
+          {
+            "skill": {
+              "uri": "skill://live-summary/SKILL.md",
+              "frontmatter": {
+                "name": "live-summary",
+                "description": "Generate a summary."
+              },
+              "resources": "dynamic"
+            },
+            "principals": [
+              "tenant-b"
+            ]
+          },
+          {
+            "skill": {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "frontmatter": {
+                "name": "sample-notes",
+                "description": "Summarize sample notes.",
+                "license": "Apache-2.0",
+                "metadata": {
+                  "edition": "1"
+                }
+              },
+              "resources": [
+                {
+                  "uri": "skill://samples/sample-notes/SKILL.md",
+                  "size": 157,
+                  "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/assets/sample.bin",
+                  "size": 4,
+                  "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/references/guide.md",
+                  "size": 43,
+                  "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+                }
+              ]
+            },
+            "principals": [
+              "tenant-a"
+            ]
+          }
+        ],
+        "principal": "tenant-a",
+        "tenantFiltered": true,
+        "ttlMs": 1000,
+        "method": "skills/get",
+        "uri": "skill://samples/sample-notes/SKILL.md"
+      },
+      "expected": {
+        "resultType": "complete",
+        "ttlMs": 1000,
+        "cacheScope": "private",
+        "skill": {
+          "uri": "skill://samples/sample-notes/SKILL.md",
+          "frontmatter": {
+            "name": "sample-notes",
+            "description": "Summarize sample notes.",
+            "license": "Apache-2.0",
+            "metadata": {
+              "edition": "1"
+            }
+          },
+          "resources": [
+            {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "size": 157,
+              "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+            },
+            {
+              "uri": "skill://samples/sample-notes/assets/sample.bin",
+              "size": 4,
+              "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+            },
+            {
+              "uri": "skill://samples/sample-notes/references/guide.md",
+              "size": 43,
+              "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/skills.schema.json#/$defs/GetSkillResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "get-other-tenant",
+      "description": "Do not disclose the other tenant's skill.",
+      "operation": "skills.catalog",
+      "input": {
+        "entries": [
+          {
+            "skill": {
+              "uri": "skill://live-summary/SKILL.md",
+              "frontmatter": {
+                "name": "live-summary",
+                "description": "Generate a summary."
+              },
+              "resources": "dynamic"
+            },
+            "principals": [
+              "tenant-b"
+            ]
+          },
+          {
+            "skill": {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "frontmatter": {
+                "name": "sample-notes",
+                "description": "Summarize sample notes.",
+                "license": "Apache-2.0",
+                "metadata": {
+                  "edition": "1"
+                }
+              },
+              "resources": [
+                {
+                  "uri": "skill://samples/sample-notes/SKILL.md",
+                  "size": 157,
+                  "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/assets/sample.bin",
+                  "size": 4,
+                  "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/references/guide.md",
+                  "size": 43,
+                  "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+                }
+              ]
+            },
+            "principals": [
+              "tenant-a"
+            ]
+          }
+        ],
+        "principal": "tenant-a",
+        "tenantFiltered": true,
+        "ttlMs": 1000,
+        "method": "skills/get",
+        "uri": "skill://live-summary/SKILL.md"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "not_found"
+      }
+    },
+    {
+      "id": "file-read-request",
+      "description": "A skill file uses ordinary resources/read.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/read",
+        "params": {
+          "uri": "skill://samples/sample-notes/references/guide.md",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "file-read-response",
+      "description": "Ordinary resource results preserve cache hints and text.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "contents": [
+          {
+            "uri": "skill://samples/sample-notes/references/guide.md",
+            "mimeType": "text/markdown",
+            "text": "Match the heading.\nKeep the summary short.\n"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "directory-request",
+      "description": "Directory reads require the directory URI, not SKILL.md.",
+      "operation": "schema",
+      "schema": "2026-07-28/skills.schema.json#/$defs/ReadResourceDirectoryRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "resources/directory/read",
+        "params": {
+          "uri": "skill://samples/sample-notes",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/skills": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "directory-children-only",
+      "description": "Directory reads enumerate direct children without file bodies.",
+      "operation": "skills.directory",
+      "input": {
+        "directoryRead": true,
+        "mimeType": "inode/directory",
+        "uri": "skill://samples/sample-notes",
+        "resources": [
+          {
+            "uri": "skill://samples/sample-notes/references",
+            "name": "references",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/references/guide.md",
+            "name": "guide.md",
+            "mimeType": "text/markdown"
+          },
+          {
+            "uri": "skill://samples/sample-notes/assets",
+            "name": "assets",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "name": "SKILL.md",
+            "mimeType": "text/markdown"
+          }
+        ],
+        "ttlMs": 5000,
+        "cacheScope": "private"
+      },
+      "expected": {
+        "resultType": "complete",
+        "ttlMs": 5000,
+        "cacheScope": "private",
+        "resources": [
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "name": "SKILL.md",
+            "mimeType": "text/markdown"
+          },
+          {
+            "uri": "skill://samples/sample-notes/assets",
+            "name": "assets",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/references",
+            "name": "references",
+            "mimeType": "inode/directory"
+          }
+        ]
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/skills.schema.json#/$defs/ReadResourceDirectoryResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "directory-capability-required",
+      "description": "A client cannot use directoryRead when the server did not opt in.",
+      "operation": "skills.directory",
+      "input": {
+        "directoryRead": false,
+        "mimeType": "inode/directory",
+        "uri": "skill://samples/sample-notes",
+        "resources": [
+          {
+            "uri": "skill://samples/sample-notes/references",
+            "name": "references",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/references/guide.md",
+            "name": "guide.md",
+            "mimeType": "text/markdown"
+          },
+          {
+            "uri": "skill://samples/sample-notes/assets",
+            "name": "assets",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "name": "SKILL.md",
+            "mimeType": "text/markdown"
+          }
+        ],
+        "ttlMs": 5000,
+        "cacheScope": "private"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "directory-not-a-file",
+      "description": "Calling a directory read on a file fails.",
+      "operation": "skills.directory",
+      "input": {
+        "directoryRead": true,
+        "mimeType": "text/markdown",
+        "uri": "skill://samples/sample-notes/SKILL.md",
+        "resources": [
+          {
+            "uri": "skill://samples/sample-notes/references",
+            "name": "references",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/references/guide.md",
+            "name": "guide.md",
+            "mimeType": "text/markdown"
+          },
+          {
+            "uri": "skill://samples/sample-notes/assets",
+            "name": "assets",
+            "mimeType": "inode/directory"
+          },
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "name": "SKILL.md",
+            "mimeType": "text/markdown"
+          }
+        ],
+        "ttlMs": 5000,
+        "cacheScope": "private"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "not_directory"
+      }
+    },
+    {
+      "id": "list-public",
+      "description": "An unfiltered public catalog is shareable.",
+      "operation": "skills.catalog",
+      "input": {
+        "entries": [
+          {
+            "skill": {
+              "uri": "skill://live-summary/SKILL.md",
+              "frontmatter": {
+                "name": "live-summary",
+                "description": "Generate a summary."
+              },
+              "resources": "dynamic"
+            }
+          },
+          {
+            "skill": {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "frontmatter": {
+                "name": "sample-notes",
+                "description": "Summarize sample notes.",
+                "license": "Apache-2.0",
+                "metadata": {
+                  "edition": "1"
+                }
+              },
+              "resources": [
+                {
+                  "uri": "skill://samples/sample-notes/SKILL.md",
+                  "size": 157,
+                  "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/assets/sample.bin",
+                  "size": 4,
+                  "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/references/guide.md",
+                  "size": 43,
+                  "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+                }
+              ]
+            }
+          }
+        ],
+        "principal": "tenant-a",
+        "tenantFiltered": false,
+        "ttlMs": 1000,
+        "method": "skills/list"
+      },
+      "expected": {
+        "resultType": "complete",
+        "ttlMs": 1000,
+        "cacheScope": "public",
+        "skills": [
+          {
+            "uri": "skill://live-summary/SKILL.md",
+            "frontmatter": {
+              "name": "live-summary",
+              "description": "Generate a summary."
+            },
+            "resources": "dynamic"
+          },
+          {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          }
+        ]
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/skills.schema.json#/$defs/ListSkillsResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "list-empty-private",
+      "description": "An empty filtered catalog still belongs to its authorization context.",
+      "operation": "skills.catalog",
+      "input": {
+        "entries": [
+          {
+            "skill": {
+              "uri": "skill://live-summary/SKILL.md",
+              "frontmatter": {
+                "name": "live-summary",
+                "description": "Generate a summary."
+              },
+              "resources": "dynamic"
+            },
+            "principals": [
+              "tenant-b"
+            ]
+          },
+          {
+            "skill": {
+              "uri": "skill://samples/sample-notes/SKILL.md",
+              "frontmatter": {
+                "name": "sample-notes",
+                "description": "Summarize sample notes.",
+                "license": "Apache-2.0",
+                "metadata": {
+                  "edition": "1"
+                }
+              },
+              "resources": [
+                {
+                  "uri": "skill://samples/sample-notes/SKILL.md",
+                  "size": 157,
+                  "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/assets/sample.bin",
+                  "size": 4,
+                  "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+                },
+                {
+                  "uri": "skill://samples/sample-notes/references/guide.md",
+                  "size": 43,
+                  "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+                }
+              ]
+            },
+            "principals": [
+              "tenant-a"
+            ]
+          }
+        ],
+        "principal": "tenant-c",
+        "tenantFiltered": true,
+        "ttlMs": 1000,
+        "method": "skills/list"
+      },
+      "expected": {
+        "resultType": "complete",
+        "ttlMs": 1000,
+        "cacheScope": "private",
+        "skills": []
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/skills.schema.json#/$defs/ListSkillsResult",
+          "valid": true
+        }
+      ]
+    }
+  ]
+}

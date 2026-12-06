@@ -1,0 +1,424 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "ui",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "ui-tool-link",
+      "description": "The tool references a ui:// resource through _meta.ui.resourceUri.",
+      "operation": "schema",
+      "schema": "2026-07-28/ui.schema.json#/$defs/UiTool",
+      "input": {
+        "name": "summarize",
+        "description": "Summarize sample notes.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "_meta": {
+          "ui": {
+            "resourceUri": "ui://samples/report.html",
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "ui-resource-html",
+      "description": "The HTML resource uses the MCP Apps MIME type and resource CSP metadata.",
+      "operation": "schema",
+      "schema": "2026-07-28/ui.schema.json#/$defs/UiResource",
+      "input": {
+        "uri": "ui://samples/report.html",
+        "mimeType": "text/html;profile=mcp-app",
+        "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+        "_meta": {
+          "ui": {
+            "csp": {
+              "connectDomains": [],
+              "resourceDomains": [
+                "https://example.test"
+              ],
+              "frameDomains": [],
+              "baseUriDomains": []
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "ui-resource-read-result",
+      "description": "Retrieve HTML through an ordinary resources/read result.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "contents": [
+          {
+            "uri": "ui://samples/report.html",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+            "_meta": {
+              "ui": {
+                "csp": {
+                  "connectDomains": [],
+                  "resourceDomains": [
+                    "https://example.test"
+                  ],
+                  "frameDomains": [],
+                  "baseUriDomains": []
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "ui-dual-track",
+      "description": "The model result is compact while the app HTML remains separately readable.",
+      "operation": "ui.bundle",
+      "input": {
+        "bundle": {
+          "tool": {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            "_meta": {
+              "ui": {
+                "resourceUri": "ui://samples/report.html",
+                "visibility": [
+                  "model",
+                  "app"
+                ]
+              }
+            }
+          },
+          "resource": {
+            "uri": "ui://samples/report.html",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+            "_meta": {
+              "ui": {
+                "csp": {
+                  "connectDomains": [],
+                  "resourceDomains": [
+                    "https://example.test"
+                  ],
+                  "frameDomains": [],
+                  "baseUriDomains": []
+                }
+              }
+            }
+          },
+          "result": {
+            "resultType": "complete",
+            "content": [
+              {
+                "type": "text",
+                "text": "One sample record."
+              }
+            ],
+            "structuredContent": {
+              "count": 1,
+              "summary": "Sample report"
+            }
+          }
+        },
+        "summaryBudgetBytes": 64
+      },
+      "expected": {
+        "ok": true
+      },
+      "checks": [
+        {
+          "target": "/input/bundle",
+          "schema": "2026-07-28/ui.schema.json#/$defs/UiBundle",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "ui-summary-budget",
+      "description": "Refuse a structured summary larger than its byte budget.",
+      "operation": "ui.bundle",
+      "input": {
+        "bundle": {
+          "tool": {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            "_meta": {
+              "ui": {
+                "resourceUri": "ui://samples/report.html",
+                "visibility": [
+                  "model",
+                  "app"
+                ]
+              }
+            }
+          },
+          "resource": {
+            "uri": "ui://samples/report.html",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+            "_meta": {
+              "ui": {
+                "csp": {
+                  "connectDomains": [],
+                  "resourceDomains": [
+                    "https://example.test"
+                  ],
+                  "frameDomains": [],
+                  "baseUriDomains": []
+                }
+              }
+            }
+          },
+          "result": {
+            "resultType": "complete",
+            "content": [
+              {
+                "type": "text",
+                "text": "One sample record."
+              }
+            ],
+            "structuredContent": {
+              "count": 1,
+              "summary": "Sample report"
+            }
+          }
+        },
+        "summaryBudgetBytes": 10
+      },
+      "expected": {
+        "ok": false,
+        "reason": "summary_budget"
+      }
+    },
+    {
+      "id": "ui-uri-binding",
+      "description": "The HTML resource must match the tool's declared UI URI.",
+      "operation": "ui.bundle",
+      "input": {
+        "bundle": {
+          "tool": {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            "_meta": {
+              "ui": {
+                "resourceUri": "ui://samples/report.html",
+                "visibility": [
+                  "model",
+                  "app"
+                ]
+              }
+            }
+          },
+          "resource": {
+            "uri": "ui://samples/other.html",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+            "_meta": {
+              "ui": {
+                "csp": {
+                  "connectDomains": [],
+                  "resourceDomains": [
+                    "https://example.test"
+                  ],
+                  "frameDomains": [],
+                  "baseUriDomains": []
+                }
+              }
+            }
+          },
+          "result": {
+            "resultType": "complete",
+            "content": [
+              {
+                "type": "text",
+                "text": "One sample record."
+              }
+            ],
+            "structuredContent": {
+              "count": 1,
+              "summary": "Sample report"
+            }
+          }
+        },
+        "summaryBudgetBytes": 64
+      },
+      "expected": {
+        "ok": false,
+        "reason": "uri_mismatch"
+      }
+    },
+    {
+      "id": "ui-csp-wildcard",
+      "description": "The strict Blitz CSP profile permits explicit origins only.",
+      "operation": "schema",
+      "schema": "2026-07-28/ui.schema.json#/$defs/UiResource",
+      "input": {
+        "uri": "ui://samples/report.html",
+        "mimeType": "text/html;profile=mcp-app",
+        "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+        "_meta": {
+          "ui": {
+            "csp": {
+              "connectDomains": [
+                "*"
+              ]
+            }
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "ui-csp-on-resource",
+      "description": "The CSP belongs on the resource rather than the tool metadata.",
+      "operation": "schema",
+      "schema": "2026-07-28/ui.schema.json#/$defs/UiTool",
+      "input": {
+        "name": "summarize",
+        "description": "Summarize sample notes.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "_meta": {
+          "ui": {
+            "resourceUri": "ui://samples/report.html",
+            "csp": {
+              "connectDomains": []
+            }
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "ui-inline-html",
+      "description": "The HTML resource must not be duplicated into model-facing content.",
+      "operation": "ui.bundle",
+      "input": {
+        "bundle": {
+          "tool": {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            "_meta": {
+              "ui": {
+                "resourceUri": "ui://samples/report.html",
+                "visibility": [
+                  "model",
+                  "app"
+                ]
+              }
+            }
+          },
+          "resource": {
+            "uri": "ui://samples/report.html",
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>",
+            "_meta": {
+              "ui": {
+                "csp": {
+                  "connectDomains": [],
+                  "resourceDomains": [
+                    "https://example.test"
+                  ],
+                  "frameDomains": [],
+                  "baseUriDomains": []
+                }
+              }
+            }
+          },
+          "result": {
+            "resultType": "complete",
+            "content": [
+              {
+                "type": "text",
+                "text": "<!doctype html><html lang=\"en\"><body><h1>Sample report</h1><p>One record.</p></body></html>"
+              }
+            ],
+            "structuredContent": {
+              "count": 1,
+              "summary": "Sample report"
+            }
+          }
+        },
+        "summaryBudgetBytes": 64
+      },
+      "expected": {
+        "ok": false,
+        "reason": "inline_html"
+      }
+    }
+  ]
+}

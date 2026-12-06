@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Validate schemas, shared vectors, and public-repo hygiene
+        run: nix develop --no-update-lock-file -c python3 tools/check_conformance.py
+      - name: Test the conformance checker
+        run: nix develop --no-update-lock-file -c python3 -m unittest discover -s conformance -v
+      - name: Evaluate the pinned development environment
+        run: nix flake check --no-build --no-update-lock-file
+
+  typescript:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Install locked dependencies, typecheck, lint, format, and test
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            cd packages/ts
+            npm ci
+            tsgo --noEmit
+            oxlint
+            oxfmt --check
+            npm test
+            npm pack --dry-run
+          '
+
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Format, lint, test all features, and test the default facade without features
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+            cargo test --workspace --all-features --locked
+            cargo test -p blitz-mcp --no-default-features --locked
+          '
+
+  go:
+    runs-on: ubuntu-24.04
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Download locked modules, vet, race-test, and lint
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            cd sdk/go
+            go mod download
+            go mod verify
+            go vet ./...
+            go test -race -v ./...
+            golangci-lint run
+          '
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Install locked dependencies, lint, format, typecheck, and test
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            cd packages/python
+            uv sync --locked --all-groups
+            uv run --locked ruff check .
+            uv run --locked ruff format --check .
+            uv run --locked basedpyright
+            uv run --locked pytest -v
+          '

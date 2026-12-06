@@ -1,0 +1,153 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "observability",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "trace-propagation",
+      "description": "Propagate the three standard unprefixed W3C keys without copying unrelated metadata.",
+      "operation": "observability.trace",
+      "input": {
+        "_meta": {
+          "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
+          "tracestate": "sample=trace-state",
+          "baggage": "sample.region=test",
+          "example.test/private-note": "Synthetic note."
+        }
+      },
+      "expected": {
+        "ok": true,
+        "_meta": {
+          "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
+          "tracestate": "sample=trace-state",
+          "baggage": "sample.region=test"
+        }
+      },
+      "checks": [
+        {
+          "target": "/expected/_meta",
+          "schema": "2026-07-28/observability.schema.json#/$defs/TraceContext",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "trace-zero-id",
+      "description": "Reject an all-zero trace identifier.",
+      "operation": "observability.trace",
+      "input": {
+        "_meta": {
+          "traceparent": "00-00000000000000000000000000000000-2222222222222222-01"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_trace_context"
+      }
+    },
+    {
+      "id": "trace-request",
+      "description": "The stateless request metadata can also carry trace context.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CallToolRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "summarize",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
+            "tracestate": "sample=trace-state",
+            "baggage": "sample.region=test"
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "trace-zero-span-id",
+      "description": "Reject a trace context with a zero parent span ID.",
+      "operation": "schema",
+      "schema": "2026-07-28/observability.schema.json#/$defs/TraceContext",
+      "input": {
+        "traceparent": "00-11111111111111111111111111111111-0000000000000000-01"
+      },
+      "expected": false
+    },
+    {
+      "id": "redaction-allowlist",
+      "description": "Export only the bounded semantic convention attributes, not raw arguments or resource content.",
+      "operation": "observability.redact",
+      "input": {
+        "mcp.method.name": "tools/call",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "summarize",
+        "blitz.outcome": "ok",
+        "gen_ai.tool.call.arguments": "Example argument.",
+        "gen_ai.tool.call.result": "Sample result.",
+        "mcp.resource.uri": "mem://samples/reports/quarterly.txt",
+        "baggage": "sample.region=test",
+        "user.id": "tenant-a",
+        "exception.message": "Sample error details."
+      },
+      "expected": {
+        "mcp.method.name": "tools/call",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "summarize",
+        "blitz.outcome": "ok"
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/observability.schema.json#/$defs/TelemetryAttributes",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "redaction-unknown-value",
+      "description": "An unregistered method, tool or error value collapses to the bounded other label.",
+      "operation": "observability.redact",
+      "input": {
+        "mcp.method.name": "sample/custom",
+        "gen_ai.operation.name": "sample_operation",
+        "gen_ai.tool.name": "sample_tool",
+        "error.type": "unbounded-description",
+        "blitz.outcome": "error"
+      },
+      "expected": {
+        "mcp.method.name": "other",
+        "gen_ai.operation.name": "other",
+        "gen_ai.tool.name": "other",
+        "error.type": "other",
+        "blitz.outcome": "error"
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/observability.schema.json#/$defs/TelemetryAttributes",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "redaction-no-extra-dimension",
+      "description": "Metric attributes are a closed set of bounded enums.",
+      "operation": "schema",
+      "schema": "2026-07-28/observability.schema.json#/$defs/TelemetryAttributes",
+      "input": {
+        "mcp.method.name": "tools/call",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "summarize",
+        "blitz.outcome": "ok",
+        "user.id": "tenant-a"
+      },
+      "expected": false
+    }
+  ]
+}

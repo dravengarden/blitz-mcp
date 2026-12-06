@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/variants.schema.json",
+  "title": "Experimental SEP-2053 Variants (io.modelcontextprotocol/variants)",
+  "description": "Stateless adaptation of the server variants proposal. The preview capability spelling is local to this profile.",
+  "$ref": "#/$defs/ServerSettings",
+  "$defs": {
+    "ServerVariant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hints": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "enum": [
+            "stable",
+            "experimental",
+            "deprecated"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "description"
+      ]
+    },
+    "VariantHints": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "hints": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "ServerSettings": {
+      "type": "object",
+      "properties": {
+        "availableVariants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServerVariant"
+          },
+          "minItems": 1
+        },
+        "moreVariantsAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "availableVariants"
+      ]
+    },
+    "ClientSettings": {
+      "type": "object",
+      "properties": {
+        "variantHints": {
+          "$ref": "#/$defs/VariantHints"
+        }
+      }
+    },
+    "VariantRequestMeta": {
+      "allOf": [
+        {
+          "$ref": "core.schema.json#/$defs/RequestMetaObject"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "io.modelcontextprotocol/server-variant": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "io.modelcontextprotocol/server-variant"
+          ]
+        }
+      ]
+    }
+  }
+}

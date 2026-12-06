@@ -1,0 +1,333 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "mrtr",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "form-mode",
+      "description": "Return form elicitation as input_required rather than an in-flight server request.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/InputRequiredResult",
+      "input": {
+        "resultType": "input_required",
+        "requestState": "opaque-form-state",
+        "inputRequests": {
+          "choice-1": {
+            "method": "elicitation/create",
+            "params": {
+              "mode": "form",
+              "message": "Choose a report title.",
+              "requestedSchema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "includeNotes": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "url-mode",
+      "description": "Request browser interaction through URL mode.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/InputRequiredResult",
+      "input": {
+        "resultType": "input_required",
+        "requestState": "opaque-url-state",
+        "inputRequests": {
+          "review-1": {
+            "method": "elicitation/create",
+            "params": {
+              "mode": "url",
+              "message": "Review the sample report in a browser.",
+              "url": "https://example.test/review"
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "url-mode-no-url",
+      "description": "A URL-mode input request needs a URL.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitRequestURLParams",
+      "input": {
+        "mode": "url",
+        "message": "Review the report."
+      },
+      "expected": false
+    },
+    {
+      "id": "form-response",
+      "description": "The host returns accepted scalar form values.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "accept",
+        "content": {
+          "title": "Sample report",
+          "includeNotes": true
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "url-response",
+      "description": "URL-mode approval returns an action without form data.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "accept"
+      },
+      "expected": true
+    },
+    {
+      "id": "declined-response",
+      "description": "A declined elicitation is a valid response.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ElicitResult",
+      "input": {
+        "action": "decline"
+      },
+      "expected": true
+    },
+    {
+      "id": "continue-original-request",
+      "description": "Retry the same tool with inputResponses and the echoed opaque state.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ContinueToolRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+          "name": "summarize",
+          "arguments": {
+            "text": "Sample."
+          },
+          "requestState": "opaque-form-state",
+          "inputResponses": {
+            "choice-1": {
+              "action": "accept",
+              "content": {
+                "title": "Sample report",
+                "includeNotes": true
+              }
+            }
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "continue-needs-state",
+      "description": "A response map without its continuation state is incomplete.",
+      "operation": "schema",
+      "schema": "2026-07-28/mrtr.schema.json#/$defs/ContinueToolRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "summarize",
+          "inputResponses": {
+            "choice-1": {
+              "action": "cancel"
+            }
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "continuation-valid",
+      "description": "The verified claims bind the continuation to its caller and original method.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-a",
+        "method": "tools/call",
+        "name": "summarize",
+        "nowMs": 1999
+      },
+      "expected": {
+        "ok": true
+      },
+      "checks": [
+        {
+          "target": "/input/claims",
+          "schema": "2026-07-28/mrtr.schema.json#/$defs/ContinuationClaims",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "continuation-expired",
+      "description": "Expiry is exclusive at the exact TTL boundary.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-a",
+        "method": "tools/call",
+        "name": "summarize",
+        "nowMs": 2000
+      },
+      "expected": {
+        "ok": false,
+        "reason": "expired_or_not_yet_valid"
+      }
+    },
+    {
+      "id": "continuation-not-yet-valid",
+      "description": "A continuation is not usable before issuance.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-a",
+        "method": "tools/call",
+        "name": "summarize",
+        "nowMs": 999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "expired_or_not_yet_valid"
+      }
+    },
+    {
+      "id": "continuation-principal",
+      "description": "A continuation is scoped to the authenticated principal.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-b",
+        "method": "tools/call",
+        "name": "summarize",
+        "nowMs": 1999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "binding_mismatch"
+      }
+    },
+    {
+      "id": "continuation-method",
+      "description": "A continuation does not authorize another RPC method.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-a",
+        "method": "resources/read",
+        "name": "summarize",
+        "nowMs": 1999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "binding_mismatch"
+      }
+    },
+    {
+      "id": "continuation-tool",
+      "description": "A different tool name is not the same operation.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": true,
+        "principal": "tenant-a",
+        "method": "tools/call",
+        "name": "lookup",
+        "nowMs": 1999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "binding_mismatch"
+      }
+    },
+    {
+      "id": "continuation-unverified",
+      "description": "Never trust decoded claims before an authentication hook succeeds.",
+      "operation": "mrtr.continuation",
+      "input": {
+        "claims": {
+          "principal": "tenant-a",
+          "method": "tools/call",
+          "name": "summarize",
+          "issuedAtMs": 1000,
+          "expiresAtMs": 2000
+        },
+        "authenticated": false,
+        "principal": "tenant-a",
+        "method": "tools/call",
+        "name": "summarize",
+        "nowMs": 1999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_continuation"
+      }
+    }
+  ]
+}

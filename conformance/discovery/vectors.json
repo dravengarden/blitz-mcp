@@ -1,0 +1,885 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "discovery",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "discover-request",
+      "description": "Discovery is an ordinary stateless request.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/DiscoverRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "discover-result",
+      "description": "Advertise only the pinned protocol with server identity in result metadata.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/DiscoverResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "supportedVersions": [
+          "2026-07-28"
+        ],
+        "capabilities": {
+          "tools": {
+            "listChanged": true
+          },
+          "resources": {
+            "subscribe": true
+          },
+          "extensions": {
+            "io.modelcontextprotocol/skills": {
+              "directoryRead": true
+            },
+            "io.modelcontextprotocol/tasks": {},
+            "io.modelcontextprotocol/ui": {}
+          }
+        },
+        "_meta": {
+          "io.modelcontextprotocol/serverInfo": {
+            "name": "example.test/sample",
+            "version": "2.0.0"
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "discover-no-fallback",
+      "description": "Do not advertise a pre-modern protocol version.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/DiscoverResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "supportedVersions": [
+          "2025-11-25",
+          "2026-07-28"
+        ],
+        "capabilities": {
+          "tools": {
+            "listChanged": true
+          },
+          "resources": {
+            "subscribe": true
+          },
+          "extensions": {
+            "io.modelcontextprotocol/skills": {
+              "directoryRead": true
+            },
+            "io.modelcontextprotocol/tasks": {},
+            "io.modelcontextprotocol/ui": {}
+          }
+        },
+        "_meta": {
+          "io.modelcontextprotocol/serverInfo": {
+            "name": "example.test/sample",
+            "version": "2.0.0"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "discover-no-preview-by-default",
+      "description": "Experimental extension capabilities cannot enter stable discovery.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/DiscoverResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "supportedVersions": [
+          "2026-07-28"
+        ],
+        "capabilities": {
+          "extensions": {
+            "io.modelcontextprotocol/files": {
+              "upload": {}
+            }
+          }
+        },
+        "_meta": {
+          "io.modelcontextprotocol/serverInfo": {
+            "name": "example.test/sample",
+            "version": "2.0.0"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "request-version-required",
+      "description": "Every modern request has the per-request protocol version.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CoreRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "request-capabilities-required",
+      "description": "An empty capability object is explicit, not connection state.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CoreRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "reject-preview-version",
+      "description": "The stable request profile does not accept the preview version.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CoreRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2027-03-30",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "server-card",
+      "description": "A Server Card describes connection details but not the live tool catalog.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/ServerCard",
+      "input": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "example.test/sample",
+        "version": "2.0.0",
+        "description": "A synthetic note server.",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://example.test/mcp",
+            "supportedProtocolVersions": [
+              "2026-07-28"
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "server-card-no-tools",
+      "description": "Do not copy runtime tool definitions into the card.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/ServerCard",
+      "input": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "example.test/sample",
+        "version": "2.0.0",
+        "description": "A synthetic note server.",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://example.test/mcp",
+            "supportedProtocolVersions": [
+              "2026-07-28"
+            ]
+          }
+        ],
+        "tools": []
+      },
+      "expected": false
+    },
+    {
+      "id": "ai-catalog-url",
+      "description": "Serve a domain catalog at /.well-known/ai-catalog.json, referencing the card URL.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/AiCatalog",
+      "input": {
+        "specVersion": "1.0",
+        "entries": [
+          {
+            "identifier": "urn:air:example.test:mcp:sample",
+            "type": "application/mcp-server-card+json",
+            "url": "https://example.test/mcp/server-card"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "ai-catalog-inline",
+      "description": "An inline Server Card is an alternative to its URL.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/AiCatalog",
+      "input": {
+        "specVersion": "1.0",
+        "entries": [
+          {
+            "identifier": "urn:air:example.test:mcp:sample",
+            "type": "application/mcp-server-card+json",
+            "data": {
+              "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+              "name": "example.test/sample",
+              "version": "2.0.0",
+              "description": "A synthetic note server.",
+              "remotes": [
+                {
+                  "type": "streamable-http",
+                  "url": "https://example.test/mcp",
+                  "supportedProtocolVersions": [
+                    "2026-07-28"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "ai-catalog-ambiguous",
+      "description": "An entry must not carry both inline data and a URL.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/AiCatalog",
+      "input": {
+        "specVersion": "1.0",
+        "entries": [
+          {
+            "identifier": "urn:air:example.test:mcp:sample",
+            "type": "application/mcp-server-card+json",
+            "url": "https://example.test/mcp/server-card",
+            "data": {
+              "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+              "name": "example.test/sample",
+              "version": "2.0.0",
+              "description": "A synthetic note server.",
+              "remotes": [
+                {
+                  "type": "streamable-http",
+                  "url": "https://example.test/mcp",
+                  "supportedProtocolVersions": [
+                    "2026-07-28"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "registry-remote-server",
+      "description": "Validate an official Registry server.json remote entry.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/RegistryServer",
+      "input": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "example.test/sample",
+        "version": "2.0.0",
+        "description": "A synthetic note server.",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://example.test/mcp"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "registry-missing-version",
+      "description": "Registry publication requires a version.",
+      "operation": "schema",
+      "schema": "2026-07-28/discovery.schema.json#/$defs/RegistryServer",
+      "input": {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": "example.test/sample",
+        "description": "A synthetic note server.",
+        "remotes": [
+          {
+            "type": "streamable-http",
+            "url": "https://example.test/mcp"
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "tools-stable-order-budget",
+      "description": "Sort by tool name and count compact canonical input and output schema bytes.",
+      "operation": "discovery.tools",
+      "input": {
+        "tools": [
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          },
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ],
+        "schemaBudgetBytes": 238
+      },
+      "expected": {
+        "ok": true,
+        "tools": [
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        ],
+        "schemaBytes": 238
+      },
+      "checks": [
+        {
+          "target": "/expected/tools/0",
+          "schema": "2026-07-28/core.schema.json#/$defs/Tool",
+          "valid": true
+        },
+        {
+          "target": "/expected/tools/1",
+          "schema": "2026-07-28/core.schema.json#/$defs/Tool",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "tools-budget-exceeded",
+      "description": "A schema catalog one byte above budget is refused.",
+      "operation": "discovery.tools",
+      "input": {
+        "tools": [
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          },
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ],
+        "schemaBudgetBytes": 237
+      },
+      "expected": {
+        "ok": false,
+        "reason": "schema_budget"
+      }
+    },
+    {
+      "id": "tools-duplicate-name",
+      "description": "Duplicate tool names cannot yield a deterministic catalog.",
+      "operation": "discovery.tools",
+      "input": {
+        "tools": [
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ],
+        "schemaBudgetBytes": 999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "duplicate_name"
+      }
+    },
+    {
+      "id": "tools-invalid-application-schema",
+      "description": "Reject invalid JSON Schema keywords in application tool descriptors.",
+      "operation": "discovery.tools",
+      "input": {
+        "tools": [
+          {
+            "name": "lookup",
+            "inputSchema": {
+              "type": "object",
+              "required": "id"
+            }
+          }
+        ],
+        "schemaBudgetBytes": 999
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_schema"
+      }
+    },
+    {
+      "id": "tools-list-result",
+      "description": "The ordered runtime listing has a TTL and cache scope.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ListToolsResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "tools": [
+          {
+            "name": "lookup",
+            "description": "Look up a sample.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "summarize",
+            "description": "Summarize sample notes.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "http-tool-mirror",
+      "description": "Mirror the body method, version, and tool name into transport headers.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup",
+            "arguments": {
+              "id": "sample"
+            },
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "headers": {
+          "Mcp-Method": "tools/call",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "lookup"
+        }
+      },
+      "checks": [
+        {
+          "target": "/input/request",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolRequest",
+          "valid": true
+        },
+        {
+          "target": "/expected/headers",
+          "schema": "2026-07-28/discovery.schema.json#/$defs/RoutingHeaders",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "http-resource-mirror",
+      "description": "Mcp-Name mirrors the resource URI on resources/read.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "resources/read",
+          "params": {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "headers": {
+          "Mcp-Method": "resources/read",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "mem://samples/reports/quarterly.txt"
+        }
+      }
+    },
+    {
+      "id": "http-list-no-name",
+      "description": "List requests use the method and version but no resource name.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/list",
+          "params": {
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "headers": {
+          "Mcp-Method": "tools/list",
+          "Mcp-Protocol-Version": "2026-07-28"
+        }
+      }
+    },
+    {
+      "id": "http-task-mirror",
+      "description": "A task request mirrors taskId into Mcp-Name.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tasks/get",
+          "params": {
+            "taskId": "sample-task",
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {
+                  "io.modelcontextprotocol/tasks": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "headers": {
+          "Mcp-Method": "tasks/get",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "sample-task"
+        }
+      },
+      "checks": [
+        {
+          "target": "/input/request",
+          "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskRequest",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "http-headers-case-insensitive",
+      "description": "HTTP field names compare case-insensitively.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup",
+            "arguments": {
+              "id": "sample"
+            },
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        },
+        "received": {
+          "mcp-method": "tools/call",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-name": "lookup"
+        }
+      },
+      "expected": {
+        "ok": true,
+        "headers": {
+          "Mcp-Method": "tools/call",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "lookup"
+        }
+      }
+    },
+    {
+      "id": "http-name-mismatch",
+      "description": "Refuse inconsistent routing metadata.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup",
+            "arguments": {
+              "id": "sample"
+            },
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        },
+        "received": {
+          "Mcp-Method": "tools/call",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "summarize"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "header_mismatch"
+      }
+    },
+    {
+      "id": "http-method-mismatch",
+      "description": "Refuse a method header that does not match the body.",
+      "operation": "discovery.headers",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup",
+            "arguments": {
+              "id": "sample"
+            },
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        },
+        "received": {
+          "Mcp-Method": "tools/list",
+          "Mcp-Protocol-Version": "2026-07-28",
+          "Mcp-Name": "lookup"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "header_mismatch"
+      }
+    },
+    {
+      "id": "stable-rejects-variant-selection",
+      "description": "Draft variant metadata is not accepted by the default request profile.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/CoreRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/server-variant": "compact"
+          }
+        }
+      },
+      "expected": false
+    }
+  ]
+}

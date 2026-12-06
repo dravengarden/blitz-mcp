@@ -1,0 +1,756 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "resources",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "static-list",
+      "description": "List a static resource with cache hints.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ListResourcesResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "resources": [
+          {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "name": "Quarterly report",
+            "mimeType": "text/plain",
+            "size": 14
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "template-list",
+      "description": "Advertise an RFC 6570 template instead of materializing every URI.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ListResourceTemplatesResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": 60000,
+        "cacheScope": "public",
+        "resourceTemplates": [
+          {
+            "uriTemplate": "mem://samples/reports/{file}{?start,limit}",
+            "name": "Report slice",
+            "mimeType": "text/plain"
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "invalid-template",
+      "description": "An unmatched template expression is invalid.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ResourceTemplate",
+      "input": {
+        "name": "Report",
+        "uriTemplate": "mem://samples/reports/{file"
+      },
+      "expected": false
+    },
+    {
+      "id": "resolve-static",
+      "description": "Resolve a static registered URI exactly.",
+      "operation": "resources.resolve",
+      "input": {
+        "static": [
+          {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "contents": {
+              "text": "Sample report."
+            }
+          }
+        ],
+        "templates": [
+          {
+            "uriTemplate": "mem://samples/reports/{file}{?start,limit}",
+            "variables": {
+              "file": "quarterly.txt",
+              "start": 1,
+              "limit": 2
+            },
+            "contents": {
+              "text": "Page two."
+            }
+          }
+        ],
+        "uri": "mem://samples/reports/quarterly.txt"
+      },
+      "expected": {
+        "ok": true,
+        "route": "static",
+        "contents": {
+          "text": "Sample report."
+        }
+      }
+    },
+    {
+      "id": "resolve-template",
+      "description": "Expand path and query variables using RFC 6570.",
+      "operation": "resources.resolve",
+      "input": {
+        "static": [
+          {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "contents": {
+              "text": "Sample report."
+            }
+          }
+        ],
+        "templates": [
+          {
+            "uriTemplate": "mem://samples/reports/{file}{?start,limit}",
+            "variables": {
+              "file": "quarterly.txt",
+              "start": 1,
+              "limit": 2
+            },
+            "contents": {
+              "text": "Page two."
+            }
+          }
+        ],
+        "uri": "mem://samples/reports/quarterly.txt?start=1&limit=2"
+      },
+      "expected": {
+        "ok": true,
+        "route": "template",
+        "contents": {
+          "text": "Page two."
+        }
+      }
+    },
+    {
+      "id": "resolve-encoded-variable",
+      "description": "RFC 6570 simple expansion percent-encodes a space.",
+      "operation": "resources.resolve",
+      "input": {
+        "static": [],
+        "templates": [
+          {
+            "uriTemplate": "mem://samples/reports/{name}",
+            "variables": {
+              "name": "sample notes"
+            },
+            "contents": {
+              "text": "Notes."
+            }
+          }
+        ],
+        "uri": "mem://samples/reports/sample%20notes"
+      },
+      "expected": {
+        "ok": true,
+        "route": "template",
+        "contents": {
+          "text": "Notes."
+        }
+      }
+    },
+    {
+      "id": "resolve-missing",
+      "description": "Unregistered resources are not read.",
+      "operation": "resources.resolve",
+      "input": {
+        "static": [
+          {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "contents": {
+              "text": "Sample report."
+            }
+          }
+        ],
+        "templates": [
+          {
+            "uriTemplate": "mem://samples/reports/{file}{?start,limit}",
+            "variables": {
+              "file": "quarterly.txt",
+              "start": 1,
+              "limit": 2
+            },
+            "contents": {
+              "text": "Page two."
+            }
+          }
+        ],
+        "uri": "mem://samples/reports/missing.txt"
+      },
+      "expected": {
+        "ok": false,
+        "reason": "not_found"
+      }
+    },
+    {
+      "id": "guard-byte-boundary",
+      "description": "Exactly the configured byte limit is allowed.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports/quarterly.txt",
+        "contents": {
+          "text": "Sample."
+        },
+        "maxBytes": 7
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "guard-size",
+      "description": "A one-byte excess is refused.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports/quarterly.txt",
+        "contents": {
+          "text": "Sample."
+        },
+        "maxBytes": 6
+      },
+      "expected": {
+        "ok": false,
+        "reason": "size_limit"
+      }
+    },
+    {
+      "id": "guard-utf8",
+      "description": "Count bytes, not Unicode code points.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports/quarterly.txt",
+        "contents": {
+          "text": "Café"
+        },
+        "maxBytes": 5
+      },
+      "expected": {
+        "ok": false,
+        "reason": "size_limit"
+      }
+    },
+    {
+      "id": "guard-blob",
+      "description": "Count decoded binary bytes against the same budget.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports/quarterly.txt",
+        "contents": {
+          "blob": "YWJj"
+        },
+        "maxBytes": 3
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "guard-scheme",
+      "description": "A resource must use the registered scheme and authority.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "other://samples/reports/quarterly.txt",
+        "contents": {
+          "text": "Sample."
+        },
+        "maxBytes": 7
+      },
+      "expected": {
+        "ok": false,
+        "reason": "scheme_or_authority"
+      }
+    },
+    {
+      "id": "guard-root-boundary",
+      "description": "A sibling path is outside the registered root.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports-extra/quarterly.txt",
+        "contents": {
+          "text": "Sample."
+        },
+        "maxBytes": 7
+      },
+      "expected": {
+        "ok": false,
+        "reason": "outside_root"
+      }
+    },
+    {
+      "id": "guard-relative-segment",
+      "description": "Do not accept parent directory segments within a resource path.",
+      "operation": "resources.guard",
+      "input": {
+        "root": "mem://samples/reports",
+        "uri": "mem://samples/reports/../notes.txt",
+        "contents": {
+          "text": "Sample."
+        },
+        "maxBytes": 7
+      },
+      "expected": {
+        "ok": false,
+        "reason": "outside_root"
+      }
+    },
+    {
+      "id": "text-resource",
+      "description": "Text resources have text, URI and media type.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/TextResourceContents",
+      "input": {
+        "uri": "mem://samples/reports/quarterly.txt",
+        "text": "Sample report.",
+        "mimeType": "text/plain"
+      },
+      "expected": true
+    },
+    {
+      "id": "blob-resource",
+      "description": "Blob resources contain base64 data.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/BlobResourceContents",
+      "input": {
+        "uri": "mem://samples/reports/quarterly.txt",
+        "blob": "YWJj",
+        "mimeType": "application/octet-stream"
+      },
+      "expected": true
+    },
+    {
+      "id": "resource-disjoint-content",
+      "description": "Reject a resource containing both representations.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ResourceContents",
+      "input": {
+        "uri": "mem://samples/reports/quarterly.txt",
+        "blob": "YWJj",
+        "text": "abc"
+      },
+      "expected": false
+    },
+    {
+      "id": "overflow-link",
+      "description": "Spill oversized output losslessly and return a compact standard resource_link.",
+      "operation": "resources.overflow",
+      "input": {
+        "thresholdBytes": 256,
+        "uri": "mem://samples/overflow/report-1",
+        "ttlMs": 30000,
+        "cacheScope": "private",
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "text",
+              "text": "Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. "
+            }
+          ],
+          "structuredContent": {
+            "rows": 40
+          }
+        }
+      },
+      "expected": {
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "resource_link",
+              "name": "Full result",
+              "uri": "mem://samples/overflow/report-1",
+              "mimeType": "application/json",
+              "size": 895
+            }
+          ],
+          "structuredContent": {
+            "overflow": true,
+            "sizeBytes": 895
+          }
+        },
+        "stored": {
+          "resultType": "complete",
+          "ttlMs": 30000,
+          "cacheScope": "private",
+          "contents": [
+            {
+              "uri": "mem://samples/overflow/report-1",
+              "mimeType": "application/json",
+              "text": "{\"content\":[{\"text\":\"Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. \",\"type\":\"text\"}],\"resultType\":\"complete\",\"structuredContent\":{\"rows\":40}}"
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "target": "/input/result",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+          "valid": true
+        },
+        {
+          "target": "/expected/result",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+          "valid": true
+        },
+        {
+          "target": "/expected/stored",
+          "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "overflow-boundary",
+      "description": "An output at the threshold remains inline.",
+      "operation": "resources.overflow",
+      "input": {
+        "thresholdBytes": 70,
+        "uri": "mem://samples/overflow/report-1",
+        "ttlMs": 30000,
+        "cacheScope": "private",
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "text",
+              "text": "Sample."
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "text",
+              "text": "Sample."
+            }
+          ]
+        },
+        "stored": null
+      },
+      "checks": [
+        {
+          "target": "/expected/result",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "cache-private-fresh",
+      "description": "A private entry is fresh within TTL for the same principal.",
+      "operation": "resources.cache",
+      "input": {
+        "receivedAtMs": 1000,
+        "nowMs": 1499,
+        "ttlMs": 500,
+        "cacheScope": "private",
+        "cachedFor": "tenant-a",
+        "principal": "tenant-a"
+      },
+      "expected": true
+    },
+    {
+      "id": "cache-expired",
+      "description": "Exactly the TTL boundary is stale.",
+      "operation": "resources.cache",
+      "input": {
+        "receivedAtMs": 1000,
+        "nowMs": 1500,
+        "ttlMs": 500,
+        "cacheScope": "private",
+        "cachedFor": "tenant-a",
+        "principal": "tenant-a"
+      },
+      "expected": false
+    },
+    {
+      "id": "cache-private-other-principal",
+      "description": "A fresh private entry cannot cross an authorization context.",
+      "operation": "resources.cache",
+      "input": {
+        "receivedAtMs": 1000,
+        "nowMs": 1499,
+        "ttlMs": 500,
+        "cacheScope": "private",
+        "cachedFor": "tenant-a",
+        "principal": "tenant-b"
+      },
+      "expected": false
+    },
+    {
+      "id": "cache-public-shared",
+      "description": "Public entries are reusable across principals.",
+      "operation": "resources.cache",
+      "input": {
+        "receivedAtMs": 1000,
+        "nowMs": 1499,
+        "ttlMs": 500,
+        "cacheScope": "public",
+        "cachedFor": "tenant-a",
+        "principal": "tenant-b"
+      },
+      "expected": true
+    },
+    {
+      "id": "cache-zero-ttl",
+      "description": "Zero TTL is immediately stale.",
+      "operation": "resources.cache",
+      "input": {
+        "receivedAtMs": 1000,
+        "nowMs": 1000,
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "cachedFor": "tenant-a",
+        "principal": "tenant-a"
+      },
+      "expected": false
+    },
+    {
+      "id": "cache-negative-ttl",
+      "description": "Cache lifetimes cannot be negative.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceResult",
+      "input": {
+        "resultType": "complete",
+        "ttlMs": -1,
+        "cacheScope": "public",
+        "contents": []
+      },
+      "expected": false
+    },
+    {
+      "id": "listen-request",
+      "description": "Open a stateless notification stream with explicit filters.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/SubscriptionsListenRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": "subscription-1",
+        "method": "subscriptions/listen",
+        "params": {
+          "notifications": {
+            "resourcesListChanged": true,
+            "promptsListChanged": true,
+            "resourceSubscriptions": [
+              "mem://samples/reports/quarterly.txt",
+              "mem://samples/reports/unavailable.txt"
+            ]
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "listen-filtered-notifications",
+      "description": "Acknowledge the supported subset first and correlate only opted-in notifications.",
+      "operation": "resources.subscription",
+      "input": {
+        "id": "subscription-1",
+        "requested": {
+          "resourcesListChanged": true,
+          "promptsListChanged": true,
+          "resourceSubscriptions": [
+            "mem://samples/reports/quarterly.txt",
+            "mem://samples/reports/unavailable.txt"
+          ]
+        },
+        "supported": {
+          "resourcesListChanged": true,
+          "toolsListChanged": true,
+          "resourceSubscriptions": [
+            "mem://samples/reports/quarterly.txt"
+          ]
+        },
+        "events": [
+          {
+            "method": "notifications/tools/list_changed"
+          },
+          {
+            "method": "notifications/resources/list_changed"
+          },
+          {
+            "method": "notifications/resources/updated",
+            "uri": "mem://samples/reports/unavailable.txt"
+          },
+          {
+            "method": "notifications/resources/updated",
+            "uri": "mem://samples/reports/quarterly.txt"
+          },
+          {
+            "method": "notifications/prompts/list_changed"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/subscriptions/acknowledged",
+          "params": {
+            "notifications": {
+              "resourcesListChanged": true,
+              "resourceSubscriptions": [
+                "mem://samples/reports/quarterly.txt"
+              ]
+            },
+            "_meta": {
+              "io.modelcontextprotocol/subscriptionId": "subscription-1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/resources/list_changed",
+          "params": {
+            "_meta": {
+              "io.modelcontextprotocol/subscriptionId": "subscription-1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/resources/updated",
+          "params": {
+            "uri": "mem://samples/reports/quarterly.txt",
+            "_meta": {
+              "io.modelcontextprotocol/subscriptionId": "subscription-1"
+            }
+          }
+        }
+      ],
+      "checks": [
+        {
+          "target": "/expected/0",
+          "schema": "2026-07-28/core.schema.json#/$defs/SubscriptionNotification",
+          "valid": true
+        },
+        {
+          "target": "/expected/1",
+          "schema": "2026-07-28/core.schema.json#/$defs/SubscriptionNotification",
+          "valid": true
+        },
+        {
+          "target": "/expected/2",
+          "schema": "2026-07-28/core.schema.json#/$defs/SubscriptionNotification",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "listen-missing-subscription-id",
+      "description": "A stream delivery without its originating request ID cannot be routed.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/ResourceUpdatedNotification",
+      "input": {
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/updated",
+        "params": {
+          "uri": "mem://samples/reports/quarterly.txt"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "listen-complete",
+      "description": "The final response carries the same subscription ID.",
+      "operation": "schema",
+      "schema": "2026-07-28/core.schema.json#/$defs/SubscriptionsListenResult",
+      "input": {
+        "resultType": "complete",
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": "subscription-1"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "overflow-preserve-error",
+      "description": "Overflow must preserve the original tool error indicator.",
+      "operation": "resources.overflow",
+      "input": {
+        "thresholdBytes": 256,
+        "uri": "mem://samples/overflow/report-1",
+        "ttlMs": 30000,
+        "cacheScope": "private",
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "text",
+              "text": "Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. "
+            }
+          ],
+          "structuredContent": {
+            "rows": 40
+          },
+          "isError": true
+        }
+      },
+      "expected": {
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "resource_link",
+              "name": "Full result",
+              "uri": "mem://samples/overflow/report-1",
+              "mimeType": "application/json",
+              "size": 910
+            }
+          ],
+          "structuredContent": {
+            "overflow": true,
+            "sizeBytes": 910
+          },
+          "isError": true
+        },
+        "stored": {
+          "resultType": "complete",
+          "ttlMs": 30000,
+          "cacheScope": "private",
+          "contents": [
+            {
+              "uri": "mem://samples/overflow/report-1",
+              "mimeType": "application/json",
+              "text": "{\"content\":[{\"text\":\"Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. Sample report line. \",\"type\":\"text\"}],\"isError\":true,\"resultType\":\"complete\",\"structuredContent\":{\"rows\":40}}"
+            }
+          ]
+        }
+      },
+      "checks": [
+        {
+          "target": "/input/result",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+          "valid": true
+        },
+        {
+          "target": "/expected/result",
+          "schema": "2026-07-28/core.schema.json#/$defs/CallToolResult",
+          "valid": true
+        },
+        {
+          "target": "/expected/stored",
+          "schema": "2026-07-28/core.schema.json#/$defs/ReadResourceResult",
+          "valid": true
+        }
+      ]
+    }
+  ]
+}

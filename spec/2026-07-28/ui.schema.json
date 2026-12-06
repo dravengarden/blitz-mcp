@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/ui.schema.json",
+  "title": "MCP Apps dual-track profile (io.modelcontextprotocol/ui)",
+  "description": "The app HTML is read as a resource with resource-level CSP metadata; the model receives a compact structured tool result.",
+  "$ref": "#/$defs/UiBundle",
+  "$defs": {
+    "UiUri": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^ui://[^/?#]+(?:/[^/?#]+)*$"
+    },
+    "UiTool": {
+      "allOf": [
+        {
+          "$ref": "core.schema.json#/$defs/Tool"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "type": "object",
+              "properties": {
+                "ui": {
+                  "type": "object",
+                  "properties": {
+                    "resourceUri": {
+                      "$ref": "#/$defs/UiUri"
+                    },
+                    "visibility": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "model",
+                          "app"
+                        ]
+                      },
+                      "uniqueItems": true
+                    },
+                    "csp": false,
+                    "permissions": false
+                  },
+                  "required": [
+                    "resourceUri"
+                  ]
+                }
+              },
+              "required": [
+                "ui"
+              ]
+            }
+          },
+          "required": [
+            "_meta"
+          ]
+        }
+      ]
+    },
+    "Csp": {
+      "type": "object",
+      "properties": {
+        "connectDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]+)?$"
+          },
+          "uniqueItems": true
+        },
+        "resourceDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]+)?$"
+          },
+          "uniqueItems": true
+        },
+        "frameDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]+)?$"
+          },
+          "uniqueItems": true
+        },
+        "baseUriDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9.-]+(?::[0-9]+)?$"
+          },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "UiResource": {
+      "allOf": [
+        {
+          "$ref": "core.schema.json#/$defs/TextResourceContents"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "uri": {
+              "$ref": "#/$defs/UiUri"
+            },
+            "mimeType": {
+              "const": "text/html;profile=mcp-app"
+            },
+            "_meta": {
+              "type": "object",
+              "properties": {
+                "ui": {
+                  "type": "object",
+                  "properties": {
+                    "csp": {
+                      "$ref": "#/$defs/Csp"
+                    }
+                  },
+                  "required": [
+                    "csp"
+                  ]
+                }
+              },
+              "required": [
+                "ui"
+              ]
+            }
+          },
+          "required": [
+            "uri",
+            "mimeType",
+            "_meta"
+          ]
+        }
+      ]
+    },
+    "UiBundle": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/UiTool"
+        },
+        "result": {
+          "allOf": [
+            {
+              "$ref": "core.schema.json#/$defs/CallToolResult"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "structuredContent": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "structuredContent"
+              ]
+            }
+          ]
+        },
+        "resource": {
+          "$ref": "#/$defs/UiResource"
+        }
+      },
+      "required": [
+        "tool",
+        "result",
+        "resource"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

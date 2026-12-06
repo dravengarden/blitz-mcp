@@ -1,0 +1,622 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "security",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "protected-resource-metadata",
+      "description": "Declare the OAuth Resource Server and its authorization server.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/ProtectedResourceMetadata",
+      "input": {
+        "resource": "https://example.test/mcp",
+        "authorization_servers": [
+          "https://auth.example.test"
+        ],
+        "scopes_supported": [
+          "notes:read",
+          "notes:write"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "authorization-server-metadata",
+      "description": "CIMD support and PKCE S256 are present in AS metadata.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/AuthorizationServerMetadata",
+      "input": {
+        "issuer": "https://auth.example.test",
+        "authorization_endpoint": "https://auth.example.test/authorize",
+        "token_endpoint": "https://auth.example.test/token",
+        "client_id_metadata_document_supported": true,
+        "code_challenge_methods_supported": [
+          "S256"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "protected-resource-invalid",
+      "description": "Resource server metadata requires an HTTPS identifier.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/ProtectedResourceMetadata",
+      "input": {
+        "resource": "http://example.test/mcp",
+        "authorization_servers": [
+          "https://auth.example.test"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "audience-valid",
+      "description": "A verified access grant with the expected resource indicator and scopes succeeds.",
+      "operation": "security.authorize",
+      "input": {
+        "verified": true,
+        "resource": "https://example.test/mcp",
+        "audiences": [
+          "https://example.test/mcp"
+        ],
+        "requiredScopes": [
+          "notes:read"
+        ],
+        "scopes": [
+          "notes:read"
+        ],
+        "resourceMetadata": "https://example.test/.well-known/oauth-protected-resource/mcp"
+      },
+      "expected": {
+        "status": 200
+      }
+    },
+    {
+      "id": "audience-mismatch",
+      "description": "RFC 8707 resource audience binding is exact.",
+      "operation": "security.authorize",
+      "input": {
+        "verified": true,
+        "resource": "https://example.test/mcp",
+        "audiences": [
+          "https://example.test/other-resource"
+        ],
+        "requiredScopes": [
+          "notes:read"
+        ],
+        "scopes": [
+          "notes:read"
+        ],
+        "resourceMetadata": "https://example.test/.well-known/oauth-protected-resource/mcp"
+      },
+      "expected": {
+        "status": 401,
+        "error": "invalid_token"
+      }
+    },
+    {
+      "id": "verification-required",
+      "description": "Do not trust unverified authorization claims.",
+      "operation": "security.authorize",
+      "input": {
+        "verified": false,
+        "resource": "https://example.test/mcp",
+        "audiences": [
+          "https://example.test/mcp"
+        ],
+        "requiredScopes": [
+          "notes:read"
+        ],
+        "scopes": [
+          "notes:read"
+        ],
+        "resourceMetadata": "https://example.test/.well-known/oauth-protected-resource/mcp"
+      },
+      "expected": {
+        "status": 401,
+        "error": "invalid_token"
+      }
+    },
+    {
+      "id": "step-up-insufficient-scope",
+      "description": "The step-up challenge states the required scopes and metadata URL.",
+      "operation": "security.authorize",
+      "input": {
+        "verified": true,
+        "resource": "https://example.test/mcp",
+        "audiences": [
+          "https://example.test/mcp"
+        ],
+        "requiredScopes": [
+          "notes:write",
+          "notes:read"
+        ],
+        "scopes": [
+          "notes:read"
+        ],
+        "resourceMetadata": "https://example.test/.well-known/oauth-protected-resource/mcp"
+      },
+      "expected": {
+        "status": 403,
+        "error": "insufficient_scope",
+        "wwwAuthenticate": "Bearer error=\"insufficient_scope\", scope=\"notes:read notes:write\", resource_metadata=\"https://example.test/.well-known/oauth-protected-resource/mcp\""
+      }
+    },
+    {
+      "id": "issuer-valid",
+      "description": "RFC 9207 authorization response issuer must match the selected issuer.",
+      "operation": "security.issuer",
+      "input": {
+        "expectedIssuer": "https://auth.example.test",
+        "iss": "https://auth.example.test"
+      },
+      "expected": true
+    },
+    {
+      "id": "issuer-mismatch",
+      "description": "Do not accept an authorization response from a different issuer.",
+      "operation": "security.issuer",
+      "input": {
+        "expectedIssuer": "https://auth.example.test",
+        "iss": "https://other-auth.example.test"
+      },
+      "expected": false
+    },
+    {
+      "id": "cimd-draft-zero",
+      "description": "The stable profile uses CIMD draft-00 and exact document identity.",
+      "operation": "security.cimd",
+      "input": {
+        "draft": "00",
+        "document": {
+          "client_id": "https://client.example.test/metadata.json",
+          "client_name": "Sample client",
+          "redirect_uris": [
+            "https://client.example.test/callback"
+          ],
+          "token_endpoint_auth_method": "none"
+        },
+        "requestedId": "https://client.example.test/metadata.json",
+        "fetchedId": "https://client.example.test/metadata.json",
+        "status": 200,
+        "redirected": false
+      },
+      "expected": {
+        "ok": true
+      },
+      "checks": [
+        {
+          "target": "/input/document",
+          "schema": "2026-07-28/security.schema.json#/$defs/CimdDraft00",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "cimd-identifier-mismatch",
+      "description": "Do not normalize client identifiers during comparison.",
+      "operation": "security.cimd",
+      "input": {
+        "draft": "00",
+        "document": {
+          "client_id": "https://client.example.test/metadata.json",
+          "client_name": "Sample client",
+          "redirect_uris": [
+            "https://client.example.test/callback"
+          ],
+          "token_endpoint_auth_method": "none"
+        },
+        "requestedId": "https://client.example.test:443/metadata.json",
+        "fetchedId": "https://client.example.test/metadata.json",
+        "status": 200,
+        "redirected": false
+      },
+      "expected": {
+        "ok": false,
+        "reason": "identifier_mismatch"
+      }
+    },
+    {
+      "id": "cimd-preview-disabled",
+      "description": "Draft-03 handling is not selected implicitly in the stable profile.",
+      "operation": "security.cimd",
+      "input": {
+        "draft": "03",
+        "document": {
+          "client_id": "https://client.example.test/metadata.json",
+          "client_name": "Sample client",
+          "redirect_uris": [
+            "https://client.example.test/callback"
+          ],
+          "token_endpoint_auth_method": "none"
+        },
+        "requestedId": "https://client.example.test/metadata.json",
+        "fetchedId": "https://client.example.test/metadata.json",
+        "status": 200,
+        "redirected": false
+      },
+      "expected": {
+        "ok": false,
+        "reason": "unsupported_draft"
+      }
+    },
+    {
+      "id": "dpop-decoded-shape",
+      "description": "A decoded proof has the DPoP type, asymmetric algorithm, public JWK and required claims.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/DpopProofShape",
+      "input": {
+        "header": {
+          "typ": "dpop+jwt",
+          "alg": "ES256",
+          "jwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "synthetic-x",
+            "y": "synthetic-y"
+          }
+        },
+        "claims": {
+          "jti": "sample-proof-id",
+          "htm": "POST",
+          "htu": "https://example.test/mcp",
+          "iat": 1785230400,
+          "ath": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "dpop-missing-method",
+      "description": "A decoded DPoP proof without the HTTP method is incomplete.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/DpopProofShape",
+      "input": {
+        "header": {
+          "typ": "dpop+jwt",
+          "alg": "ES256",
+          "jwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "synthetic-x",
+            "y": "synthetic-y"
+          }
+        },
+        "claims": {
+          "jti": "sample-proof-id",
+          "htu": "https://example.test/mcp",
+          "iat": 1785230400,
+          "ath": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "dpop-invalid-algorithm",
+      "description": "The DPoP profile does not permit symmetric algorithms.",
+      "operation": "schema",
+      "schema": "2026-07-28/security.schema.json#/$defs/DpopProofShape",
+      "input": {
+        "header": {
+          "typ": "dpop+jwt",
+          "alg": "HS256",
+          "jwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "synthetic-x",
+            "y": "synthetic-y"
+          }
+        },
+        "claims": {
+          "jti": "sample-proof-id",
+          "htm": "POST",
+          "htu": "https://example.test/mcp",
+          "iat": 1785230400,
+          "ath": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "lockfile-verified",
+      "description": "Pin canonical tool, Server Card, and skill manifest snapshots using SHA-256.",
+      "operation": "security.lockfile",
+      "input": {
+        "lockfile": {
+          "version": 1,
+          "pins": {
+            "tools/list": "sha256:a7737c27d7e92030c6cfe89ff42f14f0511914b0d90f7364ecdca27b750a95d0",
+            "server-card": "sha256:cb21d4050faa43d2d4012ce25eab6856a94b064485aebf392f7387bdef58efd6",
+            "skills/manifest": "sha256:7777db9def9f0dcc8f9d521640c20329820a32179a29ca830482138c0e6ad6fb"
+          }
+        },
+        "snapshots": {
+          "tools/list": {
+            "resultType": "complete",
+            "ttlMs": 60000,
+            "cacheScope": "public",
+            "tools": [
+              {
+                "name": "lookup",
+                "description": "Look up a sample.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "found": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "server-card": {
+            "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+            "name": "example.test/sample",
+            "version": "2.0.0",
+            "description": "A synthetic note server.",
+            "remotes": [
+              {
+                "type": "streamable-http",
+                "url": "https://example.test/mcp",
+                "supportedProtocolVersions": [
+                  "2026-07-28"
+                ]
+              }
+            ]
+          },
+          "skills/manifest": {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true
+      },
+      "checks": [
+        {
+          "target": "/input/lockfile",
+          "schema": "2026-07-28/security.schema.json#/$defs/Lockfile",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "lockfile-mismatch",
+      "description": "Schema or instruction drift fails closed rather than silently refreshing the pin.",
+      "operation": "security.lockfile",
+      "input": {
+        "lockfile": {
+          "version": 1,
+          "pins": {
+            "tools/list": "sha256:a7737c27d7e92030c6cfe89ff42f14f0511914b0d90f7364ecdca27b750a95d0",
+            "server-card": "sha256:cb21d4050faa43d2d4012ce25eab6856a94b064485aebf392f7387bdef58efd6",
+            "skills/manifest": "sha256:7777db9def9f0dcc8f9d521640c20329820a32179a29ca830482138c0e6ad6fb"
+          }
+        },
+        "snapshots": {
+          "tools/list": {
+            "resultType": "complete",
+            "ttlMs": 60000,
+            "cacheScope": "public",
+            "tools": [
+              {
+                "name": "lookup",
+                "description": "Updated sample description.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "found": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "server-card": {
+            "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+            "name": "example.test/sample",
+            "version": "2.0.0",
+            "description": "A synthetic note server.",
+            "remotes": [
+              {
+                "type": "streamable-http",
+                "url": "https://example.test/mcp",
+                "supportedProtocolVersions": [
+                  "2026-07-28"
+                ]
+              }
+            ]
+          },
+          "skills/manifest": {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "digest_mismatch",
+        "changed": [
+          "tools/list"
+        ]
+      }
+    },
+    {
+      "id": "lockfile-missing-pin",
+      "description": "A newly observed manifest without a pin is not trusted.",
+      "operation": "security.lockfile",
+      "input": {
+        "lockfile": {
+          "version": 1,
+          "pins": {
+            "tools/list": "sha256:a7737c27d7e92030c6cfe89ff42f14f0511914b0d90f7364ecdca27b750a95d0",
+            "server-card": "sha256:cb21d4050faa43d2d4012ce25eab6856a94b064485aebf392f7387bdef58efd6"
+          }
+        },
+        "snapshots": {
+          "tools/list": {
+            "resultType": "complete",
+            "ttlMs": 60000,
+            "cacheScope": "public",
+            "tools": [
+              {
+                "name": "lookup",
+                "description": "Look up a sample.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                "outputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "found": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "server-card": {
+            "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+            "name": "example.test/sample",
+            "version": "2.0.0",
+            "description": "A synthetic note server.",
+            "remotes": [
+              {
+                "type": "streamable-http",
+                "url": "https://example.test/mcp",
+                "supportedProtocolVersions": [
+                  "2026-07-28"
+                ]
+              }
+            ]
+          },
+          "skills/manifest": {
+            "uri": "skill://samples/sample-notes/SKILL.md",
+            "frontmatter": {
+              "name": "sample-notes",
+              "description": "Summarize sample notes.",
+              "license": "Apache-2.0",
+              "metadata": {
+                "edition": "1"
+              }
+            },
+            "resources": [
+              {
+                "uri": "skill://samples/sample-notes/SKILL.md",
+                "size": 157,
+                "digest": "sha256:dc393f4d09fb5034e6e6d64f8e65eee6e1f7052b180bc8743d0d9d629076bb1b"
+              },
+              {
+                "uri": "skill://samples/sample-notes/assets/sample.bin",
+                "size": 4,
+                "digest": "sha256:3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+              },
+              {
+                "uri": "skill://samples/sample-notes/references/guide.md",
+                "size": 43,
+                "digest": "sha256:c972ca5fc8a6099dc385bdd13968120f7f6c2588fb6a7712ac6e8f751f6c4feb"
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "digest_mismatch",
+        "changed": [
+          "skills/manifest"
+        ]
+      }
+    }
+  ]
+}

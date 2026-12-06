@@ -1,0 +1,329 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/filesystems.schema.json",
+  "title": "Experimental Filesystems (io.modelcontextprotocol/filesystems)",
+  "description": "Stateless preview projection of the resource operations strawman; mutations require a revision precondition.",
+  "$ref": "#/$defs/StatRequest",
+  "$defs": {
+    "StatRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "resources/stat"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "_meta",
+            "uri"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "StatResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "resource": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/Resource"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheScope": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        }
+      },
+      "required": [
+        "resultType",
+        "resource",
+        "revision",
+        "ttlMs",
+        "cacheScope"
+      ]
+    },
+    "WriteRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "resources/write"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            },
+            "contents": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "mimeType": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "blob": false
+                  },
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "mimeType": {
+                      "type": "string"
+                    },
+                    "blob": {
+                      "type": "string",
+                      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+                    },
+                    "text": false
+                  },
+                  "required": [
+                    "blob"
+                  ]
+                }
+              ]
+            },
+            "ifMatch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ifNoneMatch": {
+              "const": "*"
+            }
+          },
+          "required": [
+            "_meta",
+            "uri",
+            "contents"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "ifMatch"
+              ]
+            },
+            {
+              "required": [
+                "ifNoneMatch"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "DeleteRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "resources/delete"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            },
+            "ifMatch": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "_meta",
+            "uri",
+            "ifMatch"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "Change": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "effect": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previousRevision": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "uri",
+        "effect"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "effect": {
+              "const": "created"
+            },
+            "previousRevision": false
+          },
+          "required": [
+            "revision"
+          ]
+        },
+        {
+          "properties": {
+            "effect": {
+              "const": "updated"
+            }
+          },
+          "required": [
+            "revision",
+            "previousRevision"
+          ]
+        },
+        {
+          "properties": {
+            "effect": {
+              "const": "deleted"
+            },
+            "revision": false
+          },
+          "required": [
+            "previousRevision"
+          ]
+        }
+      ]
+    },
+    "WriteResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "resource": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/Resource"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "resultType",
+        "resource",
+        "revision",
+        "changes"
+      ]
+    },
+    "DeleteResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "resultType",
+        "changes"
+      ]
+    }
+  }
+}

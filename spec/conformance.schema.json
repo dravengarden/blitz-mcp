@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/conformance.schema.json",
+  "title": "Shared deterministic conformance suite format",
+  "$ref": "#/$defs/Suite",
+  "$defs": {
+    "Suite": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "const": "../../spec/conformance.schema.json"
+        },
+        "version": {
+          "const": 1
+        },
+        "suite": {
+          "enum": [
+            "skills",
+            "resources",
+            "discovery",
+            "mrtr",
+            "tasks",
+            "observability",
+            "ui",
+            "security",
+            "experimental-2027-03-30"
+          ]
+        },
+        "protocolVersion": {
+          "enum": [
+            "2026-07-28",
+            "2027-03-30"
+          ]
+        },
+        "experimental": {
+          "type": "boolean"
+        },
+        "vectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operation": {
+                "type": "string",
+                "pattern": "^(?:schema|[a-z][a-z0-9-]*\\.[a-z][a-z0-9_]*)$"
+              },
+              "input": {},
+              "expected": {},
+              "schema": {
+                "type": "string",
+                "pattern": "^(?:2026-07-28|experimental/2027-03-30)/[a-z]+\\.schema\\.json#\\/\\$defs\\/[A-Za-z][A-Za-z0-9]*$"
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "target": {
+                      "type": "string",
+                      "pattern": "^/(?:input|expected)(?:/.*)?$"
+                    },
+                    "schema": {
+                      "type": "string",
+                      "pattern": "^(?:2026-07-28|experimental/2027-03-30)/[a-z]+\\.schema\\.json#\\/\\$defs\\/[A-Za-z][A-Za-z0-9]*$"
+                    },
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "target",
+                    "schema",
+                    "valid"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "id",
+              "description",
+              "operation",
+              "input",
+              "expected"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "operation": {
+                      "const": "schema"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "schema"
+                  ],
+                  "properties": {
+                    "expected": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "schema"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "$schema",
+        "version",
+        "suite",
+        "protocolVersion",
+        "experimental",
+        "vectors"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "suite": {
+                "const": "experimental-2027-03-30"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "protocolVersion": {
+                "const": "2027-03-30"
+              },
+              "experimental": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "protocolVersion": {
+                "const": "2026-07-28"
+              },
+              "experimental": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DigestIndex": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "algorithm": {
+          "const": "sha256"
+        },
+        "canonicalization": {
+          "const": "blitz-conformance-json-v1"
+        },
+        "files": {
+          "type": "object",
+          "properties": {
+            "skills/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "resources/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "discovery/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "mrtr/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "tasks/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "observability/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "ui/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "security/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "experimental-2027-03-30/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "skills/vectors.json",
+            "resources/vectors.json",
+            "discovery/vectors.json",
+            "mrtr/vectors.json",
+            "tasks/vectors.json",
+            "observability/vectors.json",
+            "ui/vectors.json",
+            "security/vectors.json",
+            "experimental-2027-03-30/vectors.json"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "version",
+        "algorithm",
+        "canonicalization",
+        "files"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

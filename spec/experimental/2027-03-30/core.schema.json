@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/core.schema.json",
+  "title": "Opt-in MCP 2027-03-30 draft changes",
+  "description": "Draft profile and the five embedded payloads whose optional _meta returns. Not an upstream release; enable only explicitly.",
+  "$ref": "#/$defs/RequestMetaObject",
+  "$defs": {
+    "ExtensionIdentifier": {
+      "enum": [
+        "io.modelcontextprotocol/files",
+        "io.modelcontextprotocol/interceptors",
+        "io.modelcontextprotocol/events",
+        "io.modelcontextprotocol/variants",
+        "io.modelcontextprotocol/filesystems"
+      ]
+    },
+    "Extensions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "RequestMetaObject": {
+      "type": "object",
+      "properties": {
+        "io.modelcontextprotocol/protocolVersion": {
+          "const": "2027-03-30"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {
+          "type": "object",
+          "properties": {
+            "extensions": {
+              "$ref": "#/$defs/Extensions"
+            }
+          }
+        },
+        "io.modelcontextprotocol/clientInfo": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/Implementation"
+        },
+        "io.modelcontextprotocol/server-variant": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "io.modelcontextprotocol/protocolVersion",
+        "io.modelcontextprotocol/clientCapabilities"
+      ]
+    },
+    "CreateMessageRequestParams": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "content": {
+                "$ref": "../../2026-07-28/core.schema.json#/$defs/ContentBlock"
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ]
+          }
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "messages",
+        "maxTokens"
+      ]
+    },
+    "ElicitRequestFormParams": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "const": "form"
+        },
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "object"
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "../../2026-07-28/mrtr.schema.json#/$defs/PrimitiveFieldSchema"
+              }
+            },
+            "required": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "type",
+            "properties"
+          ]
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "message",
+        "requestedSchema"
+      ]
+    },
+    "ElicitRequestURLParams": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "const": "url"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "message",
+        "mode",
+        "url"
+      ]
+    },
+    "ElicitResult": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "accept",
+            "decline",
+            "cancel"
+          ]
+        },
+        "content": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "ListRootsResult": {
+      "type": "object",
+      "properties": {
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^file:"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "roots"
+      ]
+    },
+    "CimdDraft03": {
+      "allOf": [
+        {
+          "$ref": "../../2026-07-28/security.schema.json#/$defs/CimdDraft00"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^/@?#\\s]+/[^?#\\s]+(?:\\?[^#\\s]*)?$"
+            }
+          },
+          "required": [
+            "client_id"
+          ]
+        }
+      ],
+      "$comment": "https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03"
+    }
+  }
+}

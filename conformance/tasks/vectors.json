@@ -1,0 +1,582 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "tasks",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "task-created",
+      "description": "A server-directed task returns a flat durable task handle.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/CreateTaskResult",
+      "input": {
+        "resultType": "task",
+        "taskId": "sample-task",
+        "status": "working",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000
+      },
+      "expected": true
+    },
+    {
+      "id": "task-negative-ttl",
+      "description": "A task TTL must be non-negative or null.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/Task",
+      "input": {
+        "taskId": "sample-task",
+        "status": "working",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": -1,
+        "pollIntervalMs": 1000
+      },
+      "expected": false
+    },
+    {
+      "id": "task-get-request",
+      "description": "Poll a durable task by taskId.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/get",
+        "params": {
+          "taskId": "sample-task",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/tasks": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-get-working",
+      "description": "A working task has no final result yet.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskResult",
+      "input": {
+        "resultType": "complete",
+        "taskId": "sample-task",
+        "status": "working",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000
+      },
+      "expected": true
+    },
+    {
+      "id": "task-get-input-required",
+      "description": "An input_required task returns the pending requests.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskResult",
+      "input": {
+        "resultType": "complete",
+        "taskId": "sample-task",
+        "status": "input_required",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000,
+        "inputRequests": {
+          "choice-1": {
+            "method": "elicitation/create",
+            "params": {
+              "mode": "form",
+              "message": "Choose a report title.",
+              "requestedSchema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "includeNotes": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-get-completed",
+      "description": "A completed task carries its original complete tool result.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskResult",
+      "input": {
+        "resultType": "complete",
+        "taskId": "sample-task",
+        "status": "completed",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000,
+        "result": {
+          "resultType": "complete",
+          "content": [
+            {
+              "type": "text",
+              "text": "Sample."
+            }
+          ]
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-get-failed",
+      "description": "A failed task carries an error rather than a success result.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskResult",
+      "input": {
+        "resultType": "complete",
+        "taskId": "sample-task",
+        "status": "failed",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000,
+        "error": {
+          "code": -32603,
+          "message": "Sample failure."
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-get-completed-no-result",
+      "description": "A terminal success must include its result.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/GetTaskResult",
+      "input": {
+        "resultType": "complete",
+        "taskId": "sample-task",
+        "status": "completed",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000
+      },
+      "expected": false
+    },
+    {
+      "id": "task-update-request",
+      "description": "Supply pending MRTR responses in a tasks/update request.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/UpdateTaskRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/update",
+        "params": {
+          "taskId": "sample-task",
+          "inputResponses": {
+            "choice-1": {
+              "action": "accept",
+              "content": {
+                "title": "Sample report"
+              }
+            }
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/tasks": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-update-result",
+      "description": "Update acknowledges the input without replacing the task lifecycle.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/UpdateTaskResult",
+      "input": {
+        "resultType": "complete"
+      },
+      "expected": true
+    },
+    {
+      "id": "task-cancel-request",
+      "description": "Cancellation requests name a task.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/CancelTaskRequest",
+      "input": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/cancel",
+        "params": {
+          "taskId": "sample-task",
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+              "extensions": {
+                "io.modelcontextprotocol/tasks": {}
+              }
+            }
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "task-cancel-result",
+      "description": "Cancellation acknowledgement is not itself a terminal result.",
+      "operation": "schema",
+      "schema": "2026-07-28/tasks.schema.json#/$defs/CancelTaskResult",
+      "input": {
+        "resultType": "complete"
+      },
+      "expected": true
+    },
+    {
+      "id": "lifecycle-input-then-complete",
+      "description": "Resolve task input and poll until completed.",
+      "operation": "tasks.transition",
+      "input": {
+        "status": "working",
+        "actions": [
+          {
+            "event": "tasks/get"
+          },
+          {
+            "event": "request_input"
+          },
+          {
+            "event": "tasks/update",
+            "pending": [
+              "choice-1"
+            ],
+            "inputResponses": {
+              "choice-1": {
+                "action": "accept"
+              }
+            }
+          },
+          {
+            "event": "complete"
+          },
+          {
+            "event": "tasks/get"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "status": "working",
+          "cancelRequested": false
+        },
+        {
+          "accepted": true,
+          "status": "input_required",
+          "cancelRequested": false
+        },
+        {
+          "accepted": true,
+          "status": "working",
+          "cancelRequested": false
+        },
+        {
+          "accepted": true,
+          "status": "completed",
+          "cancelRequested": false
+        },
+        {
+          "accepted": true,
+          "status": "completed",
+          "cancelRequested": false
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-wrong-input",
+      "description": "Keep the task waiting if update does not answer the pending requests.",
+      "operation": "tasks.transition",
+      "input": {
+        "status": "input_required",
+        "actions": [
+          {
+            "event": "tasks/update",
+            "pending": [
+              "choice-1"
+            ],
+            "inputResponses": {
+              "other": {
+                "action": "cancel"
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "status": "input_required",
+          "cancelRequested": false
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-cooperative-cancel",
+      "description": "A cancel request signals the worker; worker acknowledgement marks the terminal state.",
+      "operation": "tasks.transition",
+      "input": {
+        "status": "working",
+        "actions": [
+          {
+            "event": "tasks/cancel"
+          },
+          {
+            "event": "tasks/get"
+          },
+          {
+            "event": "cancel_ack"
+          },
+          {
+            "event": "tasks/get"
+          },
+          {
+            "event": "complete"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "status": "working",
+          "cancelRequested": true
+        },
+        {
+          "accepted": true,
+          "status": "working",
+          "cancelRequested": true
+        },
+        {
+          "accepted": true,
+          "status": "cancelled",
+          "cancelRequested": true
+        },
+        {
+          "accepted": true,
+          "status": "cancelled",
+          "cancelRequested": true
+        },
+        {
+          "accepted": false,
+          "status": "cancelled",
+          "cancelRequested": true
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-completion-race",
+      "description": "Completion may win before a cancellation is acknowledged; the terminal status remains immutable.",
+      "operation": "tasks.transition",
+      "input": {
+        "status": "working",
+        "actions": [
+          {
+            "event": "tasks/cancel"
+          },
+          {
+            "event": "complete"
+          },
+          {
+            "event": "cancel_ack"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "status": "working",
+          "cancelRequested": true
+        },
+        {
+          "accepted": true,
+          "status": "completed",
+          "cancelRequested": true
+        },
+        {
+          "accepted": false,
+          "status": "completed",
+          "cancelRequested": true
+        }
+      ]
+    },
+    {
+      "id": "lifecycle-terminal-immutable",
+      "description": "Update and cancellation must not resurrect a terminal task.",
+      "operation": "tasks.transition",
+      "input": {
+        "status": "failed",
+        "actions": [
+          {
+            "event": "tasks/cancel"
+          },
+          {
+            "event": "request_input"
+          },
+          {
+            "event": "tasks/get"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "status": "failed",
+          "cancelRequested": false
+        },
+        {
+          "accepted": false,
+          "status": "failed",
+          "cancelRequested": false
+        },
+        {
+          "accepted": true,
+          "status": "failed",
+          "cancelRequested": false
+        }
+      ]
+    },
+    {
+      "id": "task-create-negotiated",
+      "description": "Create a handle only after per-request capability negotiation and durable storage.",
+      "operation": "tasks.create",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "summarize",
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {
+                  "io.modelcontextprotocol/tasks": {}
+                }
+              }
+            }
+          }
+        },
+        "task": {
+          "taskId": "sample-task",
+          "status": "working",
+          "createdAt": "2026-07-28T12:00:00Z",
+          "lastUpdatedAt": "2026-07-28T12:00:00Z",
+          "ttlMs": 60000,
+          "pollIntervalMs": 1000
+        },
+        "durable": true
+      },
+      "expected": {
+        "resultType": "task",
+        "taskId": "sample-task",
+        "status": "working",
+        "createdAt": "2026-07-28T12:00:00Z",
+        "lastUpdatedAt": "2026-07-28T12:00:00Z",
+        "ttlMs": 60000,
+        "pollIntervalMs": 1000
+      },
+      "checks": [
+        {
+          "target": "/expected",
+          "schema": "2026-07-28/tasks.schema.json#/$defs/CreateTaskResult",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "id": "task-create-not-durable",
+      "description": "Do not publish a task handle that cannot yet be polled.",
+      "operation": "tasks.create",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "summarize",
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {
+                  "io.modelcontextprotocol/tasks": {}
+                }
+              }
+            }
+          }
+        },
+        "task": {
+          "taskId": "sample-task",
+          "status": "working",
+          "createdAt": "2026-07-28T12:00:00Z",
+          "lastUpdatedAt": "2026-07-28T12:00:00Z",
+          "ttlMs": 60000,
+          "pollIntervalMs": 1000
+        },
+        "durable": false
+      },
+      "expected": {
+        "ok": false,
+        "reason": "task_not_durable"
+      }
+    },
+    {
+      "id": "task-create-not-negotiated",
+      "description": "Do not return a task result to a client that did not opt in to the extension.",
+      "operation": "tasks.create",
+      "input": {
+        "request": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "summarize",
+            "_meta": {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {}
+            }
+          }
+        },
+        "task": {
+          "taskId": "sample-task",
+          "status": "working",
+          "createdAt": "2026-07-28T12:00:00Z",
+          "lastUpdatedAt": "2026-07-28T12:00:00Z",
+          "ttlMs": 60000,
+          "pollIntervalMs": 1000
+        },
+        "durable": true
+      },
+      "expected": {
+        "ok": false,
+        "reason": "missing_client_capability"
+      }
+    }
+  ]
+}

@@ -1,57 +1,42 @@
 {
-  description = "Blitz MCP development shell and runtime packages";
+  description = "Blitz MCP v2 four-language development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { self, nixpkgs }:
+  outputs = { nixpkgs, ... }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      # workerd is not packaged in nixpkgs; pin Cloudflare's release binary.
-      workerd = pkgs: pkgs.stdenv.mkDerivation rec {
-        pname = "workerd";
-        version = "1.20261129.1";
-        src = pkgs.fetchurl {
-          url = "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-${version}.tgz";
-          hash = "sha256-5HSiPR40BaaEW4LnXtNAtMwSmJRv4sE313jzeYsfa0E=";
-        };
-        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-        buildInputs = [ pkgs.stdenv.cc.cc.lib ];
-        sourceRoot = "package";
-        installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
-      };
-      blitzSupervisor = pkgs: pkgs.pkgsStatic.rustPlatform.buildRustPackage {
-        pname = "blitz-supervisor";
-        version = "0.1.0";
-        src = pkgs.lib.fileset.toSource {
-          root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ];
-        };
-        cargoLock.lockFile = ./Cargo.lock;
-        cargoBuildFlags = [ "-p" "blitz-sandbox" "--bin" "blitz-supervisor" ];
-        doCheck = false;
-      };
     in {
-      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" ] (system:
+      devShells = forAll (pkgs:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
-          w = workerd pkgs;
-          sup = blitzSupervisor pkgs;
+          # TypeScript 7 is the native Go compiler (formerly typescript-go).
+          # This nixpkgs revision installs it as tsc; preserve the tsgo entrypoint.
+          tsgo = pkgs.writeShellScriptBin "tsgo" ''
+            exec ${pkgs.typescript_7}/bin/tsc "$@"
+          '';
+          python = pkgs.python312.withPackages (ps: [
+            ps.jsonschema
+            ps.pyyaml
+            ps.pytest
+            ps.rfc3987
+            ps.rfc3339-validator
+            ps.uri-template
+            ps.uritemplate
+          ]);
         in {
-          workerd = w;
-          benchmark-chromium = pkgs.chromium;
-          blitz-supervisor = sup;
-          blitz-runtime = pkgs.symlinkJoin {
-            name = "blitz-runtime";
-            paths = [ sup w pkgs.esbuild pkgs.bubblewrap ];
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo rustc clippy rustfmt
+              go golangci-lint
+              nodejs_24 typescript_7 tsgo oxlint oxfmt
+              python uv ruff basedpyright
+              jq git
+            ];
+            # Do not silently download a different toolchain.
+            GOTOOLCHAIN = "local";
+            UV_PYTHON_DOWNLOADS = "never";
           };
         });
-      devShells = forAll (pkgs: {
-        default = pkgs.mkShell {
-          packages = [ pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.python3 ]
-            ++ pkgs.lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux")
-              [ (workerd pkgs) pkgs.bubblewrap pkgs.esbuild ];
-        };
-      });
     };
 }

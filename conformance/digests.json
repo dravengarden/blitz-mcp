@@ -1,0 +1,16 @@
+{
+  "algorithm": "sha256",
+  "canonicalization": "blitz-conformance-json-v1",
+  "files": {
+    "discovery/vectors.json": "sha256:4b5df89b0accb6d3a0660ec5aa6180ff6a3197b80ed884b22462cf8afabd1cf5",
+    "experimental-2027-03-30/vectors.json": "sha256:500e5d7e7da351fc0a5a02cac7d5f66d23f76a068956da449d7fa17d14c85a61",
+    "mrtr/vectors.json": "sha256:dcdd79a9e7159f18d728067dcae14aa0b17550829131505b8de07eb824f00895",
+    "observability/vectors.json": "sha256:e95400d39a1412cdc881ec321be0f15291f1fd348b44a995da70157df020aa49",
+    "resources/vectors.json": "sha256:f751b3e8a1a83ea4f876915d870f0143fdc073351e1334a7d6ff5486951dfd81",
+    "security/vectors.json": "sha256:a2bf741d7d5be337bbfa2652a73499a2d5320cdafd96745896460b3b5e2ce674",
+    "skills/vectors.json": "sha256:afbc0335115a2d7b25be1aeb3866e64b8218401f11749172f357da62d6617d71",
+    "tasks/vectors.json": "sha256:2f2133571f8e6b71ee941879611d7b0ea745c4295614f7c90eb97e186a62df4a",
+    "ui/vectors.json": "sha256:6ef9fc46d065dc393482ee7395ed46a3a351756b019f9062760cb7c11d9d9d77"
+  },
+  "version": 1
+}
