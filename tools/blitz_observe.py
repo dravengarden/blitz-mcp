@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Privacy-safe bounded-enum MCP telemetry and transparent stdio observer.
+"""Observe stateless MCP 2026-07-28 without exporting request or result data.
 
-Proxies newline-delimited JSON-RPC 2.0 MCP traffic (`blitz_observe.py wrap`)
-while emitting strictly bounded-enum telemetry records via a non-blocking
-bounded background exporter. All untrusted / free-form fields (arguments,
-search terms, unapproved tool names, error messages, paths, and raw session IDs)
-are hashed or dropped before export so observation can neither leak secrets nor
-block MCP response forwarding.
+The stdio wrapper forwards bytes unchanged; HTTP integrations can use the same
+per-exchange projector. Telemetry attributes match the closed v2 conformance
+profile. Local A/B joins use a separate opaque experiment ID, never a wire
+session, request, task, subscription, trace, or user ID. No content, arbitrary
+metadata, error strings, resource URIs, continuation state or hashes of them
+leave the projector. Numeric byte counts and timing are measurements, not
+metric dimensions.
 """
 
 from __future__ import annotations
@@ -17,64 +18,68 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 import queue
+import re
+import stat
 import subprocess
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
-APPROVED_METHODS = {
-    "initialize",
-    "server/discover",
-    "tools/list",
-    "tools/call",
-    "resources/list",
-    "resources/read",
-    "ping",
-    "notifications/initialized",
+VERSION = "2026-07-28"
+VERSION_META = "io.modelcontextprotocol/protocolVersion"
+CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
+SCHEMA = "blitz_observe_v2"
+
+# Keep the semantic convention dimensions in sync with the shared profile.
+ATTRIBUTE_ENUMS = {
+    "mcp.method.name": frozenset(
+        {
+            "tools/call",
+            "tools/list",
+            "resources/read",
+            "resources/list",
+            "server/discover",
+            "skills/list",
+            "skills/get",
+            "tasks/get",
+            "tasks/update",
+            "tasks/cancel",
+            "subscriptions/listen",
+            "other",
+        }
+    ),
+    "gen_ai.operation.name": frozenset({"execute_tool", "other"}),
+    "gen_ai.tool.name": frozenset({"summarize", "lookup", "other"}),
+    "error.type": frozenset(
+        {"invalid_argument", "permission_denied", "internal", "other"}
+    ),
+    "blitz.outcome": frozenset({"ok", "error", "cancelled"}),
 }
-
-DEFAULT_APPROVED_TOOLS = {"status", "read", "execute", "receipt"}
-
-APPROVED_ERROR_CODES = {
-    "invalid_argument",
-    "invalid_help",
-    "permission_denied",
-    "not_found",
-    "deadline_exceeded",
-    "result_too_large",
-    "capacity",
-    "confirmation_required",
-    "operation_conflict",
-    "outcome_unknown",
-    "runtime_unavailable",
-    "unsupported_in_era",
-    "backend_error",
-    "duplicate_key",
-    "lone_surrogate",
-    "negative_zero",
-    "not_int53",
-    "not_decimal_string",
-    "rpc_parse_error",
-    "rpc_invalid_request",
-    "rpc_method_not_found",
-    "rpc_invalid_params",
-    "rpc_internal_error",
-}
-
+APPROVED_METHODS = ATTRIBUTE_ENUMS["mcp.method.name"]
+# Only trusted local transcript parser configuration may augment these names.
+DEFAULT_APPROVED_TOOLS = frozenset({"summarize", "lookup"})
+RESULT_TYPES = frozenset({"complete", "input_required", "task", "error", "other"})
+ARMS = frozenset({"baseline", "candidate", "direct-only", "hybrid", "codeact", "other"})
+TRANSPORTS = frozenset({"stdio", "streamable-http", "other"})
+TOOL_BUCKETS = frozenset({"summarize", "lookup", "approved_tool", "unlisted_tool"})
 JSONRPC_CODE_MAP = {
-    -32700: "rpc_parse_error",
-    -32600: "rpc_invalid_request",
-    -32601: "rpc_method_not_found",
-    -32602: "rpc_invalid_params",
-    -32603: "rpc_internal_error",
+    -32700: "invalid_argument",
+    -32600: "invalid_argument",
+    -32602: "invalid_argument",
+    -32603: "internal",
 }
+LOCAL_ERRORS = ATTRIBUTE_ENUMS["error.type"]
 
-_LOCAL_DERIVE_KEY = b"blitz-observe-local-session-v1"
+# Without an explicitly supplied local join secret, pseudonyms are confined to
+# this process. A public constant must not be used as a key for user IDs.
+_LOCAL_DERIVE_KEY = os.urandom(32)
+_CORRELATION_KEY = os.urandom(32)
+OPAQUE_SESSION_RE = re.compile(r"^sess_[0-9a-f]{32}$")
 OWNED_REGISTRY_FILENAME = ".blitz-observe-registry.json"
 MAX_CLASSIFY_LINE_BYTES = 1 << 20
 MAX_INFLIGHT_REQUESTS = 1024
@@ -84,141 +89,266 @@ STREAM_CHUNK_BYTES = 16384
 
 def _effective_secret(salt: bytes | None = None) -> bytes:
     if salt is not None:
+        if not salt:
+            raise ValueError("empty local join key")
         return salt
     env_secret = os.environ.get("BLITZ_SESSION_SECRET")
-    if env_secret:
-        return env_secret.encode("utf-8")
-    return _LOCAL_DERIVE_KEY
+    return env_secret.encode("utf-8") if env_secret else _LOCAL_DERIVE_KEY
 
 
 def opaque_session_id(raw: str | None = None, *, salt: bytes | None = None) -> str:
-    """Always derive an opaque local session ID via HMAC-SHA256 (never pass raw input verbatim)."""
-    key = _effective_secret(salt)
-    if raw:
-        digest = hmac.new(key, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
-        return f"sess_{digest}"
-    return f"sess_{uuid.uuid4().hex[:16]}"
+    """Derive a local A/B join pseudonym; never recognize an input as already opaque."""
+    if raw is None or raw == "":
+        return "sess_" + os.urandom(16).hex()
+    digest = hmac.new(
+        _effective_secret(salt), raw.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return "sess_" + digest[:32]
+
+
+def require_shared_join_key() -> None:
+    """Persisted A/B enrollment/joins need the same explicitly configured key."""
+    if not os.environ.get("BLITZ_SESSION_SECRET"):
+        raise ValueError(
+            "configure a local BLITZ_SESSION_SECRET for cross-process A/B joins"
+        )
+
+
+def _enum(value: Any, allowed: frozenset[str], fallback: str = "other") -> str:
+    return value if isinstance(value, str) and value in allowed else fallback
 
 
 def classify_method(method: Any) -> str:
-    if isinstance(method, str) and method in APPROVED_METHODS:
-        return method
-    return "other"
+    return _enum(method, APPROVED_METHODS)
 
 
-def classify_tool(name: Any, approved_tools: set[str]) -> str:
-    if isinstance(name, str) and name in approved_tools:
-        return name
-    return "unlisted_tool"
+def classify_tool(name: Any, approved_tools: set[str] | frozenset[str]) -> str:
+    """Trusted local transcript parser allowlist (not an exported metric dimension)."""
+    return _enum(name, frozenset(approved_tools), "unlisted_tool")
 
 
-def classify_help_selector(selector: Any, approved_topics: set[str]) -> str:
-    """Map help selectors to bounded buckets; NEVER log search terms or unknown strings."""
-    if not isinstance(selector, str) or not selector:
-        return "invalid_selector"
-    if selector == "index":
-        return "index"
-    if selector in ("all", "sdk"):
-        return "sdk"
-    if selector.startswith("search:"):
-        return "search"
-    if "," in selector:
-        return "batch"
-    topic = selector.split(".", 1)[0]
-    if topic in approved_topics:
-        return f"approved_topic:{topic}"
-    return "unlisted_selector"
+def redact_attributes(data: dict[str, Any]) -> dict[str, str]:
+    """Project arbitrary input onto exactly the bounded conformance attributes."""
+    result = {}
+    for name, allowed in ATTRIBUTE_ENUMS.items():
+        if name in data:
+            value = data[name]
+            if isinstance(value, str) and value in allowed:
+                result[name] = value
+            elif "other" in allowed:
+                result[name] = "other"
+    return result
 
 
 def classify_error_code(reply: Any) -> str | None:
-    """Extract only an allowlisted error code enum; safely type-checks untrusted payloads."""
+    """Read only standard RPC/error flags, never arbitrary tool payloads."""
     if not isinstance(reply, dict):
         return None
-    err_obj = reply.get("error")
-    if isinstance(err_obj, dict):
-        data = err_obj.get("data")
-        if isinstance(data, dict):
-            code = data.get("code")
-            if isinstance(code, str) and code in APPROVED_ERROR_CODES:
-                return code
-        rpc_code = err_obj.get("code")
-        if isinstance(rpc_code, int) and not isinstance(rpc_code, bool) and rpc_code in JSONRPC_CODE_MAP:
-            return JSONRPC_CODE_MAP[rpc_code]
-        return "other_error"
+    if "error" in reply:
+        error = reply["error"]
+        code = error.get("code") if isinstance(error, dict) else None
+        if type(code) is int:
+            return JSONRPC_CODE_MAP.get(code, "other")
+        return "other"
     result = reply.get("result")
-    if not isinstance(result, dict):
-        return None
-    sc = result.get("structuredContent")
-    if isinstance(sc, dict):
-        err = sc.get("error")
-        if isinstance(err, dict):
-            code = err.get("code")
-            if isinstance(code, str) and code in APPROVED_ERROR_CODES:
-                return code
-            return "other_error"
-        outcome = sc.get("outcome")
-        if outcome in ("rejected", "unknown"):
-            return "outcome_unknown" if outcome == "unknown" else "other_error"
-    if result.get("isError"):
-        return "other_error"
-    return None
+    return (
+        "other" if isinstance(result, dict) and result.get("isError") is True else None
+    )
+
+
+def _classify_request(
+    req: dict[str, Any], approved_tools: set[str] | frozenset[str]
+) -> dict[str, Any]:
+    method = classify_method(req.get("method"))
+    params = req.get("params")
+    params = params if isinstance(params, dict) else {}
+    meta = params.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    stateless = meta.get(VERSION_META) == VERSION and isinstance(
+        meta.get(CAPABILITIES_META), dict
+    )
+    bucket = None
+    if method == "tools/call":
+        name = params.get("name")
+        # Free-form configured names never enter the exported event or attributes.
+        if isinstance(name, str) and name in DEFAULT_APPROVED_TOOLS:
+            bucket = name
+        elif isinstance(name, str) and name in approved_tools:
+            bucket = "approved_tool"
+        else:
+            bucket = "unlisted_tool"
+    return {
+        "method": method,
+        "tool_bucket": bucket,
+        "protocolVersion": VERSION if stateless else "other",
+    }
+
+
+def _complete_record(
+    metadata: dict[str, Any],
+    response: dict[str, Any],
+    *,
+    local_id: str,
+    arm: str,
+    transport: str,
+    request_bytes: int,
+    response_bytes: int,
+    elapsed_ms: float,
+) -> dict[str, Any]:
+    method = metadata["method"]
+    bucket = metadata["tool_bucket"]
+    error = classify_error_code(response)
+    result = response.get("result")
+    result_type = (
+        _enum(result.get("resultType"), RESULT_TYPES - {"error"})
+        if isinstance(result, dict)
+        else "other"
+    )
+    if "error" in response:
+        result_type = "error"
+    attributes = {
+        "mcp.method.name": method,
+        "blitz.outcome": "error" if error else "ok",
+    }
+    if method == "tools/call":
+        attributes.update(
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": _enum(bucket, ATTRIBUTE_ENUMS["gen_ai.tool.name"]),
+            }
+        )
+    if error:
+        attributes["error.type"] = error
+    return {
+        "schema": SCHEMA,
+        "ts_ms": int(time.time() * 1000),
+        "session_id": local_id,
+        "arm": _enum(arm, ARMS),
+        "transport": _enum(transport, TRANSPORTS),
+        **metadata,
+        "attributes": redact_attributes(attributes),
+        "result_type": result_type,
+        "is_error": error is not None,
+        "error_code": error,
+        "request_bytes": request_bytes,
+        "response_bytes": response_bytes,
+        "elapsed_ms": round(elapsed_ms, 3),
+    }
 
 
 def build_telemetry_record(
     *,
-    session_id: str,
-    arm: str,
+    session_id: str | None = None,
+    arm: str = "baseline",
     req_msg: dict[str, Any],
     resp_msg: dict[str, Any],
     request_bytes: int,
     response_bytes: int,
     elapsed_ms: float,
-    approved_tools: set[str],
-    approved_topics: set[str],
+    transport: str = "stdio",
+    approved_tools: set[str] | frozenset[str] = DEFAULT_APPROVED_TOOLS,
 ) -> dict[str, Any]:
-    """Construct one strictly bounded-enum telemetry event."""
-    method = classify_method(req_msg.get("method"))
-    params = req_msg.get("params") if isinstance(req_msg.get("params"), dict) else {}
-    tool_bucket: str | None = None
-    help_bucket: str | None = None
-    if method == "tools/call":
-        tool_name = params.get("name")
-        tool_bucket = classify_tool(tool_name, approved_tools)
-        args = params.get("arguments")
-        if tool_bucket == "read" and isinstance(args, dict) and "help" in args and args["help"] is not None:
-            help_bucket = classify_help_selector(args["help"], approved_topics)
-    err_code = classify_error_code(resp_msg)
-    return {
-        "schema": "blitz_observe_v1",
-        "ts_ms": int(time.time() * 1000),
-        "session_id": session_id,
-        "arm": arm,
-        "method": method,
-        "tool_bucket": tool_bucket,
-        "help_bucket": help_bucket,
-        "is_error": err_code is not None,
-        "error_code": err_code,
-        "request_bytes": int(request_bytes),
-        "response_bytes": int(response_bytes),
-        "elapsed_ms": round(elapsed_ms, 3),
-    }
+    """Observe one completed stateless exchange, including HTTP POST exchanges.
+
+    The optional session_id is a local experiment seed and is always derived;
+    it is NOT read from the request metadata or HTTP headers.
+    """
+    result = _complete_record(
+        _classify_request(req_msg, approved_tools),
+        resp_msg,
+        local_id=opaque_session_id(session_id),
+        arm=arm,
+        transport=transport,
+        request_bytes=request_bytes,
+        response_bytes=response_bytes,
+        elapsed_ms=elapsed_ms,
+    )
+    if not valid_record(result):
+        raise ValueError("invalid telemetry measurements")
+    return result
 
 
 def _correlation_key(raw_id: Any) -> str | None:
-    """Validate JSON-RPC request ID shape/size and return a fixed-size keyed digest."""
-    if isinstance(raw_id, bool):
-        return None
+    """Use a process-local bounded HMAC key for in-flight requests, never export it."""
     if isinstance(raw_id, str):
-        if len(raw_id.encode("utf-8")) > 256:
+        try:
+            encoded = raw_id.encode("utf-8")
+        except UnicodeError:
             return None
-        payload = f"s:{raw_id}".encode("utf-8")
-    elif isinstance(raw_id, int):
-        if raw_id < -(1 << 63) or raw_id > (1 << 63) - 1:
+        if len(encoded) > 256:
             return None
+        payload = b"s:" + encoded
+    elif type(raw_id) is int and -(1 << 63) <= raw_id < (1 << 63):
         payload = f"i:{raw_id}".encode("ascii")
     else:
         return None
-    return hmac.new(_effective_secret(), payload, hashlib.sha256).hexdigest()[:24]
+    return hmac.new(_CORRELATION_KEY, payload, hashlib.sha256).hexdigest()
+
+
+def valid_record(record: dict[str, Any]) -> bool:
+    """Fail closed at the sink boundary, even for callers bypassing the projector."""
+    if set(record) != {
+        "schema",
+        "ts_ms",
+        "session_id",
+        "arm",
+        "transport",
+        "method",
+        "tool_bucket",
+        "protocolVersion",
+        "attributes",
+        "result_type",
+        "is_error",
+        "error_code",
+        "request_bytes",
+        "response_bytes",
+        "elapsed_ms",
+    }:
+        return False
+    if not (
+        record["schema"] == SCHEMA
+        and isinstance(record["session_id"], str)
+        and OPAQUE_SESSION_RE.fullmatch(record["session_id"])
+        and type(record["is_error"]) is bool
+    ):
+        return False
+    rules = {
+        "arm": ARMS,
+        "transport": TRANSPORTS,
+        "method": APPROVED_METHODS,
+        "protocolVersion": frozenset({VERSION, "other"}),
+        "result_type": RESULT_TYPES,
+    }
+    for key, options in rules.items():
+        if not isinstance(record[key], str) or record[key] not in options:
+            return False
+    for key, options in (("tool_bucket", TOOL_BUCKETS), ("error_code", LOCAL_ERRORS)):
+        if record[key] is not None and (
+            not isinstance(record[key], str) or record[key] not in options
+        ):
+            return False
+    if any(
+        type(record[k]) is not int or not 0 <= record[k] <= 2**53 - 1
+        for k in ("ts_ms", "request_bytes", "response_bytes")
+    ):
+        return False
+    elapsed = record["elapsed_ms"]
+    if (
+        type(elapsed) not in (int, float)
+        or not 0 <= elapsed <= 2**53 - 1
+        or not math.isfinite(elapsed)
+    ):
+        return False
+    attrs = record["attributes"]
+    return bool(
+        isinstance(attrs, dict)
+        and attrs == redact_attributes(attrs)
+        and attrs.get("mcp.method.name") == record["method"]
+        and attrs.get("blitz.outcome") in ("ok", "error", "cancelled")
+        and record["is_error"] == (record["error_code"] is not None)
+        and record["is_error"] == (attrs["blitz.outcome"] == "error")
+        and attrs.get("error.type") == record["error_code"]
+    )
 
 
 def _append_and_verify_owned(sink_path: Path, line_bytes: bytes) -> bool:
@@ -247,7 +377,7 @@ def _append_and_verify_owned(sink_path: Path, line_bytes: bytes) -> bool:
                                 and isinstance(meta.get("ino"), int)
                             ):
                                 entries[name] = {"dev": meta["dev"], "ino": meta["ino"]}
-                except Exception:
+                except (OSError, ValueError, TypeError, RecursionError):
                     entries = {}
 
             created_new = False
@@ -261,23 +391,32 @@ def _append_and_verify_owned(sink_path: Path, line_bytes: bytes) -> bool:
             except FileExistsError:
                 fd = os.open(
                     sink_path,
-                    os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_WRONLY
+                    | os.O_APPEND
+                    | os.O_NONBLOCK
+                    | getattr(os, "O_NOFOLLOW", 0),
                 )
             try:
                 st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return False
                 if not created_new:
                     prev = entries.get(sink_path.name)
-                    if prev is None or prev["dev"] != st.st_dev or prev["ino"] != st.st_ino:
-                        # Existing file was NOT created by blitz_observe; still append
-                        # telemetry if writable, but DO NOT register it for deletion.
-                        os.write(fd, line_bytes)
-                        return True
+                    if (
+                        prev is None
+                        or prev["dev"] != st.st_dev
+                        or prev["ino"] != st.st_ino
+                    ):
+                        # Existing file was not created by this observer.
+                        return False
                 os.write(fd, line_bytes)
                 if created_new:
                     entries[sink_path.name] = {"dev": st.st_dev, "ino": st.st_ino}
                     tmp = reg_path.with_suffix(f".tmp.{os.getpid()}")
                     tmp.write_text(
-                        json.dumps({"schema": "blitz_observe_registry_v2", "entries": entries}),
+                        json.dumps(
+                            {"schema": "blitz_observe_registry_v2", "entries": entries}
+                        ),
                         encoding="utf-8",
                     )
                     os.replace(tmp, reg_path)
@@ -289,39 +428,29 @@ def _append_and_verify_owned(sink_path: Path, line_bytes: bytes) -> bool:
 
 
 def append_telemetry(sink_path: Path | None, record: dict[str, Any]) -> bool:
-    """Append one bounded record to JSONL sink and track owned file identity; never raises on I/O errors."""
+    """Append only closed, bounded records to a local sink."""
+    if not valid_record(record):
+        return False
     if sink_path is None:
         return True
     try:
-        line = (json.dumps(record, separators=(",", ":"), ensure_ascii=True) + "\n").encode("utf-8")
+        line = (
+            json.dumps(
+                record, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+            )
+            + "\n"
+        ).encode("utf-8")
         return _append_and_verify_owned(sink_path, line)
     except OSError:
         return False
-
-
-def _classify_request_metadata(
-    req_msg: dict[str, Any],
-    *,
-    approved_tools: set[str],
-    approved_topics: set[str],
-) -> tuple[str, str | None, str | None]:
-    """Extract ONLY bounded-enum request metadata immediately so raw request payloads are never retained."""
-    method = classify_method(req_msg.get("method"))
-    tool_bucket: str | None = None
-    help_bucket: str | None = None
-    if method == "tools/call":
-        params = req_msg.get("params") if isinstance(req_msg.get("params"), dict) else {}
-        tool_bucket = classify_tool(params.get("name"), approved_tools)
-        args = params.get("arguments")
-        if tool_bucket == "read" and isinstance(args, dict) and "help" in args and args["help"] is not None:
-            help_bucket = classify_help_selector(args["help"], approved_topics)
-    return method, tool_bucket, help_bucket
 
 
 class BoundedTelemetryExporter:
     """Non-blocking bounded-queue exporter so slow/broken sinks never stall MCP forwarding."""
 
     def __init__(self, sink_path: Path | None, max_queue: int = 1024) -> None:
+        if type(max_queue) is not int or not 1 <= max_queue <= 65536:
+            raise ValueError("invalid telemetry queue capacity")
         self.sink_path = sink_path
         self.queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=max_queue)
         self.dropped = 0
@@ -453,12 +582,11 @@ def wrap_stdio(
     cmd: list[str],
     *,
     sink_path: Path | None,
-    session_id: str,
-    arm: str,
-    approved_tools: set[str],
-    approved_topics: set[str],
+    session_id: str | None = None,
+    arm: str = "baseline",
+    approved_tools: set[str] | frozenset[str] = DEFAULT_APPROVED_TOOLS,
 ) -> int:
-    """Transparently wrap a stdio MCP server process with bounded streaming and correlation state."""
+    """Transparently wrap a stateless stdio server with bounded request correlation."""
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -467,78 +595,85 @@ def wrap_stdio(
         bufsize=0,
     )
     assert proc.stdin is not None and proc.stdout is not None
-    # Stores ONLY classified metadata keyed by fixed-size digest:
-    # digest -> (method, tool_bucket, help_bucket, req_bytes, t0)
-    inflight: collections.OrderedDict[str, tuple[str, str | None, str | None, int, float]] = (
+    local_id = opaque_session_id(session_id)
+    # Stores only classified request metadata, sizes and elapsed-time origins;
+    # the fixed-size digest of each wire request ID never leaves this map.
+    inflight: collections.OrderedDict[str, tuple[dict[str, Any], int, float]] = (
         collections.OrderedDict()
     )
     lock = threading.Lock()
     exporter = BoundedTelemetryExporter(sink_path)
 
-    def _evict_expired(now: float) -> None:
-        while inflight:
-            oldest_key, oldest_val = next(iter(inflight.items()))
-            if now - oldest_val[4] > INFLIGHT_TTL_SECONDS or len(inflight) >= MAX_INFLIGHT_REQUESTS:
-                inflight.pop(oldest_key, None)
-            else:
-                break
+    def evict_expired(now: float) -> None:
+        while (
+            inflight and now - next(iter(inflight.values()))[2] >= INFLIGHT_TTL_SECONDS
+        ):
+            inflight.popitem(last=False)
 
-    def on_request_line(raw_line: bytes | None, line_bytes: int, oversized: bool) -> None:
+    def on_request_line(
+        raw_line: bytes | None, line_bytes: int, oversized: bool
+    ) -> None:
         if oversized or raw_line is None:
             return
         try:
-            msg = json.loads(raw_line.decode("utf-8"))
-            if isinstance(msg, dict) and "id" in msg and "method" in msg:
-                key = _correlation_key(msg["id"])
-                if key is None:
-                    return
-                method, tool_bucket, help_bucket = _classify_request_metadata(
-                    msg, approved_tools=approved_tools, approved_topics=approved_topics
-                )
-                now = time.monotonic()
-                with lock:
-                    _evict_expired(now)
-                    inflight[key] = (method, tool_bucket, help_bucket, line_bytes, now)
-        except Exception:
+            msg = json.loads(raw_line)
+            if (
+                not isinstance(msg, dict)
+                or msg.get("jsonrpc") != "2.0"
+                or not isinstance(msg.get("method"), str)
+            ):
+                return
+            key = _correlation_key(msg.get("id"))
+            if key is None:
+                return
+            metadata = _classify_request(msg, approved_tools)
+            now = time.monotonic()
+            with lock:
+                evict_expired(now)
+                if len(inflight) >= MAX_INFLIGHT_REQUESTS:
+                    inflight.popitem(last=False)
+                inflight.pop(key, None)
+                inflight[key] = (metadata, line_bytes, now)
+        except (ValueError, RecursionError, TypeError):
             pass
 
-    def on_response_line(raw_line: bytes | None, line_bytes: int, oversized: bool) -> None:
+    def on_response_line(
+        raw_line: bytes | None, line_bytes: int, oversized: bool
+    ) -> None:
         if oversized or raw_line is None:
             return
         try:
-            msg = json.loads(raw_line.decode("utf-8"))
-            # Match ONLY JSON-RPC responses (never server-initiated requests with "method").
+            msg = json.loads(raw_line)
             if (
-                isinstance(msg, dict)
-                and "id" in msg
-                and "method" not in msg
-                and ("result" in msg or "error" in msg)
+                not isinstance(msg, dict)
+                or msg.get("jsonrpc") != "2.0"
+                or "method" in msg
+                or not (("result" in msg) ^ ("error" in msg))
             ):
-                key = _correlation_key(msg["id"])
-                if key is None:
-                    return
-                with lock:
-                    started = inflight.pop(key, None)
-                if started is not None:
-                    method, tool_bucket, help_bucket, req_bytes, t0 = started
-                    err_code = classify_error_code(msg)
-                    exporter.enqueue(
-                        {
-                            "schema": "blitz_observe_v1",
-                            "ts_ms": int(time.time() * 1000),
-                            "session_id": session_id,
-                            "arm": arm,
-                            "method": method,
-                            "tool_bucket": tool_bucket,
-                            "help_bucket": help_bucket,
-                            "is_error": err_code is not None,
-                            "error_code": err_code,
-                            "request_bytes": int(req_bytes),
-                            "response_bytes": int(line_bytes),
-                            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 3),
-                        }
-                    )
-        except Exception:
+                return
+            key = _correlation_key(msg.get("id"))
+            if key is None:
+                return
+            now = time.monotonic()
+            with lock:
+                evict_expired(now)
+                started = inflight.pop(key, None)
+            if started is None:
+                return
+            metadata, req_bytes, t0 = started
+            exporter.enqueue(
+                _complete_record(
+                    metadata,
+                    msg,
+                    local_id=local_id,
+                    arm=arm,
+                    transport="stdio",
+                    request_bytes=req_bytes,
+                    response_bytes=line_bytes,
+                    elapsed_ms=(now - t0) * 1000,
+                )
+            )
+        except (ValueError, RecursionError, TypeError):
             pass
 
     def pump_stdin() -> None:
@@ -549,7 +684,7 @@ def wrap_stdio(
                 on_request_line,
                 classify_before_forward=True,
             )
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError):
             pass
         finally:
             try:
@@ -560,50 +695,68 @@ def wrap_stdio(
     def pump_stdout() -> None:
         try:
             _stream_lines_bounded(proc.stdout, sys.stdout.buffer, on_response_line)
-        except BrokenPipeError:
-            pass
+        except (BrokenPipeError, OSError):
+            # A disconnected consumer must not leave a blocked child.
+            proc.terminate()
 
     t_in = threading.Thread(target=pump_stdin, daemon=True)
     t_out = threading.Thread(target=pump_stdout, daemon=True)
     t_in.start()
     t_out.start()
-    t_out.join()
-    rc = proc.wait()
-    exporter.close()
-    return rc
+    try:
+        t_out.join()
+        return proc.wait()
+    finally:
+        exporter.close()
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    w = sub.add_parser("wrap", help="Transparently wrap a stdio MCP server")
-    w.add_argument("--output", type=Path, default=None, help="Local JSONL telemetry sink path")
-    w.add_argument("--session-id", default=None, help="Optional session seed (always locally HMAC-derived)")
-    w.add_argument("--arm", default="baseline", help="Experiment arm tag (bounded token)")
-    w.add_argument("--approved-tools", default="", help="Comma-separated allowlisted tool names")
-    w.add_argument("--approved-topics", default="", help="Comma-separated allowlisted help topics")
+    w = sub.add_parser("wrap", help="Transparently wrap a stateless stdio MCP server")
+    w.add_argument(
+        "--output", type=Path, default=None, help="Local JSONL telemetry sink path"
+    )
+    w.add_argument(
+        "--session-id",
+        default=None,
+        help="Optional local A/B seed (always HMAC-derived)",
+    )
+    w.add_argument("--arm", choices=sorted(ARMS), default="baseline")
+    w.add_argument(
+        "--approved-tools",
+        default="",
+        help="Comma-separated trusted names, mapped to an approved_tool bucket",
+    )
     w.add_argument("cmd", nargs=argparse.REMAINDER, help="Wrapped MCP command after --")
     args = parser.parse_args(argv)
-
     cmd = list(args.cmd)
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
     if not cmd:
         parser.error("wrap requires a target command after --")
-
+    if args.session_id:
+        try:
+            require_shared_join_key()
+        except ValueError as error:
+            parser.error(str(error))
     approved_tools = set(DEFAULT_APPROVED_TOOLS) | {
         t.strip() for t in args.approved_tools.split(",") if t.strip()
     }
-    approved_topics = {t.strip() for t in args.approved_topics.split(",") if t.strip()}
-    arm = args.arm if args.arm in {"baseline", "candidate", "direct-only", "hybrid", "codeact"} else "other"
-    sid = opaque_session_id(args.session_id)
     return wrap_stdio(
         cmd,
         sink_path=args.output,
-        session_id=sid,
-        arm=arm,
+        session_id=args.session_id,
+        arm=args.arm,
         approved_tools=approved_tools,
-        approved_topics=approved_topics,
     )
 
 

@@ -47,6 +47,8 @@ SCAN_ROOTS = [
     ROOT / "skills",
     ROOT / "docs",
     ROOT / "eval",
+    ROOT / "benchmarks",
+    ROOT / "tools",
     ROOT / "README.md",
 ]
 SCAN_EXTS = {".md", ".json", ".jsonl", ".py", ".txt", ".yml", ".yaml", ".toml"}

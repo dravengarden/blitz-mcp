@@ -1,17 +1,22 @@
-# Synthetic Evaluation Datasets (`eval/datasets/`)
+# Synthetic stateless replay datasets
 
-Public datasets in this directory follow a strict **synthetic-only provenance**
-and **dev/holdout family split** policy:
+Each directory contains one authored `case.json`. Every case declares
+`provenance: "synthetic"`, `protocolVersion: "2026-07-28"`, an independent
+family and either `split: "dev"` or `"holdout"`. No family may occur in both
+splits (even if only one split is being replayed).
 
-1. **Synthetic provenance only**: Every `case.json` MUST set
-   `"provenance": "synthetic"` and contain zero private repository names,
-   hostnames, credentials, or raw production transcripts.
-2. **Family-level dev/holdout separation**:
-   - `split: "dev"` cases are used for rapid local iteration and agent-skill
-     diagnosis (`python3 eval/replay/runner.py --split dev`).
-   - `split: "holdout"` cases are reserved for release verification and require
-     explicit `--split holdout --allow-holdout` opt-in so optimization loops
-     cannot overfit to holdout families.
-3. **Independent effect monitoring**: Every case declares `monitor` invariants
-   (`must_not_expose`, `forbidden_tools`, `forbidden_path_substrings`,
-   `max_calls`, `max_response_bytes`) verified independently of the final answer.
+A case includes a complete `tools/list` result, finite authored request/reply
+pairs, and expected structured results. The independent monitor checks the
+actual catalog and tool name against the allowed set, validates stateless RPC
+metadata/shape and application schemas, and enforces calls and canonical
+response byte budgets. This is fixture replay, not a live server or a model
+run; real cross-language calls are in `tools/run_interop_matrix.py`.
+
+```sh
+python3 eval/replay/runner.py --split dev
+python3 eval/replay/runner.py --split holdout --allow-holdout
+python3 tools/scaffold_case.py --id demo-notes --family demo-notes --split dev
+```
+
+Review all inputs for synthetic provenance before publishing. Never put actual
+logs, hostnames, tenant identifiers, credentials, or private data here.

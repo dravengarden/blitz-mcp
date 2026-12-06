@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "provenance": "synthetic",
+  "cases": [
+    {
+      "id": "small",
+      "text": "Sample note. ",
+      "repetitions": 2,
+      "thresholdBytes": 1024,
+      "expectOverflow": false
+    },
+    {
+      "id": "large",
+      "text": "Sample note. ",
+      "repetitions": 512,
+      "thresholdBytes": 1024,
+      "expectOverflow": true
+    },
+    {
+      "id": "unicode",
+      "text": "Résumé ☀. ",
+      "repetitions": 256,
+      "thresholdBytes": 1024,
+      "expectOverflow": true
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/benchmarks/client-matrix.schema.json",
+  "title": "Synthetic MCP client capability and behavior matrix",
+  "type": "object",
+  "required": ["version", "provenance", "evidenceKind", "protocolVersion", "clients"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "provenance": {"const": "synthetic"},
+    "evidenceKind": {"const": "illustrative-not-observed"},
+    "protocolVersion": {"const": "2026-07-28"},
+    "clients": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {"$ref": "#/$defs/client"},
+      "allOf": [
+        {"contains": {"properties": {"client": {"const": "Claude Code"}}, "required": ["client"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"client": {"const": "Codex"}}, "required": ["client"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"client": {"const": "Antigravity"}}, "required": ["client"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"client": {"const": "VS Code Copilot"}}, "required": ["client"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"client": {"const": "Cursor"}}, "required": ["client"]}, "minContains": 1, "maxContains": 1}
+      ]
+    }
+  },
+  "$defs": {
+    "support": {"enum": ["supported", "unsupported", "opt-in", "unknown"]},
+    "client": {
+      "type": "object",
+      "required": ["client", "capabilities", "behavior"],
+      "additionalProperties": false,
+      "properties": {
+        "client": {"enum": ["Claude Code", "Codex", "Antigravity", "VS Code Copilot", "Cursor"]},
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["statelessHttp", "stdio", "toolSearch", "ptc", "strictOutputSchema", "skills", "resourceLink", "discovery", "mrtr", "tasks", "ui", "experimental20270330"],
+          "properties": {
+            "statelessHttp": {"$ref": "#/$defs/support"},
+            "stdio": {"$ref": "#/$defs/support"},
+            "toolSearch": {"$ref": "#/$defs/support"},
+            "ptc": {"$ref": "#/$defs/support"},
+            "strictOutputSchema": {"$ref": "#/$defs/support"},
+            "skills": {"$ref": "#/$defs/support"},
+            "resourceLink": {"$ref": "#/$defs/support"},
+            "discovery": {"$ref": "#/$defs/support"},
+            "mrtr": {"$ref": "#/$defs/support"},
+            "tasks": {"$ref": "#/$defs/support"},
+            "ui": {"$ref": "#/$defs/support"},
+            "experimental20270330": {"enum": ["unsupported", "opt-in", "unknown"]}
+          }
+        },
+        "behavior": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["toolLoading", "structuredResults", "resourceLinkFetch", "catalogOrder", "responseCache", "mrtr", "taskPolling"],
+          "properties": {
+            "toolLoading": {"enum": ["eager", "deferred", "unknown"]},
+            "structuredResults": {"enum": ["inline", "programmatic", "unknown"]},
+            "resourceLinkFetch": {"enum": ["lazy", "eager", "manual", "unknown"]},
+            "catalogOrder": {"enum": ["preserved", "reordered", "unknown"]},
+            "responseCache": {"enum": ["honors-ttl-and-scope", "disabled", "unknown"]},
+            "mrtr": {"enum": ["form", "form-and-url", "unsupported", "unknown"]},
+            "taskPolling": {"enum": ["automatic", "manual", "unsupported", "unknown"]}
+          }
+        }
+      }
+    }
+  }
+}

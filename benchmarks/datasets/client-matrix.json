@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "provenance": "synthetic",
+  "evidenceKind": "illustrative-not-observed",
+  "protocolVersion": "2026-07-28",
+  "clients": [
+    {
+      "client": "Claude Code",
+      "capabilities": {
+        "statelessHttp": "unknown",
+        "stdio": "unknown",
+        "toolSearch": "unknown",
+        "ptc": "unknown",
+        "strictOutputSchema": "unknown",
+        "skills": "unknown",
+        "resourceLink": "unknown",
+        "discovery": "unknown",
+        "mrtr": "unknown",
+        "tasks": "unknown",
+        "ui": "unknown",
+        "experimental20270330": "unknown"
+      },
+      "behavior": {
+        "toolLoading": "unknown",
+        "structuredResults": "unknown",
+        "resourceLinkFetch": "unknown",
+        "catalogOrder": "unknown",
+        "responseCache": "unknown",
+        "mrtr": "unknown",
+        "taskPolling": "unknown"
+      }
+    },
+    {
+      "client": "Codex",
+      "capabilities": {
+        "statelessHttp": "unknown",
+        "stdio": "unknown",
+        "toolSearch": "unknown",
+        "ptc": "unknown",
+        "strictOutputSchema": "unknown",
+        "skills": "unknown",
+        "resourceLink": "unknown",
+        "discovery": "unknown",
+        "mrtr": "unknown",
+        "tasks": "unknown",
+        "ui": "unknown",
+        "experimental20270330": "unknown"
+      },
+      "behavior": {
+        "toolLoading": "unknown",
+        "structuredResults": "unknown",
+        "resourceLinkFetch": "unknown",
+        "catalogOrder": "unknown",
+        "responseCache": "unknown",
+        "mrtr": "unknown",
+        "taskPolling": "unknown"
+      }
+    },
+    {
+      "client": "Antigravity",
+      "capabilities": {
+        "statelessHttp": "unknown",
+        "stdio": "unknown",
+        "toolSearch": "unknown",
+        "ptc": "unknown",
+        "strictOutputSchema": "unknown",
+        "skills": "unknown",
+        "resourceLink": "unknown",
+        "discovery": "unknown",
+        "mrtr": "unknown",
+        "tasks": "unknown",
+        "ui": "unknown",
+        "experimental20270330": "unknown"
+      },
+      "behavior": {
+        "toolLoading": "unknown",
+        "structuredResults": "unknown",
+        "resourceLinkFetch": "unknown",
+        "catalogOrder": "unknown",
+        "responseCache": "unknown",
+        "mrtr": "unknown",
+        "taskPolling": "unknown"
+      }
+    },
+    {
+      "client": "VS Code Copilot",
+      "capabilities": {
+        "statelessHttp": "unknown",
+        "stdio": "unknown",
+        "toolSearch": "unknown",
+        "ptc": "unknown",
+        "strictOutputSchema": "unknown",
+        "skills": "unknown",
+        "resourceLink": "unknown",
+        "discovery": "unknown",
+        "mrtr": "unknown",
+        "tasks": "unknown",
+        "ui": "unknown",
+        "experimental20270330": "unknown"
+      },
+      "behavior": {
+        "toolLoading": "unknown",
+        "structuredResults": "unknown",
+        "resourceLinkFetch": "unknown",
+        "catalogOrder": "unknown",
+        "responseCache": "unknown",
+        "mrtr": "unknown",
+        "taskPolling": "unknown"
+      }
+    },
+    {
+      "client": "Cursor",
+      "capabilities": {
+        "statelessHttp": "unknown",
+        "stdio": "unknown",
+        "toolSearch": "unknown",
+        "ptc": "unknown",
+        "strictOutputSchema": "unknown",
+        "skills": "unknown",
+        "resourceLink": "unknown",
+        "discovery": "unknown",
+        "mrtr": "unknown",
+        "tasks": "unknown",
+        "ui": "unknown",
+        "experimental20270330": "unknown"
+      },
+      "behavior": {
+        "toolLoading": "unknown",
+        "structuredResults": "unknown",
+        "resourceLinkFetch": "unknown",
+        "catalogOrder": "unknown",
+        "responseCache": "unknown",
+        "mrtr": "unknown",
+        "taskPolling": "unknown"
+      }
+    }
+  ]
+}

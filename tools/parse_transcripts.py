@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from collections import Counter
@@ -22,6 +23,7 @@ from blitz_observe import (
     OWNED_REGISTRY_FILENAME,
     classify_tool,
     opaque_session_id,
+    require_shared_join_key,
 )
 
 SUPPORTED_CLIENTS = ("codex", "claude", "antigravity")
@@ -29,7 +31,9 @@ OWNED_LOG_PREFIX = "blitz-observe-"
 
 
 def _opt_nonneg_int(val: Any) -> int | None:
-    if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+    if type(val) is int and val >= 0:
+        return val
+    if type(val) is float and math.isfinite(val) and val >= 0 and val.is_integer():
         return int(val)
     return None
 
@@ -261,6 +265,11 @@ def main(argv: list[str]) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "parse":
+        if args.session_id:
+            try:
+                require_shared_join_key()
+            except ValueError as error:
+                parser.error(str(error))
         approved = {t.strip() for t in args.approved_tools.split(",") if t.strip()}
         summary = parse_file(
             args.path,
