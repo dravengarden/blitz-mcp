@@ -1,165 +1,395 @@
-const LAYERS = [
+const MODULES = [
   {
-    num: "Layer 1 · V8 Isolate Boundary",
-    title: "3-Isolate workerd Split — Zero Host Capabilities",
+    id: "skills",
+    num: "01 · Stable",
+    name: "skills",
+    short: "SEP-2640 Final",
+    spec: "io.modelcontextprotocol/skills · 35 vectors",
+    title: "Verified Agent Skills over MCP (SEP-2640)",
     summary:
-      "Untrusted LLM code runs inside a dedicated V8 isolate (program) completely isolated from trusted plumbing. Even if user code attempts prototype pollution or forged stdout lines, it cannot reach secrets or hijack completion.",
+      "Serve progressive workflow bundles over standard skill:// URIs from directories, embedded filesystems, or dynamic generators, with canonical raw-byte SHA-256 manifests and client-side integrity verification.",
     bullets: [
-      "program isolate receives only the generated api proxy — no fs, no process.env, no raw sockets, no broker secret.",
-      "gateway isolate holds the per-run HMAC secret and Unix-socket binding separately from untrusted code.",
-      "runner isolate reads bounded output and stamps the terminal frame with a per-run cryptographic nonce.",
-      "esbuild strips TypeScript inside the same locked-down sandbox before workerd ever starts.",
+      "Parses strict JSON-compatible YAML frontmatter in SKILL.md and builds complete file manifests (up to 512 files / 16 MiB per skill).",
+      "Exposes standard skills/list, skills/get, resources/read, and optional resources/directory/read (directoryRead capability).",
+      "Per-request / per-tenant filtering automatically enforces cacheScope: \"private\" and hides denied nested manifests.",
+      "Client lazy loader verifies raw SHA-256 digests against the manifest and invalidates origin-bound approvals on any drift.",
     ],
+    imports: {
+      TypeScript: "blitz-mcp/skills",
+      Rust: "blitz_mcp::skills (blitz-skills)",
+      Go: ".../sdk/go/skills",
+      Python: "blitz_mcp.skills",
+    },
   },
   {
-    num: "Layer 2 · Linux Kernel Containment",
-    title: "bubblewrap Namespaces + Verified seccomp-BPF Denylist",
+    id: "resources",
+    num: "02 · Stable",
+    name: "resources",
+    short: "Overflow & Cache",
+    spec: "2026-07-28 Core + SEP-2549 · 30 vectors",
+    title: "Resources, Overflow Middleware & Subscriptions",
     summary:
-      "Before any JavaScript runs, the Linux kernel strips capabilities, unshares every namespace, blocks network egress, mounts only the exact ELF library closure read-only, and installs a seccomp-BPF syscall filter.",
+      "Static resources and RFC 6570 URI templates with scheme/root/byte-size guards, automatic large-output overflow to resource_link, SEP-2549 cache policies, and filtered subscriptions/listen delivery.",
     bullets: [
-      "bubblewrap launches with --unshare-all, --cap-drop ALL, --die-with-parent, --new-session, and zero network interfaces.",
-      "Only the exact dynamic-library closure of workerd/esbuild is mounted read-only; /home, /etc secrets, and host disks do not exist.",
-      "seccomp-BPF blocks non-AF_UNIX sockets, ptrace, mount, bpf, io_uring, userfaultfd, and namespace escapes.",
-      "Mode::Production runs live startup self-checks (including verifying SeccompFilters in /proc/self/status) and fails closed if any probe fails.",
+      "RFC 6570 template routing with exact round-trip re-expansion checks, path traversal rejection, and bounded byte readers.",
+      "Overflow middleware spills oversized tools/call payloads to a pluggable TTL store and returns a compact summary + standard resource_link.",
+      "Native SEP-2549 caching (ttlMs, cacheScope: \"public\" | \"private\") partitioned strictly by origin and authorization context.",
+      "Unified subscriptions/listen correlation issuing _meta[\"io.modelcontextprotocol/subscriptionId\"] and filtering allowed updates.",
     ],
+    imports: {
+      TypeScript: "blitz-mcp/resources",
+      Rust: "blitz_mcp::resources (blitz-resources)",
+      Go: ".../sdk/go/resources",
+      Python: "blitz_mcp.resources",
+    },
   },
   {
-    num: "Layer 3 · Lifecycle & Resource Supervision",
-    title: "blitz-supervisor over Delegated cgroup v2",
+    id: "discovery",
+    num: "03 · Stable",
+    name: "discovery",
+    short: "Cards & Registry",
+    spec: "server/discover + SEP-2127 · 27 vectors",
+    title: "Discovery, Server Cards & Prompt-Cache Stability",
     summary:
-      "Blitz never trusts guest JavaScript to honor its own timeout or clean up child tasks. A standalone static supervisor binary owns the cgroup v2 subtree and enforces hard kernel limits.",
+      "Stateless capability negotiation, SEP-2127 Server Cards, domain-wide AI Catalogs, official Registry server.json manifests, deterministic tool ordering, and Streamable HTTP routing headers.",
     bullets: [
-      "Enforces hard memory.max, memory.swap.max = 0, and pids.max per sandbox run.",
-      "Independent monotonic wall-clock watchdog terminates busy loops (while(true){}) deterministically.",
-      "Cooperative early cancellation aborts in-flight runs immediately when MCP clients send notifications/cancelled.",
-      "Unconditionally reaps every process via cgroup.kill before returning a single authoritative verdict.",
+      "Implements stateless server/discover negotiation without legacy initialize handshakes or session cookies.",
+      "Emits and validates <mcp-url>/server-card, /.well-known/ai-catalog.json, and official MCP Registry server.json documents.",
+      "Enforces lexicographic tools/list ordering and canonical input/output JSON Schema byte budgets for prompt-cache stability.",
+      "Validates and mirrors Mcp-Method, Mcp-Name, and Mcp-Protocol-Version headers at the Streamable HTTP boundary.",
     ],
+    imports: {
+      TypeScript: "blitz-mcp/discovery",
+      Rust: "blitz_mcp::discovery (blitz-discovery)",
+      Go: ".../sdk/go/discovery",
+      Python: "blitz_mcp.discovery",
+    },
   },
   {
-    num: "Layer 4 · Protocol, Authorization & Atomic Writes",
-    title: "HMAC Unix Broker, Scoped Grants & Taint-on-Refusal Rollback",
+    id: "mrtr",
+    num: "04 · Stable",
+    name: "mrtr",
+    short: "SEP-2322 HITL",
+    spec: "SEP-2322 Multi Round-Trip · 15 vectors",
+    title: "Stateless Multi Round-Trip Requests & Elicitation",
     summary:
-      "Every backend call crosses an HMAC-SHA256 Unix-socket broker powered by blitz-core. Inputs are validated at the raw byte level, intersected with the caller's Grant, and writes commit atomically or roll back completely.",
+      "Drive multi-turn Form Mode and URL Mode user elicitation without server-side session affinity using signed stateless continuation tokens.",
     bullets: [
-      "Strict raw-byte ingress rejects duplicate JSON keys, lone UTF-16 surrogates, invalid UTF-8, depth > 64, -0, undeclared numbers, and integers outside ±(2^53 - 1).",
-      "Every call is intersected with the run's immutable Grant snapshot and metered against call-count and byte budgets.",
-      "Idempotent execute requires OperationId + canonical operation_fingerprint and rejects conflicting replays with operation_conflict.",
-      "Staged write programs taint the WriteSession on any refused broker call — even if guest JS catches the error in try/catch — guaranteeing full rollback.",
+      "Returns standard resultType: \"input_required\" responses for structured Form Mode schemas and out-of-band URL Mode prompts.",
+      "Signs opaque continuation claims (HMAC-SHA256 / AES-GCM AEAD) bound to caller principal, RPC method, tool name, and short TTL.",
+      "Validates accepted user form responses against the original schema before resuming tool execution.",
+      "Explicit host-driven elicitation callbacks — clients never auto-approve or auto-visit URLs silently.",
     ],
+    imports: {
+      TypeScript: "blitz-mcp/mrtr",
+      Rust: "blitz_mcp::mrtr (blitz-mrtr)",
+      Go: ".../sdk/go/mrtr",
+      Python: "blitz_mcp.mrtr",
+    },
+  },
+  {
+    id: "tasks",
+    num: "05 · Stable",
+    name: "tasks",
+    short: "SEP-2663 Durable",
+    spec: "io.modelcontextprotocol/tasks · 20 vectors",
+    title: "Server-Directed Durable Tasks",
+    summary:
+      "Long-running asynchronous tool execution with flat resultType: \"task\" creation, atomic state transitions, cooperative cancellation, and built-in Memory and SQLite stores.",
+    bullets: [
+      "Persists task records before returning a handle; enforces atomic compare-and-swap transitions so terminal states never resurrect.",
+      "Full standard RPC lifecycle: tasks/get, tasks/update (for mid-task input), and cooperative tasks/cancel.",
+      "Built-in Memory and restart-persistent SQLite TaskStore adapters across TypeScript, Rust, Go, and Python.",
+      "Bounded client polling helpers with abort signals, TTL expiry, and principal ownership checks.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/tasks",
+      Rust: "blitz_mcp::tasks (blitz-tasks)",
+      Go: ".../sdk/go/tasks",
+      Python: "blitz_mcp.tasks",
+    },
+  },
+  {
+    id: "security",
+    num: "06 · Stable",
+    name: "security",
+    short: "OAuth 2.1 & Pinning",
+    spec: "RFC 8707 · 9207 · 9728 · DPoP · 18 vectors",
+    title: "OAuth 2.1 Resource Server, Lockfile Pinning & CI Auditors",
+    summary:
+      "Fail-closed authorization middleware, supply-chain SHA-256 lockfile pinning over tools, Server Cards, and Skills, plus deterministic static auditors for CI.",
+    bullets: [
+      "OAuth 2.1 Bearer middleware with RFC 9728 protected-resource metadata, exact RFC 8707 audience checks, RFC 9207 issuer checks, and 403 insufficient_scope step-up challenges.",
+      "Verifies CIMD (draft-00 in stable; draft-03 via experimental validator), DPoP proof bindings, and RFC 8693 Token Exchange.",
+      "Client-side SHA-256 Lockfile Pinning hashes canonical tools/list, server-card, and SEP-2640 skill manifests — failing closed on drift.",
+      "Static CI auditors lint provider strict-mode JSON Schemas, tool annotation consistency, hidden characters, and secret-like literals.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/security",
+      Rust: "blitz_mcp::security (blitz-security)",
+      Go: ".../sdk/go/security",
+      Python: "blitz_mcp.security",
+    },
+  },
+  {
+    id: "observability",
+    num: "07 · Stable",
+    name: "observability",
+    short: "SEP-414 & OTel",
+    spec: "SEP-414 W3C Trace · 7 vectors",
+    title: "W3C Trace Propagation & Zero-Leakage Telemetry",
+    summary:
+      "Propagate version-00 W3C Trace Context in MCP _meta while exporting strictly bounded-enum OpenTelemetry GenAI/MCP spans and metrics.",
+    bullets: [
+      "Extracts and injects traceparent, tracestate, and baggage in request _meta without leaking baggage into telemetry labels.",
+      "Exports only fixed, bounded-enum MCP/GenAI semantic dimensions — never arguments, resource URIs, payloads, or raw exception messages.",
+      "Composable Tower / Fetch / Go / Python middleware hooks with caller-owned OpenTelemetry exporters.",
+      "Separates trace correlation from high-cardinality metrics to prevent PII leakage and cardinality explosions.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/observability",
+      Rust: "blitz_mcp::observability (blitz-observability)",
+      Go: ".../sdk/go/observability",
+      Python: "blitz_mcp.observability",
+    },
+  },
+  {
+    id: "ui",
+    num: "08 · Stable",
+    name: "ui",
+    short: "MCP Apps Stable",
+    spec: "io.modelcontextprotocol/ui · 9 vectors",
+    title: "Dual-Track MCP Apps UI & Strict CSP",
+    summary:
+      "Return interactive HTML UI resources for human reviewers alongside compact, independently byte-bounded structuredContent summaries for models.",
+    bullets: [
+      "Registers ui:// HTML resources with MIME text/html;profile=mcp-app and explicit HTTPS-only CSP metadata (wildcards rejected).",
+      "Binds tool metadata to the UI resource URI while keeping full HTML strictly off the model-facing result track.",
+      "Enforces independent byte budgets on model-facing structuredContent summaries to protect context windows.",
+      "Host-sandboxed by design: Blitz validates bindings and CSP policies without rendering untrusted HTML in-process.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/ui",
+      Rust: "blitz_mcp::ui (blitz-ui)",
+      Go: ".../sdk/go/ui",
+      Python: "blitz_mcp.ui",
+    },
+  },
+  {
+    id: "client",
+    num: "09 · Stable",
+    name: "client",
+    short: "Composed Client",
+    spec: "Stateless 2026-07-28 Client",
+    title: "Composable Stateless MCP Client",
+    summary:
+      "Unifies official SDK client transports with stateless discovery, scoped caching, verified Skills loading, lazy resource links, subscriptions, MRTR, Tasks, tracing, and lockfile pinning.",
+    bullets: [
+      "Always discovers peers via the modern 2026-07-28 envelope and rejects legacy session fallback.",
+      "Response cache respects ttlMs, cacheScope, origin, and full authorization-context partitioning with subscription invalidation.",
+      "Lazily resolves overflow resource_link references over the same MCP connection only when requested.",
+      "Exposes the underlying official SDK client directly whenever raw SDK methods are needed.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/client",
+      Rust: "blitz_mcp::client (blitz-client)",
+      Go: ".../sdk/go/client",
+      Python: "blitz_mcp.Client",
+    },
+  },
+  {
+    id: "experimental",
+    num: "+1 · Opt-In Preview",
+    name: "experimental/2027-03-30",
+    short: "Isolated Draft Boundary",
+    spec: "Draft 2027-03-30 · 59 vectors",
+    experimental: true,
+    title: "Explicit Opt-In Frontier 2027-03-30 Projections",
+    summary:
+      "Strictly isolated draft models and negotiation gates for upcoming 2027-03-30 MCP changes. Default entrypoints never import, register, or advertise these capabilities.",
+    bullets: [
+      "Draft extensions: io.modelcontextprotocol/files (metadata-first + upload_required), interceptors (SEP-2624), events (SEP-3415), variants (SEP-2053), and filesystems.",
+      "Includes CIMD draft-03 document/fetch validation and restored optional _meta on CreateMessage, Elicit, and ListRoots payloads.",
+      "Requires explicit preview=true opt-in and mutual peer extension intersection before exposing any draft capability.",
+      "Verified by 59 dedicated conformance vectors including strict isolation assertions confirming zero leakage into stable entrypoints.",
+    ],
+    imports: {
+      TypeScript: "blitz-mcp/experimental/2027-03-30",
+      Rust: "blitz_mcp::experimental (feature)",
+      Go: ".../sdk/go/experimental/v20270330",
+      Python: "blitz_mcp.experimental.v2027_03_30",
+    },
   },
 ];
 
 const SNIPPETS = {
-  rust: {
-    install: "cargo add blitz-mcp   # or blitz-mcp --no-default-features for custom HTTP transports",
-    code: `use std::sync::Arc;
-use blitz_mcp::manifest;
-use blitz_mcp::sandbox::runtime::{Mode, RunLimits, Runtime, Tools};
-use blitz_mcp::server::{BlitzServer, BlitzService, SurfaceConfig};
-
-async fn serve(
-    read_handler: Arc<dyn blitz_mcp::sandbox::broker::Handler>,
-    grant_provider: Arc<dyn blitz_mcp::server::GrantProvider>,
-    action_executor: Arc<dyn blitz_mcp::server::ActionExecutor>,
-    write_sessions: Arc<dyn blitz_mcp::server::WriteSessionFactory>,
-    receipt_resolver: Arc<dyn blitz_mcp::server::ReceiptResolver>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let manifest = Arc::new(manifest::parse(include_bytes!("../manifest.json"))?);
-    let runtime = Arc::new(Runtime::start(
-        Tools::from_env()?,
-        "/run/user/1000/my-blitz".into(),
-        Mode::Production,
-    )?);
-
-    let service = BlitzService::builder(
-        manifest, runtime, read_handler, RunLimits::default(), grant_provider,
-    )
-    .with_action_executor(action_executor)
-    .with_write_sessions(write_sessions)
-    .with_receipt_store(receipt_store)
-    .with_receipt_authorizer(receipt_authorizer)
-    .with_surface(SurfaceConfig {
-        sdk_resource_uri: Some("myapp://sdk/v1".into()),
-        ..SurfaceConfig::default()
-    })
-    .build();
-
-    let server = BlitzServer::from_service(service);
-    server.serve_strict_stdio().await?.waiting().await?;
-    Ok(())
-}`,
-  },
   ts: {
-    install: "npm install blitz-mcp",
-    code: `import { BlitzClient, ingest, digest } from "blitz-mcp";
+    install: "npm install blitz-mcp   # official @modelcontextprotocol/server & client 2.4.0",
+    code: `import { z } from "zod";
+import {
+  createServer,
+  createHttpHandler,
+  inputSchema,
+  outputSchema,
+  registerTypedTool,
+} from "blitz-mcp";
+import { installOrderedToolCatalog } from "blitz-mcp/discovery";
+import { attachSkills, loadDirectorySkills, SKILLS_EXTENSION, VerifiedSkills } from "blitz-mcp/skills";
+import { connectHttp } from "blitz-mcp/client";
 
-const client = new BlitzClient({
-  endpoint: "https://api.example.com/mcp/blitz",
-  headers: { Authorization: \`Bearer \${process.env.TOKEN}\` },
+const skillProvider = await loadDirectorySkills("./skills");
+
+// Stateless per-request factory on the official TypeScript MCP SDK
+const handler = createHttpHandler(() => {
+  const server = createServer({ name: "example.test/notes", version: "2.0.0" });
+  const echo = registerTypedTool(
+    server,
+    "echo",
+    {
+      inputSchema: inputSchema({ message: z.string() }),
+      outputSchema: outputSchema(z.object({ message: z.string() })),
+    },
+    ({ message }) => ({ message }),
+  );
+  installOrderedToolCatalog(server, [{ name: "echo", registration: echo }], 4096);
+  attachSkills(server, { providers: [skillProvider], directoryRead: true });
+  return server;
 });
 
-const status = await client.status();
-const reply = await client.read(\`
-  const failed = await api.orders.list({ status: "failed", limit: 5 });
-  return {
-    count: failed.items.length,
-    total_cents: failed.items.reduce((s, o) => s + o.amount_cents, 0),
-  };
-\`);
-
-console.log(status.structuredContent, reply.structuredContent);`,
+// Composed client with verified SEP-2640 Skills
+const client = await connectHttp(
+  new URL("https://example.test/mcp"),
+  { name: "example.test/client", version: "2.0.0" },
+  { capabilities: { extensions: { [SKILLS_EXTENSION]: {} } } },
+);
+const verified = new VerifiedSkills(client);
+const entries = await verified.list();
+const skillDoc = await verified.read(entries[0]!);`,
   },
-  python: {
-    install: "pip install blitz-mcp",
-    code: `from blitz_mcp import BlitzClient, ingest, digest
+  rust: {
+    install: "cargo add blitz-mcp --features skills,resources,discovery,tasks,security",
+    code: `use std::{collections::BTreeMap, sync::Arc};
+use blitz_mcp::{
+    discovery::ToolCatalog,
+    protocol::{Stable, ToolCall},
+    resources::{MemoryOverflowStore, OverflowLayer, OverflowPolicy},
+    skills::{Catalog, EmbeddedProvider},
+    tasks::{SqliteTaskStore, TaskRegistry},
+};
+use tower::ServiceBuilder;
 
-client = BlitzClient(
-    endpoint="https://api.example.com/mcp/blitz",
-    headers={"Authorization": "Bearer ..."},
-)
+// Compose only the modules you need over your own rmcp::ServerHandler
+let mut skills = Catalog::new(60_000, false, true);
+skills.add(EmbeddedProvider::new(
+    "ops-review",
+    BTreeMap::from([("SKILL.md".into(), include_bytes!("../SKILL.md").to_vec())]),
+)?)?;
 
-status = client.status()
-reply = client.read("""
-  const failed = await api.orders.list({ status: "failed", limit: 5 });
-  return { count: failed.items.length };
-""")
+let overflow = Arc::new(MemoryOverflowStore::default());
+let tasks = TaskRegistry::new(Arc::new(SqliteTaskStore::open("tasks.sqlite")?));
 
-print(status.structured_content, reply.structured_content)`,
+// Layer automatic large-output overflow onto any Tower tool service
+let tool_pipeline = ServiceBuilder::new()
+    .layer(OverflowLayer::new(overflow, OverflowPolicy::default()))
+    .service(my_tool_service);
+
+// Wrap your rmcp::ServerHandler with Stable to enforce stateless 2026-07-28
+let handler = Stable::new(MyOpsHandler::new(skills, ToolCatalog::default(), tasks));`,
   },
   go: {
-    install: "go get github.com/dravengarden/blitz-mcp/sdk/go@v0.1.0",
+    install: "go get github.com/dravengarden/blitz-mcp/sdk/go",
     code: `package main
 
 import (
     "context"
-    "fmt"
-    "os"
+    "embed"
+    "io/fs"
 
-    "github.com/dravengarden/blitz-mcp/sdk/go/client"
+    "github.com/dravengarden/blitz-mcp/sdk/go/discovery"
+    "github.com/dravengarden/blitz-mcp/sdk/go/protocol"
+    "github.com/dravengarden/blitz-mcp/sdk/go/skills"
+    "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func main() {
-    c := client.New(
-        "https://api.example.com/mcp/blitz",
-        client.WithHeader("Authorization", "Bearer "+os.Getenv("TOKEN")),
-    )
-    reply, err := c.Read(context.Background(), "return await api.orders.list({ limit: 5 });", "ts")
-    if err != nil {
-        panic(err)
+//go:embed skills
+var skillAssets embed.FS
+
+func newServer() (*mcp.Server, error) {
+    caps := &mcp.ServerCapabilities{
+        Resources: &mcp.ResourceCapabilities{Subscribe: true},
     }
-    fmt.Println(reply.StructuredContent)
+    caps.AddExtension(skills.Extension, map[string]any{"directoryRead": true})
+
+    // Official go-sdk v1.9.0 server with stateless 2026-07-28 enforcement
+    s := protocol.NewServerWithOptions("example.test/gateway", "2.0.0", mcp.ServerOptions{
+        Capabilities: caps,
+    })
+    s.AddReceivingMiddleware(discovery.BudgetMiddleware(8192))
+
+    tree, err := fs.Sub(skillAssets, "skills")
+    if err != nil {
+        return nil, err
+    }
+    catalog := skills.Catalog{{Provider: skills.FSProvider{FS: tree, Base: "skill://gateway"}}}
+    if err := skills.RegisterWithTTL(s, catalog, 60_000); err != nil {
+        return nil, err
+    }
+    return s, skills.RegisterDirectory(s, catalog, 60_000)
 }`,
   },
-  nix: {
-    install: "nix build github:dravengarden/blitz-mcp#blitz-runtime",
-    code: `# Run the tenant-scoped SQLite commerce demo in 1 command:
-nix develop github:dravengarden/blitz-mcp -c cargo run --bin blitz-commerce-demo
+  python: {
+    install: "pip install blitz-mcp   # official mcp 2.3.0 + pydantic v2 + anyio",
+    code: `import anyio
+from blitz_mcp import Client, Server
+from blitz_mcp.protocol import JsonObject, RequestContext, Tool, ToolCall, tool_result
+from blitz_mcp.resources import MemoryOverflowStore, OverflowMiddleware, Subscriptions
+from blitz_mcp.skills import MemorySkillProvider, SkillCatalog
+from blitz_mcp.tasks import MemoryTaskStore, TaskManager
 
-# Or pull pinned static Linux release binaries from GitHub Releases:
-curl -sLO https://github.com/dravengarden/blitz-mcp/releases/download/v0.1.0/blitz-supervisor-linux-x86_64
-curl -sLO https://github.com/dravengarden/blitz-mcp/releases/download/v0.1.0/blitz-gen-linux-x86_64`,
+source = MemorySkillProvider.from_files(
+    "sample",
+    {"SKILL.md": b"---\\nname: sample\\ndescription: Sample notes\\n---\\n# Sample\\n"},
+)
+
+server = Server(
+    "example.test/sample",
+    skills=SkillCatalog([source]),
+    overflow=OverflowMiddleware(MemoryOverflowStore(), threshold_bytes=1024),
+    subscriptions=Subscriptions(),
+    tasks=TaskManager(MemoryTaskStore()),
+)
+
+async def echo(ctx: RequestContext, call: ToolCall) -> JsonObject:
+    return tool_result(structured_content={"echo": call.arguments["text"]})
+
+server.add_tool(
+    Tool(name="echo", input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
+    echo,
+)
+
+async def main() -> None:
+    async with Client(server, skills=True, tasks=True) as client:
+        reply = await client.call_tool("echo", {"text": "Hello MCP 2026-07-28"})
+        listed = await client.skills.list()
+        verified = await client.skills.read_verified(listed[0], listed[0].uri)
+        print(reply["structuredContent"], len(verified.text))
+
+anyio.run(main)`,
   },
 };
+
+const INTEROP_LANGS = ["TypeScript", "Rust", "Go", "Python"];
+const INTEROP_CHECKS = [
+  "server/discover",
+  "tools/list (ordered)",
+  "tools/call echo",
+  "skills/list + SHA-256 verify",
+  "resources/read",
+  "overflow -> resource_link",
+  "MRTR Form Mode",
+  "tasks/get + cancel",
+  "MCP Apps ui://",
+];
 
 const KEYWORDS = {
   rust: new Set([
@@ -192,11 +422,11 @@ const KEYWORDS = {
 };
 
 const BUILTINS = {
-  rust: new Set(["Arc", "Box", "Result", "Option", "Some", "None", "Ok", "Err", "String", "Vec"]),
-  ts: new Set(["console", "process", "Promise", "Error", "JSON", "Object", "Array"]),
+  rust: new Set(["Arc", "Box", "Result", "Option", "Some", "None", "Ok", "Err", "String", "Vec", "BTreeMap"]),
+  ts: new Set(["console", "process", "Promise", "Error", "JSON", "Object", "Array", "URL"]),
   python: new Set(["print", "len", "dict", "list", "str", "int", "float", "bool", "Exception"]),
-  go: new Set(["panic", "error", "string", "int", "bool", "fmt", "os", "context", "client"]),
-  nix: new Set(["nix", "cargo", "curl", "npm", "pip", "go"]),
+  go: new Set(["panic", "error", "string", "int", "bool", "any", "context", "embed", "fs", "mcp"]),
+  nix: new Set(["nix", "cargo", "npm", "pip", "go"]),
 };
 
 function escHtml(str) {
@@ -284,10 +514,16 @@ function highlightCode(lang, code) {
     }
 
     if (lang === "python") {
-      const tri = slice.match(/^(?:"""[\s\S]*?"""|'''[\s\S]*?''')/);
+      const tri = slice.match(/^[bfrBFR]?(?:"""[\s\S]*?"""|'''[\s\S]*?''')/);
       if (tri) {
         out.push(tokSpan("tok-str", tri[0]));
         pos += tri[0].length;
+        continue;
+      }
+      const bstr = slice.match(/^[bfrBFR](?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/);
+      if (bstr) {
+        out.push(tokSpan("tok-str", bstr[0]));
+        pos += bstr[0].length;
         continue;
       }
     }
@@ -349,7 +585,7 @@ function highlightCode(lang, code) {
         pos += flag[0].length;
         continue;
       }
-      const pkg = slice.match(/^[A-Za-z_][A-Za-z0-9_.-]*(?:-[A-Za-z0-9_.-]+)+/);
+      const pkg = slice.match(/^[A-Za-z_][A-Za-z0-9_./-]*(?:-[A-Za-z0-9_./-]+)+/);
       if (pkg) {
         out.push(tokSpan("tok-prop", pkg[0]));
         pos += pkg[0].length;
@@ -414,36 +650,61 @@ function highlightInstall(cmd) {
   return `<span class="tok-prompt">$ </span>${highlightCode("nix", cmd)}`;
 }
 
-function initSecurityLayers() {
-  const listEl = document.getElementById("layer-list");
-  const detailEl = document.getElementById("layer-detail");
+function initModuleExplorer() {
+  const listEl = document.getElementById("module-list");
+  const detailEl = document.getElementById("module-detail");
   if (!listEl || !detailEl) return;
 
   function renderDetail(idx) {
-    const l = LAYERS[idx];
+    const m = MODULES[idx];
+    const badgeCls = m.experimental ? "tag tag-exp" : "tag tag-ice";
+    const checkCls = m.experimental ? "check-icon check-exp" : "check-icon";
+    const checkMark = m.experimental ? "[+]" : "[✓]";
+    const importsHtml = Object.entries(m.imports)
+      .map(
+        ([lang, path]) =>
+          `<div class="entrypoint-item"><span>${escHtml(lang)}</span><code>${escHtml(path)}</code></div>`,
+      )
+      .join("");
+
     detailEl.innerHTML = `
-      <div class="layer-num">${l.num}</div>
-      <h3>${l.title}</h3>
-      <p>${l.summary}</p>
+      <div class="mod-detail-head">
+        <span class="mod-num">${escHtml(m.num)}</span>
+        <span class="${badgeCls}">${escHtml(m.spec)}</span>
+      </div>
+      <h3>${escHtml(m.title)}</h3>
+      <p>${escHtml(m.summary)}</p>
       <ul class="check-list">
-        ${l.bullets.map((b) => `<li><span class="check-icon">[✓]</span><span>${b}</span></li>`).join("")}
+        ${m.bullets
+          .map((b) => `<li><span class="${checkCls}">${checkMark}</span><span>${escHtml(b)}</span></li>`)
+          .join("")}
       </ul>
+      <div class="mod-imports">
+        <div class="mod-imports-title">4-Language Module Mapping</div>
+        <div class="mod-import-grid">${importsHtml}</div>
+      </div>
     `;
-    [...listEl.querySelectorAll(".layer-btn")].forEach((btn, i) => {
-      btn.classList.toggle("active", i === idx);
-      btn.setAttribute("aria-selected", i === idx ? "true" : "false");
+
+    [...listEl.querySelectorAll(".mod-btn")].forEach((btn, i) => {
+      const on = i === idx;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
     });
   }
 
-  LAYERS.forEach((l, idx) => {
+  MODULES.forEach((m, idx) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.setAttribute("role", "tab");
-    btn.className = "layer-btn" + (idx === 0 ? " active" : "");
+    btn.className =
+      "mod-btn" +
+      (m.id === "client" ? " mod-wide" : "") +
+      (m.experimental ? " mod-exp" : "") +
+      (idx === 0 ? " active" : "");
     btn.innerHTML = `
-      <div class="layer-num">${l.num}</div>
-      <div class="layer-title">${l.title.split("—")[0].trim()}</div>
-      <div class="layer-brief">${l.bullets[0].slice(0, 78)}…</div>
+      <div class="mod-num">${escHtml(m.num)}</div>
+      <div class="mod-name">${escHtml(m.name)}</div>
+      <div class="mod-tag">${escHtml(m.short)}</div>
     `;
     btn.addEventListener("click", () => renderDetail(idx));
     listEl.appendChild(btn);
@@ -457,7 +718,9 @@ function initCodeTabs() {
   const installEl = document.getElementById("code-install");
   const bodyEl = document.getElementById("code-body");
   const copyBtn = document.getElementById("copy-code-btn");
-  let current = "rust";
+  if (!installEl || !bodyEl) return;
+
+  let current = "ts";
 
   function select(lang) {
     current = lang;
@@ -484,7 +747,63 @@ function initCodeTabs() {
       }
     });
   }
-  select("rust");
+  select("ts");
+}
+
+function initInteropMatrix() {
+  const tbody = document.getElementById("interop-matrix-body");
+  const detailEl = document.getElementById("interop-detail");
+  if (!tbody || !detailEl) return;
+
+  const buttons = [];
+
+  function selectPair(clientLang, serverLang, activeBtn) {
+    buttons.forEach((b) => {
+      const on = b === activeBtn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+
+    detailEl.innerHTML = `
+      <div>
+        <strong>${escHtml(clientLang)} Client → ${escHtml(serverLang)} Server</strong>
+        <span> · Verified stateless MCP 2026-07-28 over loopback HTTP &amp; STDIO</span>
+      </div>
+      <div class="interop-chips">
+        ${INTEROP_CHECKS.map((c) => `<span class="interop-chip">${escHtml(c)}</span>`).join("")}
+      </div>
+    `;
+  }
+
+  INTEROP_LANGS.forEach((clientLang, rIdx) => {
+    const tr = document.createElement("tr");
+    const rowHead = document.createElement("td");
+    rowHead.textContent = `${clientLang} Client`;
+    tr.appendChild(rowHead);
+
+    INTEROP_LANGS.forEach((serverLang, cIdx) => {
+      const td = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "matrix-cell-btn";
+      btn.textContent = "✓ HTTP · STDIO";
+      btn.setAttribute("aria-label", `${clientLang} client to ${serverLang} server verified`);
+      btn.addEventListener("click", () => selectPair(clientLang, serverLang, btn));
+      buttons.push(btn);
+      td.appendChild(btn);
+      tr.appendChild(td);
+      if (rIdx === 0 && cIdx === 1) {
+        btn.dataset.initial = "true";
+      }
+    });
+
+    tbody.appendChild(tr);
+  });
+
+  const initialBtn = buttons.find((b) => b.dataset.initial === "true") || buttons[0];
+  if (initialBtn) {
+    selectPair("TypeScript", "Rust", initialBtn);
+  }
 }
 
 function initTheme() {
@@ -533,7 +852,6 @@ function initTheme() {
       const curMode = getMode();
       let nextMode;
       if (curMode === "system") {
-        // Flip away from whichever look System currently resolves to
         nextMode = resolve("system") === "light" ? "dark" : "light";
       } else {
         const startOpposite = mq && mq.matches ? "dark" : "light";
@@ -551,6 +869,7 @@ function initTheme() {
 
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
-  initSecurityLayers();
+  initModuleExplorer();
   initCodeTabs();
+  initInteropMatrix();
 });
