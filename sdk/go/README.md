@@ -1,20 +1,14 @@
-# Blitz MCP Go SDK
+# Blitz MCP Go
 
-Zero-dependency Go SDK (`Go >= 1.22`) for [Blitz MCP](https://github.com/dravengarden/blitz-mcp), verified against the shared cross-language `spec/vectors/` suite.
+Composable adapters for the official Go MCP SDK v1.9.0, targeting stateless
+2026-07-28. Use `protocol.NewServer` and `client.New` to create endpoints;
+register typed tools with `protocol.AddTool`. The upstream SDK provides
+transport, discovery, resource routing and core protocol codecs.
 
-## Install
+The independent packages provide skill manifest loading and verification,
+bounded filesystem reads, catalog ordering, signed continuation claims,
+cooperative task storage, trace propagation and app resource helpers.
+Experimental capability selection is available only through
+`experimental/v20270330`.
 
-```bash
-go get github.com/dravengarden/blitz-mcp/sdk/go
-```
-
-## Packages
-
-- `github.com/dravengarden/blitz-mcp/sdk/go/ingress` — Strict raw-byte JSON ingress (`Ingest`), RFC 8785 canonical JSON (`JCS`), and `sha256:` digests (`Digest`).
-- `github.com/dravengarden/blitz-mcp/sdk/go/frame` — HMAC-SHA256 authenticated frame protocol (`Channel`, `MAC`, `ConstantTimeEq`).
-- `github.com/dravengarden/blitz-mcp/sdk/go/writes` — `ParseOperationID`, `ValidateDomain`, `OperationFingerprint`, `MemoryReceiptStore`.
-- `github.com/dravengarden/blitz-mcp/sdk/go/client` — Dual-era (`2026-07-28` + `2025-11-25`) `net/http` JSON-RPC client (`Client`).
-
-## License
-
-Apache-2.0
+Run the synthetic echo server with `go run ./cmd/blitz-interop`.
