@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blitz-apps-a2a-example"
+version = "0.1.0"
+description = "Synthetic MCP report app with an explicit A2A handoff boundary"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "blitz-mcp==2.0.0",
+    "anyio==4.16.0",
+    "httpx2==2.18.0",
+    "mcp==2.3.0",
+    "pydantic==2.14.4",
+    "starlette==1.10.0",
+    "uvicorn==0.55.0",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.uv.sources]
+blitz-mcp = { path = "../../packages/python", editable = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+report_demo = ["report.html", "skills/*/*.md"]
+
+[tool.basedpyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF", "PT", "PIE", "PERF", "RET", "PLW", "C4", "A", "DTZ"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"

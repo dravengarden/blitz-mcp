@@ -1,0 +1,9 @@
+# Template: install/configure your own Wrangler deployment tooling.
+# The Worker uses Web Fetch APIs; Blitz/SDK dependencies use Node crypto/Buffer.
+name = "blitz-edge-skills-resources-example"
+main = "dist/src/worker.js"
+compatibility_date = "2026-07-28"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+# Configure a verified custom HTTPS domain/route before deploying.
+# No bindings, secrets, KV, or Durable Objects are needed for this read-only sample.

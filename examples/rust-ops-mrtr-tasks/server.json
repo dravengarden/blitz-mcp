@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "example.test/rust-ops-mrtr-tasks",
+  "description": "Synthetic operations data, confirmed mutations and durable report tasks.",
+  "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://rust-ops-mrtr-tasks.example.test/mcp"
+    }
+  ]
+}

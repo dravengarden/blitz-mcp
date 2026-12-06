@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.generated/
+target/
+.venv/
+.pytest_cache/
+.ruff_cache/
+/go-gateway-registry/gateway
+/rust-ops-mrtr-tasks/*.sqlite*
+build/
