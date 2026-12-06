@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "example.test/ts-edge-skills-resources",
+  "description": "Public regional status reports and verified skills at the edge.",
+  "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://ts-edge-skills-resources.example.test/mcp"
+    }
+  ]
+}

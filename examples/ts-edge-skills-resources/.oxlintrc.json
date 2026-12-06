@@ -1,0 +1,4 @@
+{
+  "ignorePatterns": ["dist/**", "node_modules/**", ".generated/**"],
+  "rules": { "typescript/no-explicit-any": "error" }
+}

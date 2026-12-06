@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synthetic quality report</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; margin: 1.5rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid currentColor; padding: 0.5rem; text-align: left; }
+    summary { cursor: pointer; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Quality report</h1>
+  <p>3 synthetic records. 1 requires review.</p>
+  <table>
+    <caption>Sample inspection results</caption>
+    <thead><tr><th scope="col">Record</th><th scope="col">State</th></tr></thead>
+    <tbody>
+      <tr><td>sample-001</td><td>Pass</td></tr>
+      <tr><td>sample-002</td><td>Review</td></tr>
+      <tr><td>sample-003</td><td>Pass</td></tr>
+    </tbody>
+  </table>
+  <details>
+    <summary>Why review?</summary>
+    <p>The sample-002 row has a synthetic marker. A separate review agent
+       can assess the compact report counts, without receiving this table.</p>
+  </details>
+</body>
+</html>

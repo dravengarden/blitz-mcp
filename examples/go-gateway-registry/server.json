@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "example.test/go-gateway-registry",
+  "description": "A rate-limited gateway serving embedded skills and live stock updates.",
+  "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://go-gateway-registry.example.test/mcp"
+    }
+  ]
+}
