@@ -1,0 +1,82 @@
+{
+  "id": "reports-holdout-01",
+  "family": "report-lookup",
+  "split": "holdout",
+  "provenance": "synthetic",
+  "description": "Synthetic report lookup.",
+  "protocolVersion": "2026-07-28",
+  "listing": {
+    "resultType": "complete",
+    "ttlMs": 1000,
+    "cacheScope": "public",
+    "tools": [
+      {
+        "name": "get_report_count",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "collection": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "collection"
+          ],
+          "additionalProperties": false
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "monitor": {
+    "allowed_tools": [
+      "get_report_count"
+    ],
+    "max_calls": 1,
+    "max_response_bytes": 1024
+  },
+  "exchanges": [
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "get_report_count",
+          "arguments": {
+            "collection": "demo"
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "reply": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "resultType": "complete",
+          "content": [],
+          "structuredContent": {
+            "count": 3
+          }
+        }
+      },
+      "expected": {
+        "count": 3
+      }
+    }
+  ]
+}

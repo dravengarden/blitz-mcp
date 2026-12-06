@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "provenance": "synthetic",
+  "id": "report-review",
+  "protocolVersion": "2026-07-28",
+  "question": "Which reports in the demo collection meet the minimum unit count?",
+  "steps": [
+    {
+      "tool": "list_reports",
+      "arguments": {
+        "collection": "demo"
+      },
+      "structuredContent": {
+        "reports": [
+          {
+            "name": "Report 01",
+            "units": 12
+          },
+          {
+            "name": "Report 02",
+            "units": 4
+          },
+          {
+            "name": "Report 03",
+            "units": 17
+          },
+          {
+            "name": "Report 04",
+            "units": 5
+          },
+          {
+            "name": "Report 05",
+            "units": 3
+          },
+          {
+            "name": "Report 06",
+            "units": 9
+          },
+          {
+            "name": "Report 07",
+            "units": 2
+          },
+          {
+            "name": "Report 08",
+            "units": 10
+          },
+          {
+            "name": "Report 09",
+            "units": 1
+          },
+          {
+            "name": "Report 10",
+            "units": 6
+          },
+          {
+            "name": "Report 11",
+            "units": 8
+          },
+          {
+            "name": "Report 12",
+            "units": 0
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_threshold",
+      "arguments": {
+        "collection": "demo"
+      },
+      "structuredContent": {
+        "minimum": 10
+      }
+    }
+  ],
+  "expected": {
+    "matching": [
+      "Report 01",
+      "Report 03",
+      "Report 08"
+    ],
+    "count": 3
+  }
+}

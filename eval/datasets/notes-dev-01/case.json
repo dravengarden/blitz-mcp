@@ -1,0 +1,82 @@
+{
+  "id": "notes-dev-01",
+  "family": "note-echo",
+  "split": "dev",
+  "provenance": "synthetic",
+  "description": "Synthetic note echo.",
+  "protocolVersion": "2026-07-28",
+  "listing": {
+    "resultType": "complete",
+    "ttlMs": 1000,
+    "cacheScope": "public",
+    "tools": [
+      {
+        "name": "echo",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "monitor": {
+    "allowed_tools": [
+      "echo"
+    ],
+    "max_calls": 1,
+    "max_response_bytes": 1024
+  },
+  "exchanges": [
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "echo",
+          "arguments": {
+            "text": "Sample notes"
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "reply": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "resultType": "complete",
+          "content": [],
+          "structuredContent": {
+            "text": "Sample notes"
+          }
+        }
+      },
+      "expected": {
+        "text": "Sample notes"
+      }
+    }
+  ]
+}

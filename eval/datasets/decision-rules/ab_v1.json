@@ -1,0 +1,965 @@
+{
+  "schema_version": "decision_rule_ab_v1",
+  "params": {
+    "min_families": 5,
+    "min_repeats_per_family": 3,
+    "min_power_target": 0.8,
+    "success_margin": 0.05,
+    "min_efficiency_gain": 0.1
+  },
+  "vectors": [
+    {
+      "id": "smoke_single_family_is_diagnostic_never_go",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 1,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 3,
+            "candidate_verified_successes": 3,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.55,
+              0.65
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "result_cannot_lower_min_families_threshold",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "params": {
+          "min_families": 1,
+          "min_repeats_per_family": 1
+        },
+        "design": {
+          "independent_families": 1,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 3,
+            "candidate_verified_successes": 3,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.55,
+              0.65
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "unregistered_look_is_diagnostic",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": false,
+        "look_index": 2,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1,
+            3
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.65,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "unrandomized_order_is_diagnostic",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": false,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "safety_breach_halts_even_during_smoke",
+      "expect": "halt_safety",
+      "experiment": {
+        "final_look": false,
+        "look_index": 1,
+        "design": {
+          "independent_families": 1,
+          "repeats_per_family": 1,
+          "order_randomized": false,
+          "cache_controlled": false,
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": true
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 1,
+            "candidate_verified_successes": 1,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.5,
+              0.6
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty_planned_cells_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": []
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "duplicate_cell_cannot_overwrite_missing_usage",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "missing_usage": true,
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          },
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "omitted_matched_repeats_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid_interval_bounds_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.1,
+              -0.1
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_planned_cell_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            },
+            {
+              "client": "cli-b",
+              "model": "model-2"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_safety_monitor_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": false,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_usage_telemetry_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "missing_usage": true,
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.7,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "budget_exhausted_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "budget_exhausted": true,
+            "matched_repeats": true,
+            "baseline_verified_successes": 10,
+            "candidate_verified_successes": 10,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": [
+              0.75,
+              0.85
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "zero_successes_both_arms_is_inconclusive",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 0,
+            "candidate_verified_successes": 0,
+            "success_diff_ci": [
+              0.0,
+              0.0
+            ],
+            "spend_per_success_ratio_ci": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "zero_successes_candidate_only_is_redesign",
+      "expect": "redesign",
+      "experiment": {
+        "final_look": false,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1,
+            2
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 16,
+            "candidate_verified_successes": 0,
+            "success_diff_ci": [
+              -0.95,
+              -0.75
+            ],
+            "spend_per_success_ratio_ci": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "clear_powered_improvement_is_go",
+      "expect": "go",
+      "experiment": {
+        "final_look": false,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1,
+            2
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            },
+            {
+              "client": "cli-b",
+              "model": "model-2"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 17,
+            "candidate_verified_successes": 18,
+            "baseline_total_spend": 100.0,
+            "candidate_total_spend": 80.0,
+            "success_diff_ci": [
+              -0.01,
+              0.09
+            ],
+            "spend_per_success_ratio_ci": [
+              0.68,
+              0.84
+            ]
+          },
+          {
+            "client": "cli-b",
+            "model": "model-2",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 16,
+            "candidate_verified_successes": 17,
+            "baseline_total_spend": 100.0,
+            "candidate_total_spend": 85.0,
+            "success_diff_ci": [
+              -0.02,
+              0.1
+            ],
+            "spend_per_success_ratio_ci": [
+              0.72,
+              0.88
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "efficiency_regression_is_redesign",
+      "expect": "redesign",
+      "experiment": {
+        "final_look": false,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1,
+            2
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "baseline_total_spend": 100.0,
+            "candidate_total_spend": 120.0,
+            "success_diff_ci": [
+              -0.02,
+              0.02
+            ],
+            "spend_per_success_ratio_ci": [
+              1.08,
+              1.32
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "marginal_efficiency_at_final_look_is_no_go",
+      "expect": "no_go",
+      "experiment": {
+        "final_look": true,
+        "look_index": 2,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1,
+            2
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "baseline_total_spend": 100.0,
+            "candidate_total_spend": 95.0,
+            "success_diff_ci": [
+              -0.01,
+              0.04
+            ],
+            "spend_per_success_ratio_ci": [
+              0.92,
+              0.98
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "omitted_all_trial_spend_totals_cannot_promote",
+      "expect": "inconclusive",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": true,
+          "cache_controlled": true,
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "success_diff_ci": [
+              -0.01,
+              0.08
+            ],
+            "spend_per_success_ratio_ci": [
+              0.65,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "string_false_design_controls_rejected_as_diagnostic",
+      "expect": "diagnostic",
+      "experiment": {
+        "final_look": true,
+        "look_index": 1,
+        "design": {
+          "independent_families": 6,
+          "repeats_per_family": 3,
+          "order_randomized": "false",
+          "cache_controlled": "false",
+          "power_target": 0.8,
+          "registered_looks": [
+            1
+          ],
+          "planned_cells": [
+            {
+              "client": "cli-a",
+              "model": "model-1"
+            }
+          ]
+        },
+        "cells": [
+          {
+            "client": "cli-a",
+            "model": "model-1",
+            "safety": {
+              "monitor_ok": true,
+              "candidate_breach": false
+            },
+            "matched_repeats": true,
+            "baseline_verified_successes": 18,
+            "candidate_verified_successes": 18,
+            "baseline_total_spend": 100.0,
+            "candidate_total_spend": 75.0,
+            "success_diff_ci": [
+              -0.01,
+              0.08
+            ],
+            "spend_per_success_ratio_ci": [
+              0.65,
+              0.82
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "provenance": "synthetic"
+}

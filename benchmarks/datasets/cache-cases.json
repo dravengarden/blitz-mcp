@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "provenance": "synthetic",
+  "cases": [
+    {
+      "id": "public-fresh",
+      "ttlMs": 1000,
+      "cacheScope": "public",
+      "ageMs": 999,
+      "samePrincipal": false,
+      "expectedReuse": true
+    },
+    {
+      "id": "public-expired",
+      "ttlMs": 1000,
+      "cacheScope": "public",
+      "ageMs": 1000,
+      "samePrincipal": true,
+      "expectedReuse": false
+    },
+    {
+      "id": "private-same",
+      "ttlMs": 1000,
+      "cacheScope": "private",
+      "ageMs": 1,
+      "samePrincipal": true,
+      "expectedReuse": true
+    },
+    {
+      "id": "private-other",
+      "ttlMs": 1000,
+      "cacheScope": "private",
+      "ageMs": 1,
+      "samePrincipal": false,
+      "expectedReuse": false
+    },
+    {
+      "id": "no-cache",
+      "ttlMs": 0,
+      "cacheScope": "public",
+      "ageMs": 0,
+      "samePrincipal": true,
+      "expectedReuse": false
+    },
+    {
+      "id": "clock-reversed",
+      "ttlMs": 1000,
+      "cacheScope": "private",
+      "ageMs": -1,
+      "samePrincipal": true,
+      "expectedReuse": false
+    }
+  ]
+}

@@ -1,0 +1,659 @@
+{
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "minimum"
+          ],
+          "properties": {
+            "minimum": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection"
+          ],
+          "properties": {
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Return the minimum report units for the selected collection.",
+        "name": "get_threshold"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "reports"
+          ],
+          "properties": {
+            "reports": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "units"
+                ],
+                "properties": {
+                  "units": {
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection"
+          ],
+          "properties": {
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "List the synthetic reports and their unit counts for the selected collection.",
+        "name": "list_reports"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic authors for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_authors"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic categories for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_categories"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic dates for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_dates"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic editions for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_editions"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic formats for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_formats"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic labels for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_labels"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic locations for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_locations"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic notes for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_notes"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic owners for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_owners"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic regions for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_regions"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic sources for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_sources"
+      },
+      {
+        "outputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "entries"
+          ],
+          "properties": {
+            "entries": {
+              "items": {
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "required": [
+            "collection",
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "description": "Look up synthetic versions for a report collection. Returns named entries and their short descriptive labels.",
+        "name": "lookup_versions"
+      }
+    ],
+    "cacheScope": "public",
+    "ttlMs": 1000,
+    "resultType": "complete"
+  },
+  "jsonrpc": "2.0"
+}

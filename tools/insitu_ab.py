@@ -40,6 +40,9 @@ READY = "ready_for_decision_rule"
 
 def derive_session_id(raw_session_id: str) -> str:
     """Derive a consistent opaque session ID shared across observer, parser, and enrollment."""
+    # Without a shared local key, the observer deliberately uses process-local
+    # pseudonyms. Never silently re-enroll a persisted session on reconnect.
+    blitz_observe.require_shared_join_key()
     return blitz_observe.opaque_session_id(raw_session_id)
 
 
@@ -478,6 +481,10 @@ def main(argv: list[str]) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "assign":
+        try:
+            blitz_observe.require_shared_join_key()
+        except ValueError as error:
+            parser.error(str(error))
         if args.enrollment is not None:
             rec = enroll_session(
                 enrollment_path=args.enrollment,

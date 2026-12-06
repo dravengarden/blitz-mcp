@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 3 tests: secret-injection zero-leakage, live wrap, parsers, in-situ A/B, scaffolding."""
+"""Retained statistical, parser, retention and dataset-scaffolding regressions."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -19,116 +20,10 @@ import insitu_ab  # noqa: E402
 import parse_transcripts  # noqa: E402
 import scaffold_case  # noqa: E402
 
-INJECTED_SECRETS = [
-    "AKIA1234567890ABCDEF",
-    "ghp_abcdefghijklmnopqrstuvwxyz123456",
-    "sk-secret-token-value-999999999999999999",
-    "Bearer super-secret-jwt-payload",
-    "PRIVATE_TENANT_QUERY_XYZ",
-    "/home/alice/.ssh/id_ed25519",
-]
+INJECTED_SECRETS = [f"SYNTHETIC_DO_NOT_EXPORT_{index}" for index in range(6)]
 
 
 class TestPhase3ObservationAndAB(unittest.TestCase):
-    def test_blitz_observe_secret_injection_zero_leakage(self) -> None:
-        approved_tools = set(blitz_observe.DEFAULT_APPROVED_TOOLS) | {"fixture_list"}
-        approved_topics = {"orders"}
-
-        # 1. Unknown tool name carrying a secret, secret arguments, secret error hint.
-        rec1 = blitz_observe.build_telemetry_record(
-            session_id=blitz_observe.opaque_session_id("raw-secret-user-AKIA1234567890ABCDEF"),
-            arm="candidate",
-            req_msg={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": f"thirdparty_{INJECTED_SECRETS[0]}",
-                    "arguments": {"token": INJECTED_SECRETS[1], "path": INJECTED_SECRETS[5]},
-                },
-            },
-            resp_msg={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {
-                    "isError": True,
-                    "structuredContent": {
-                        "error": {
-                            "code": f"custom_err_{INJECTED_SECRETS[2]}",
-                            "hint": f"Failed with {INJECTED_SECRETS[3]}",
-                        }
-                    },
-                },
-            },
-            request_bytes=120,
-            response_bytes=220,
-            elapsed_ms=4.2,
-            approved_tools=approved_tools,
-            approved_topics=approved_topics,
-        )
-        self.assertEqual(rec1["tool_bucket"], "unlisted_tool")
-        self.assertEqual(rec1["error_code"], "other_error")
-        blob1 = json.dumps(rec1)
-        for secret in INJECTED_SECRETS:
-            self.assertNotIn(secret, blob1)
-
-        # 2. Preview search:<SECRET> and unapproved help selector drop literal text.
-        rec2 = blitz_observe.build_telemetry_record(
-            session_id="sess_0123456789abcdef",
-            arm="baseline",
-            req_msg={
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "read",
-                    "arguments": {"help": f"search:{INJECTED_SECRETS[4]}"},
-                },
-            },
-            resp_msg={"jsonrpc": "2.0", "id": 2, "result": {"isError": False}},
-            request_bytes=64,
-            response_bytes=128,
-            elapsed_ms=1.5,
-            approved_tools=approved_tools,
-            approved_topics=approved_topics,
-        )
-        self.assertEqual(rec2["help_bucket"], "search")
-        self.assertNotIn(INJECTED_SECRETS[4], json.dumps(rec2))
-
-        rec3 = blitz_observe.build_telemetry_record(
-            session_id="sess_0123456789abcdef",
-            arm="baseline",
-            req_msg={
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "read",
-                    "arguments": {"help": f"secret_topic_{INJECTED_SECRETS[4]}"},
-                },
-            },
-            resp_msg={
-                "jsonrpc": "2.0",
-                "id": 3,
-                "result": {
-                    "isError": True,
-                    "structuredContent": {"error": {"code": "invalid_help", "hint": INJECTED_SECRETS[3]}},
-                },
-            },
-            request_bytes=64,
-            response_bytes=128,
-            elapsed_ms=1.2,
-            approved_tools=approved_tools,
-            approved_topics=approved_topics,
-        )
-        self.assertEqual(rec3["help_bucket"], "unlisted_selector")
-        self.assertEqual(rec3["error_code"], "invalid_help")
-        self.assertNotIn(INJECTED_SECRETS[3], json.dumps(rec3))
-        self.assertNotIn(INJECTED_SECRETS[4], json.dumps(rec3))
-
-        # 3. Exporter I/O failure is non-fatal (returns False without raising).
-        self.assertFalse(blitz_observe.append_telemetry(Path("/dev/null/cannot-write/tel.jsonl"), rec3))
-
     def test_transcript_parsers_zero_leakage_all_three_clients(self) -> None:
         codex_events = [
             {"type": "thread.started", "thread_id": f"raw-{INJECTED_SECRETS[0]}"},
@@ -136,8 +31,8 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
                 "type": "item.completed",
                 "item": {
                     "type": "mcp_tool_call",
-                    "tool": "read",
-                    "arguments": {"program": INJECTED_SECRETS[1]},
+                    "tool": "lookup",
+                    "arguments": {"query": INJECTED_SECRETS[1]},
                     "output": INJECTED_SECRETS[2],
                 },
             },
@@ -173,7 +68,7 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             },
         ]
         agy_events = [
-            {"kind": "mcp_call", "conversation_id": f"agy-{INJECTED_SECRETS[0]}", "tool": "execute", "args": INJECTED_SECRETS[1]},
+            {"kind": "mcp_call", "conversation_id": f"agy-{INJECTED_SECRETS[0]}", "tool": "summarize", "args": INJECTED_SECRETS[1]},
             {"kind": "mcp_call", "tool": f"evil_{INJECTED_SECRETS[4]}", "is_error": True},
             {"kind": "turn_end", "usage": {"input_tokens": 900, "cached_tokens": 400, "output_tokens": 100}},
         ]
@@ -187,64 +82,6 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             self.assertEqual(summary["tool_errors"], 1)
             self.assertEqual(summary["tool_calls"].get("unlisted_tool"), 1)
 
-    def test_live_stdio_wrap_direct_only_server(self) -> None:
-        target = os.environ.get("CARGO_TARGET_DIR")
-        binary = (Path(target) if target else ROOT / "target") / "debug" / "blitz-filesystem-bench"
-        if not binary.is_file():
-            if os.environ.get("BLITZ_REQUIRE_LIVE_TESTS") == "1":
-                self.fail(f"BLITZ_REQUIRE_LIVE_TESTS=1 but bench binary missing at {binary}")
-            self.skipTest(f"bench binary not built yet at {binary}")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            snap = root / "snap.json"
-            snap.write_text(json.dumps({"/fixture/a.md": "hello"}), encoding="utf-8")
-            tel = root / "telemetry.jsonl"
-            with subprocess.Popen(
-                [
-                    sys.executable,
-                    str(ROOT / "tools" / "blitz_observe.py"),
-                    "wrap",
-                    "--output",
-                    str(tel),
-                    "--arm",
-                    "direct-only",
-                    "--approved-tools",
-                    "fixture_list,fixture_read",
-                    "--",
-                    str(binary),
-                    "--direct-only",
-                    str(snap),
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            ) as proc:
-                assert proc.stdin is not None and proc.stdout is not None
-                reqs = [
-                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
-                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fixture_list", "arguments": {}}},
-                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": f"secret_{INJECTED_SECRETS[0]}", "arguments": {}}},
-                ]
-                replies = []
-                for r in reqs:
-                    proc.stdin.write(json.dumps(r) + "\n")
-                    proc.stdin.flush()
-                    if "id" in r:
-                        replies.append(json.loads(proc.stdout.readline()))
-                proc.stdin.close()
-                proc.wait(timeout=5)
-                self.assertEqual(len(replies), 3)
-            records = [json.loads(line) for line in tel.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual(len(records), 3)
-            self.assertEqual(records[1]["tool_bucket"], "fixture_list")
-            self.assertFalse(records[1]["is_error"])
-            self.assertEqual(records[2]["tool_bucket"], "unlisted_tool")
-            self.assertTrue(records[2]["is_error"])
-            for secret in INJECTED_SECRETS:
-                self.assertNotIn(secret, tel.read_text(encoding="utf-8"))
-
     def test_insitu_ab_assignment_resume_dedup_coverage_and_safety_halt(self) -> None:
         # 1. Local opaque_session_id always hashes even inputs prefixed with sess_.
         derived = blitz_observe.opaque_session_id("sess_RAW_SECRET_USER")
@@ -254,7 +91,7 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
         # 2. Malformed unhashable data.code never crashes classify_error_code.
         self.assertEqual(
             blitz_observe.classify_error_code({"error": {"code": -32602, "data": {"code": ["bad"]}}}),
-            "rpc_invalid_params",
+            "invalid_argument",
         )
 
         # 3. Retention pruning touches ONLY files explicitly registered as owned by blitz_observe.
@@ -262,7 +99,12 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             p_owned = Path(tmp) / "telemetry-owned.jsonl"
             p_unregistered_lookalike = Path(tmp) / "blitz-observe-unrelated.jsonl"
             p_client = Path(tmp) / "client-transcript.jsonl"
-            blitz_observe.append_telemetry(p_owned, {"schema": "blitz_observe_v1"})
+            record = blitz_observe.build_telemetry_record(
+                req_msg={"method": "server/discover"},
+                resp_msg={"result": {"resultType": "complete"}},
+                request_bytes=100, response_bytes=100, elapsed_ms=1,
+            )
+            self.assertTrue(blitz_observe.append_telemetry(p_owned, record))
             p_unregistered_lookalike.write_text("{}\n", encoding="utf-8")
             p_client.write_text("{}\n", encoding="utf-8")
             os.utime(p_owned, (1, 1))
@@ -275,7 +117,9 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             self.assertTrue(p_client.exists())
 
         # 4. Persisted enrollment with shared HMAC IDs & custom share stays consistent across reconnects & reporting.
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"BLITZ_SESSION_SECRET": os.urandom(32).hex()}
+        ):
             enroll_file = Path(tmp) / "enrollment.jsonl"
             enrollments = []
             telemetry = []

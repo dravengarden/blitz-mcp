@@ -1,1 +1,0 @@
-Use queue_open with a relative page or record path for reads. To resolve a record, call execute with action "queue.resolve", arguments {"id": "<record ID>"}, and operation "resolve-<record ID>". Reuse that operation ID if needed. Verify each save by opening the record again. Receipt domain: queue.
