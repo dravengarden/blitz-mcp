@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/observability.schema.json",
+  "title": "SEP-414 trace context and bounded telemetry profile",
+  "description": "W3C version-00 trace carrier and local allowlisted enum-only MCP/GenAI telemetry projection. Trace carriers are never metric dimensions.",
+  "$ref": "#/$defs/TraceContext",
+  "$defs": {
+    "TraceContext": {
+      "type": "object",
+      "properties": {
+        "traceparent": {
+          "type": "string",
+          "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+          "not": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^00-0{32}-"
+              },
+              {
+                "type": "string",
+                "pattern": "^00-[0-9a-f]{32}-0{16}-"
+              }
+            ]
+          }
+        },
+        "tracestate": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "baggage": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "traceparent"
+      ],
+      "additionalProperties": false
+    },
+    "TelemetryAttributes": {
+      "type": "object",
+      "properties": {
+        "mcp.method.name": {
+          "enum": [
+            "tools/call",
+            "tools/list",
+            "resources/read",
+            "resources/list",
+            "server/discover",
+            "skills/list",
+            "skills/get",
+            "tasks/get",
+            "tasks/update",
+            "tasks/cancel",
+            "subscriptions/listen",
+            "other"
+          ]
+        },
+        "gen_ai.operation.name": {
+          "enum": [
+            "execute_tool",
+            "other"
+          ]
+        },
+        "gen_ai.tool.name": {
+          "enum": [
+            "summarize",
+            "lookup",
+            "other"
+          ]
+        },
+        "error.type": {
+          "enum": [
+            "invalid_argument",
+            "permission_denied",
+            "internal",
+            "other"
+          ]
+        },
+        "blitz.outcome": {
+          "enum": [
+            "ok",
+            "error",
+            "cancelled"
+          ]
+        }
+      },
+      "required": [
+        "mcp.method.name",
+        "blitz.outcome"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

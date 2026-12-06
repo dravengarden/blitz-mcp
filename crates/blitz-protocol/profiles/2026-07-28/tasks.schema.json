@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/tasks.schema.json",
+  "title": "SEP-2663 Tasks (io.modelcontextprotocol/tasks)",
+  "description": "Task results have a flat status and taskId; get returns the status-specific details. Update and cancel acknowledge requests.",
+  "$ref": "#/$defs/CreateTaskResult",
+  "$defs": {
+    "Task": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "working",
+            "input_required",
+            "completed",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "statusMessage": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ttlMs": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pollIntervalMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "taskId",
+        "status",
+        "createdAt",
+        "lastUpdatedAt",
+        "ttlMs"
+      ]
+    },
+    "CreateTaskResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Task"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "resultType": {
+              "const": "task"
+            },
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/ResultMetaObject"
+            }
+          },
+          "required": [
+            "resultType"
+          ]
+        }
+      ]
+    },
+    "DetailedTask": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Task"
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "working"
+                },
+                "inputRequests": false,
+                "result": false,
+                "error": false
+              },
+              "required": [
+                "status"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "input_required"
+                },
+                "result": false,
+                "error": false,
+                "inputRequests": {
+                  "$ref": "mrtr.schema.json#/$defs/InputRequests"
+                }
+              },
+              "required": [
+                "status",
+                "inputRequests"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "completed"
+                },
+                "inputRequests": false,
+                "error": false,
+                "result": {
+                  "$ref": "core.schema.json#/$defs/CallToolResult"
+                }
+              },
+              "required": [
+                "status",
+                "result"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "failed"
+                },
+                "inputRequests": false,
+                "result": false,
+                "error": {
+                  "$ref": "core.schema.json#/$defs/Error"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "cancelled"
+                },
+                "inputRequests": false,
+                "result": false,
+                "error": false
+              },
+              "required": [
+                "status"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "GetTaskRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "tasks/get"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "_meta",
+            "taskId"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "GetTaskResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/DetailedTask"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "resultType": {
+              "const": "complete"
+            },
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/ResultMetaObject"
+            }
+          },
+          "required": [
+            "resultType"
+          ]
+        }
+      ]
+    },
+    "UpdateTaskRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "tasks/update"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inputResponses": {
+              "$ref": "mrtr.schema.json#/$defs/InputResponses"
+            }
+          },
+          "required": [
+            "_meta",
+            "taskId",
+            "inputResponses"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "UpdateTaskResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "core.schema.json#/$defs/ResultMetaObject"
+        }
+      },
+      "required": [
+        "resultType"
+      ]
+    },
+    "CancelTaskRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "tasks/cancel"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "_meta",
+            "taskId"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "CancelTaskResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "core.schema.json#/$defs/ResultMetaObject"
+        }
+      },
+      "required": [
+        "resultType"
+      ]
+    }
+  }
+}

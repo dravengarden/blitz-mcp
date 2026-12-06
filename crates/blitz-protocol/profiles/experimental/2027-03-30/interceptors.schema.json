@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/interceptors.schema.json",
+  "title": "Experimental SEP-2624 Interceptors (io.modelcontextprotocol/interceptors)",
+  "$ref": "#/$defs/Interceptor",
+  "$defs": {
+    "Interceptor": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "validation",
+            "mutation"
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "events": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "phase": {
+                "enum": [
+                  "request",
+                  "response"
+                ]
+              }
+            },
+            "required": [
+              "events",
+              "phase"
+            ]
+          },
+          "minItems": 1
+        },
+        "mode": {
+          "enum": [
+            "active",
+            "audit"
+          ]
+        },
+        "failOpen": {
+          "type": "boolean"
+        },
+        "priorityHint": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            {
+              "type": "object",
+              "properties": {
+                "request": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "response": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              }
+            }
+          ]
+        },
+        "configSchema": {
+          "type": "object"
+        },
+        "compat": {
+          "type": "object",
+          "properties": {
+            "minProtocol": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxProtocol": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "minProtocol"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "hooks"
+      ]
+    },
+    "ListInterceptorsRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "interceptors/list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "_meta"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "ListInterceptorsResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "interceptors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Interceptor"
+          }
+        }
+      },
+      "required": [
+        "resultType",
+        "interceptors"
+      ]
+    },
+    "ValidationResult": {
+      "type": "object",
+      "properties": {
+        "interceptor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "validation"
+        },
+        "phase": {
+          "enum": [
+            "request",
+            "response"
+          ]
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "severity": {
+                "enum": [
+                  "info",
+                  "warn",
+                  "error"
+                ]
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        },
+        "payload": false
+      },
+      "required": [
+        "interceptor",
+        "type",
+        "phase",
+        "valid"
+      ]
+    },
+    "MutationResult": {
+      "type": "object",
+      "properties": {
+        "interceptor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "mutation"
+        },
+        "phase": {
+          "enum": [
+            "request",
+            "response"
+          ]
+        },
+        "modified": {
+          "type": "boolean"
+        },
+        "payload": {}
+      },
+      "required": [
+        "interceptor",
+        "type",
+        "phase",
+        "modified",
+        "payload"
+      ]
+    }
+  }
+}

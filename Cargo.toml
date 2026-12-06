@@ -1,28 +1,68 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/blitz-core",
-    "crates/blitz-manifest",
-    "crates/blitz-sandbox",
-    "crates/blitz-server",
+    "crates/blitz-protocol",
+    "crates/blitz-skills",
+    "crates/blitz-resources",
+    "crates/blitz-discovery",
+    "crates/blitz-mrtr",
+    "crates/blitz-tasks",
+    "crates/blitz-observability",
+    "crates/blitz-ui",
+    "crates/blitz-client",
     "crates/blitz-mcp",
-    "crates/blitz-commerce-demo",
-    "crates/blitz-filesystem-bench",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/dravengarden/blitz-mcp"
 homepage = "https://github.com/dravengarden/blitz-mcp"
 documentation = "https://docs.rs/blitz-mcp"
-rust-version = "1.95"
-keywords = ["mcp", "codeact", "sandbox", "ai", "agent"]
+rust-version = "1.99.1"
+keywords = ["mcp", "ai", "agent"]
 categories = ["development-tools", "network-programming", "web-programming"]
 
+[workspace.dependencies]
+blitz-protocol = { version = "=2.0.0", path = "crates/blitz-protocol" }
+blitz-skills = { version = "=2.0.0", path = "crates/blitz-skills" }
+blitz-resources = { version = "=2.0.0", path = "crates/blitz-resources" }
+blitz-discovery = { version = "=2.0.0", path = "crates/blitz-discovery" }
+blitz-mrtr = { version = "=2.0.0", path = "crates/blitz-mrtr" }
+blitz-tasks = { version = "=2.0.0", path = "crates/blitz-tasks" }
+blitz-observability = { version = "=2.0.0", path = "crates/blitz-observability" }
+blitz-ui = { version = "=2.0.0", path = "crates/blitz-ui" }
+blitz-client = { version = "=2.0.0", path = "crates/blitz-client" }
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "base64", "schemars"] }
+schemars = "=1.2.2"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+jsonschema = { version = "=0.56.0", default-features = false }
+fluent-uri = "=0.4.1"
+percent-encoding = "=2.3.2"
+base64 = "=0.22.1"
+sha2 = "=0.11.3"
+hmac = "=0.13.0"
+zeroize = "=1.9.0"
+yaml_serde = "=0.10.7"
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"
+uri-template-core = { version = "=0.1.0", features = ["serde"] }
+http = "=1.5.0"
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }
+uuid = { version = "=1.28.0", features = ["v4"] }
+opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace", "metrics"] }
+tower = { version = "=0.5.3", features = ["util"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "sync", "io-util", "time", "net", "process"] }
+tempfile = "=3.27.0"
+axum = "=0.8.9"
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "stream"] }
+
 [workspace.lints.rust]
-# deny, not forbid: two audited, locally allowed exemptions in blitz-sandbox,
-# the launcher's close_range(CLOSE_RANGE_CLOEXEC) call and the seccomp
-# filter test that installs the filter in a forked child.
-unsafe_code = "deny"
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }

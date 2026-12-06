@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/discovery.schema.json",
+  "title": "MCP Server Cards, AI Catalog and Registry discovery profile",
+  "description": "Remote-server projection of SEP-2127 and the Registry server.json format. Runtime capabilities come from server/discover.",
+  "$ref": "#/$defs/ServerCard",
+  "$defs": {
+    "Remote": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "streamable-http"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "supportedProtocolVersions": {
+          "type": "array",
+          "items": {
+            "const": "2026-07-28"
+          },
+          "minItems": 1,
+          "maxItems": 1
+        },
+        "extensionsInfo": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ]
+    },
+    "ServerCard": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "const": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+$",
+          "maxLength": 200
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "websiteUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "repository": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Remote"
+          },
+          "minItems": 1
+        },
+        "_meta": {
+          "type": "object"
+        },
+        "tools": false,
+        "resources": false,
+        "prompts": false
+      },
+      "required": [
+        "$schema",
+        "name",
+        "version",
+        "description",
+        "remotes"
+      ]
+    },
+    "AiCatalogEntry": {
+      "type": "object",
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "pattern": "^urn:air:[^:]+:mcp:[^:]+$"
+        },
+        "type": {
+          "const": "application/mcp-server-card+json"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "data": {
+          "$ref": "#/$defs/ServerCard"
+        }
+      },
+      "required": [
+        "identifier",
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "data"
+          ]
+        }
+      ]
+    },
+    "AiCatalog": {
+      "type": "object",
+      "properties": {
+        "specVersion": {
+          "const": "1.0"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiCatalogEntry"
+          }
+        }
+      },
+      "required": [
+        "specVersion",
+        "entries"
+      ]
+    },
+    "RegistryRemote": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "streamable-http"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ]
+    },
+    "RegistryPackage": {
+      "type": "object",
+      "properties": {
+        "registryType": {
+          "enum": [
+            "npm",
+            "pypi",
+            "crates",
+            "oci",
+            "mcpb",
+            "nuget"
+          ]
+        },
+        "identifier": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transport": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stdio"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      },
+      "required": [
+        "registryType",
+        "identifier",
+        "version",
+        "transport"
+      ]
+    },
+    "RegistryServer": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "const": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+$",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryRemote"
+          },
+          "minItems": 1
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryPackage"
+          },
+          "minItems": 1
+        },
+        "repository": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "websiteUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        }
+      },
+      "required": [
+        "$schema",
+        "name",
+        "description",
+        "version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "remotes"
+          ]
+        },
+        {
+          "required": [
+            "packages"
+          ]
+        }
+      ]
+    },
+    "RoutingHeaders": {
+      "type": "object",
+      "properties": {
+        "Mcp-Protocol-Version": {
+          "const": "2026-07-28"
+        },
+        "Mcp-Method": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Mcp-Name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "Mcp-Protocol-Version",
+        "Mcp-Method"
+      ]
+    }
+  }
+}

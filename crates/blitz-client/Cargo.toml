@@ -1,0 +1,25 @@
+[package]
+name = "blitz-client"
+description = "Composable stateless MCP client helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+experimental-2027-03-30 = ["blitz-protocol/experimental-2027-03-30"]
+
+[dependencies]
+blitz-protocol.workspace = true
+blitz-skills.workspace = true
+blitz-resources.workspace = true
+blitz-discovery.workspace = true
+blitz-mrtr.workspace = true
+blitz-observability.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

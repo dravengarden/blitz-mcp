@@ -1,0 +1,408 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/events.schema.json",
+  "title": "Experimental SEP-3415 Events (io.modelcontextprotocol/events)",
+  "$ref": "#/$defs/EventOccurrence",
+  "$defs": {
+    "EventType": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "delivery": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "poll",
+              "push",
+              "webhook"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "payloadSchema": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "object"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "delivery",
+        "inputSchema",
+        "payloadSchema"
+      ]
+    },
+    "EventOccurrence": {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data": {
+          "type": "object"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "eventId",
+        "name",
+        "timestamp",
+        "data"
+      ]
+    },
+    "ListEventsRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "events/list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_meta"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "ListEventsResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventType"
+          }
+        },
+        "nextCursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resultType",
+        "events"
+      ]
+    },
+    "PollEventsRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "events/poll"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "maxAgeMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "maxEvents": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "_meta",
+            "name",
+            "cursor"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "PollEventsResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventOccurrence"
+          }
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextPollMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "resultType",
+        "events",
+        "cursor",
+        "truncated",
+        "hasMore",
+        "nextPollMs"
+      ]
+    },
+    "StreamEventsRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "events/stream"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "maxAgeMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "heartbeatMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "_meta",
+            "name",
+            "cursor"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "EventNotification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "notifications/events/event"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "../../2026-07-28/core.schema.json#/$defs/SubscriptionMeta"
+            },
+            "eventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "data": {
+              "type": "object"
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "_meta",
+            "eventId",
+            "name",
+            "timestamp",
+            "data",
+            "cursor"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "StreamActiveNotification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "notifications/events/active"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "../../2026-07-28/core.schema.json#/$defs/SubscriptionMeta"
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "heartbeatMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "_meta",
+            "cursor",
+            "truncated",
+            "heartbeatMs"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    }
+  }
+}

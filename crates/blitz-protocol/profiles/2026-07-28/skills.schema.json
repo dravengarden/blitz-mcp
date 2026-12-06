@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/skills.schema.json",
+  "title": "SEP-2640 Skills (io.modelcontextprotocol/skills)",
+  "description": "Blitz uses the conventional skill:// namespace. Completeness, URI ownership and byte integrity require semantic checks in addition to JSON Schema.",
+  "$ref": "#/$defs/Skill",
+  "$defs": {
+    "Frontmatter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "license": {
+          "type": "string"
+        },
+        "compatibility": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "allowed-tools": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "SkillUri": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^skill://[^/?#]+(?:/[^/?#]+)*/SKILL\\.md$"
+    },
+    "SkillResource": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^skill://[^/?#]+(?:/[^/?#]+)*$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        }
+      },
+      "required": [
+        "uri",
+        "digest",
+        "size"
+      ]
+    },
+    "Skill": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "$ref": "#/$defs/SkillUri"
+        },
+        "frontmatter": {
+          "$ref": "#/$defs/Frontmatter"
+        },
+        "resources": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SkillResource"
+              },
+              "minItems": 1,
+              "maxItems": 512,
+              "uniqueItems": true
+            },
+            {
+              "const": "dynamic"
+            }
+          ]
+        },
+        "_meta": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "uri",
+        "frontmatter",
+        "resources"
+      ]
+    },
+    "SkillsCapability": {
+      "type": "object",
+      "properties": {
+        "directoryRead": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ListSkillsRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "skills/list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_meta"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "ListSkillsResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "core.schema.json#/$defs/ResultMetaObject"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Skill"
+          }
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheScope": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        },
+        "nextCursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resultType",
+        "skills",
+        "ttlMs",
+        "cacheScope"
+      ]
+    },
+    "GetSkillRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "skills/get"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "uri": {
+              "$ref": "#/$defs/SkillUri"
+            }
+          },
+          "required": [
+            "_meta",
+            "uri"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "GetSkillResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "core.schema.json#/$defs/ResultMetaObject"
+        },
+        "skill": {
+          "$ref": "#/$defs/Skill"
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheScope": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        }
+      },
+      "required": [
+        "resultType",
+        "skill",
+        "ttlMs",
+        "cacheScope"
+      ]
+    },
+    "ReadResourceDirectoryRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "core.schema.json#/$defs/RequestId"
+        },
+        "method": {
+          "const": "resources/directory/read"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "_meta": {
+              "$ref": "core.schema.json#/$defs/RequestMetaObject"
+            },
+            "uri": {
+              "type": "string",
+              "format": "uri"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_meta",
+            "uri"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ]
+    },
+    "ReadResourceDirectoryResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "complete"
+        },
+        "_meta": {
+          "$ref": "core.schema.json#/$defs/ResultMetaObject"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "core.schema.json#/$defs/Resource"
+          }
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheScope": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        },
+        "nextCursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "resultType",
+        "resources",
+        "ttlMs",
+        "cacheScope"
+      ]
+    }
+  }
+}

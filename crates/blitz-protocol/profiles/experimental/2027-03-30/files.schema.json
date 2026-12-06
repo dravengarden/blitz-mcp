@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/experimental/2027-03-30/files.schema.json",
+  "title": "Experimental Files (io.modelcontextprotocol/files)",
+  "description": "Metadata-first file arguments and out-of-band upload target descriptors. No live transfers are performed by conformance.",
+  "$ref": "#/$defs/UploadRequiredResult",
+  "$defs": {
+    "FileInputDescriptor": {
+      "type": "object",
+      "properties": {
+        "accept": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "maxSize": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FileInput": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "object",
+          "properties": {
+            "algorithm": {
+              "const": "sha-256"
+            },
+            "value": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            }
+          },
+          "required": [
+            "algorithm",
+            "value"
+          ]
+        },
+        "data": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        }
+      },
+      "required": [
+        "id",
+        "mimeType",
+        "size"
+      ]
+    },
+    "UploadTarget": {
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/[^/].*$"
+        },
+        "method": {
+          "enum": [
+            "PUT",
+            "POST"
+          ]
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "credentials": {
+          "enum": [
+            "omit",
+            "include"
+          ]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "_meta": {
+          "type": "object"
+        },
+        "form": {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ]
+              }
+            },
+            "fileField": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "fields",
+            "fileField"
+          ]
+        }
+      },
+      "required": [
+        "fileId",
+        "credentials"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "url"
+          ]
+        },
+        {
+          "required": [
+            "path"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "form"
+            ]
+          },
+          "then": {
+            "properties": {
+              "method": {
+                "const": "POST"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          }
+        }
+      ]
+    },
+    "UploadRequiredResult": {
+      "type": "object",
+      "properties": {
+        "resultType": {
+          "const": "upload_required"
+        },
+        "_meta": {
+          "$ref": "../../2026-07-28/core.schema.json#/$defs/ResultMetaObject"
+        },
+        "uploads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UploadTarget"
+          },
+          "minItems": 1
+        },
+        "requestState": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "resultType",
+        "uploads",
+        "requestState"
+      ]
+    }
+  }
+}

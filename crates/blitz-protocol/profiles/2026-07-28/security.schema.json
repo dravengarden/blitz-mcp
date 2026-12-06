@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blitz.example/spec/2026-07-28/security.schema.json",
+  "title": "OAuth resource server and integrity policy fixtures",
+  "description": "Stable CIMD draft-00 reference, decoded DPoP shape (not signature validation), and local SHA-256 pins. No credentials or encoded proofs.",
+  "$ref": "#/$defs/ProtectedResourceMetadata",
+  "$defs": {
+    "ProtectedResourceMetadata": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "authorization_servers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://[^\\s]+$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "scopes_supported": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "bearer_methods_supported": {
+          "type": "array",
+          "items": {
+            "const": "header"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "resource",
+        "authorization_servers"
+      ]
+    },
+    "AuthorizationServerMetadata": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "authorization_endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "token_endpoint": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "client_id_metadata_document_supported": {
+          "type": "boolean"
+        },
+        "code_challenge_methods_supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "contains": {
+            "const": "S256"
+          }
+        }
+      },
+      "required": [
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "code_challenge_methods_supported"
+      ]
+    },
+    "CimdDraft00": {
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/@?#\\s]+/[^?#\\s]*(?:\\?[^#\\s]*)?$"
+        },
+        "client_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "redirect_uris": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "token_endpoint_auth_method": {
+          "enum": [
+            "none",
+            "private_key_jwt"
+          ]
+        },
+        "client_uri": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "logo_uri": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "jwks_uri": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "client_secret": false,
+        "client_secret_expires_at": false,
+        "token_endpoint_auth_methods_supported": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "none",
+              "private_key_jwt"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "client_id",
+        "client_name",
+        "redirect_uris"
+      ],
+      "$comment": "https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00"
+    },
+    "DpopProofShape": {
+      "type": "object",
+      "properties": {
+        "header": {
+          "type": "object",
+          "properties": {
+            "typ": {
+              "const": "dpop+jwt"
+            },
+            "alg": {
+              "enum": [
+                "ES256",
+                "ES384",
+                "RS256",
+                "PS256",
+                "EdDSA"
+              ]
+            },
+            "jwk": {
+              "allOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "d": false,
+                    "k": false,
+                    "p": false,
+                    "q": false
+                  }
+                },
+                {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kty": {
+                          "const": "EC"
+                        },
+                        "crv": {
+                          "enum": [
+                            "P-256",
+                            "P-384"
+                          ]
+                        },
+                        "x": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "y": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kty",
+                        "crv",
+                        "x",
+                        "y"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kty": {
+                          "const": "RSA"
+                        },
+                        "n": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "e": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kty",
+                        "n",
+                        "e"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kty": {
+                          "const": "OKP"
+                        },
+                        "crv": {
+                          "const": "Ed25519"
+                        },
+                        "x": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "kty",
+                        "crv",
+                        "x"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "typ",
+            "alg",
+            "jwk"
+          ]
+        },
+        "claims": {
+          "type": "object",
+          "properties": {
+            "jti": {
+              "type": "string",
+              "minLength": 1
+            },
+            "htm": {
+              "type": "string",
+              "pattern": "^[A-Z]+$"
+            },
+            "htu": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "iat": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ath": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "nonce": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "jti",
+            "htm",
+            "htu",
+            "iat"
+          ]
+        }
+      },
+      "required": [
+        "header",
+        "claims"
+      ],
+      "additionalProperties": false
+    },
+    "Lockfile": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "pins": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "pins"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
