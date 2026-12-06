@@ -1,115 +1,109 @@
-# Surface Customization & Migration Guide
+# Surface design and migration to Blitz v2
 
-Blitz MCP lets you compose the right tool surface for each MCP server on a single hardened core — from a **zero-sandbox `DirectOnly`** server for compact APIs (`<= 8` ops) to **`Hybrid`** shortcuts and full sandboxed **`CodeAct`** (`status`, `read`, `execute`, `receipt`).
+Blitz v2 does not expose a proprietary surface. Keep an application's
+ordinary typed MCP tool names and choose presentation features according
+to the workload and actual client support. The architectural change from
+v0.1 is intentionally breaking: migrate business contracts deliberately
+or keep the historical service pinned to its archive.
 
-## Composable Presets (`SurfacePreset`)
+## Start small, measure the whole interaction
 
-| Preset | Builder Entry | Sandbox Needed? | Exposed Surface |
-|---|---|---|---|
-| `SurfacePreset::DirectOnly` | `BlitzService::direct_builder(...)` (compiles with `blitz-server --no-default-features`) | **No** | Direct read/write tools + `receipt` (if writes enabled), optional `status`. Rejects `read`/`execute`. |
-| `SurfacePreset::Hybrid` | `BlitzService::builder(...)` | Yes (for `read`) | Hot `direct_tools` shortcuts alongside `read`, `execute`, `receipt`, `status`. |
-| `SurfacePreset::CodeAct` | `BlitzService::builder(...)` | Yes | Canonical lean `status`, `read`, `execute`, `receipt` (`<= 4 KiB` resident tools). |
+Expose the smallest useful set of typed operations under the intended
+permissions. Keep input/output contracts honest, names and ordering
+deterministic, descriptions useful rather than long manuals, and enforce
+a canonical schema-byte budget. Validate application schemas and run
+the static strict-output/annotation audits; strict-mode compatibility
+is a provider subset, not every valid MCP schema.
 
-Every preset enforces the **same** security boundary: raw-byte JSON-RPC ingress (`handle_jsonrpc_bytes` / `BlitzServer::serve_strict_stdio`), live-grant per-operation discovery and target authorization, read budgets/deadlines, output validation, confirmation gates, and durable `OperationId` receipts (`FileReceiptStore` + `ReceiptAuthorizer`).
+| Workload | Candidate presentation |
+| --- | --- |
+| Few predictable typed operations | Flat direct MCP tools |
+| Large catalog and a client with demonstrated loading | Native client tool search/deferred descriptors |
+| Fan-out and large intermediate data | Native client programmatic tool calling, if supported, with strict structured outputs and the same scope |
+| Repeated instruction workflows | Verified SEP-2640 Skills; lazy entrypoint/references |
+| Large optional data | Bounded resources, overflow links and slices |
+| Human interaction or long work | MRTR or negotiated Tasks and optional Apps |
+| Existing independently secured CodeAct engine | Evaluate separately; not a built-in v2 preset or runtime |
 
-## `SurfaceConfig` Reference
+There is no universal tool-count threshold. Compare equal operations,
+permissions, backend outcomes and presentation costs. The deterministic
+[benchmarks](../../benchmarks/README.md) count exact modeled bytes, not
+provider token usage or success. Extra tool discovery can add model
+turns, and a followed resource link can cost more than inline output.
+See the [multi-paradigm chapter](../../knowledge/observation-and-ab-flywheel.md)
+and [blitz-design](../../skills/blitz-design/SKILL.md).
 
-```rust
-use blitz_server::SurfaceConfig;
+## Historical mapping
 
-let surface = SurfaceConfig {
-    // Optional prefix applied to built-in tools (e.g. Some("memory_".into())
-    // yields memory_status, memory_read, memory_execute, memory_receipt).
-    tool_prefix: None,
+The original v0.1 CodeAct library is on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
+Its native tests, profile, manifest, sandbox and write/receipt
+semantics are not current v2 contracts.
 
-    // Optional MCP resource URI serving `blitz_manifest::sdk_document(&manifest)`.
-    sdk_resource_uri: Some("myapp://sdk/v1".into()),
+| v0.1 concept | v2 design | Important difference |
+| --- | --- | --- |
+| Legacy or dual-era initialization/session binding | Stateless `server/discover`, per-request version/capabilities | No `initialize`, `Mcp-Session-Id`, persistent legacy HTTP+SSE or fallback |
+| Custom manifest, generated API and revisioned help | Ordered typed `tools/list`, Skills, resources and public discovery documents | Standard methods and content manifests; no proprietary help renderer |
+| Mandatory read/execute/status/receipt surface, direct shortcuts | Application-specific typed tools | No forced runner, dispatch names or historical presets |
+| Sandbox runtime, supervisor and thin SDK sidecars | Independent server/client libraries on official SDKs | No built-in program execution or sidecar contract |
+| Scoped writes with staged transaction/receipt semantics | Application-specific effects; MRTR for human input, Tasks for durable work | No implicit equivalent transaction or exactly-once guarantee |
+| SDK document or large inline payload | Verified skill references or bounded resource links | File approval and read/TTL scope verified independently |
+| Connection-oriented cache or notifications | SEP-2549 result caching and `subscriptions/listen` | Explicit full authorization context, acknowledgment, correlation and reconnect invalidation |
+| Preview flags for legacy surface experiments | Separate 2027-03-30 feature/subpath/package/module | Draft profile never enters the released default |
 
-    // Optional server instructions returned in initialize / server/discover.
-    instructions: Some("Use status for scopes, read({help:'index'}) for APIs.".into()),
+If existing consumers depend on the historical CodeAct sandbox, retain
+that separately pinned service until a reviewed redesign preserves the
+required execution and authorization boundaries. Do not emulate
+historical guarantees by renaming a normal MCP tool.
 
-    // Whether to expose the `status` tool (default: true).
-    expose_status: true,
+## Migration sequence
 
-    // Whether to also expose `manifest.direct_tools` as top-level MCP tools.
-    expose_direct_tools: false,
+1. **Inventory.** Record the old operation allowlist, data/effect
+   contracts, scopes, lifecycle, storage, recovery policy and client
+   versions; freeze a baseline and rollback pin. Separate contracts
+   your own application must preserve from the old transport.
+2. **Stand up a modern service boundary.** Pick a pinned official SDK
+   in [TS, Rust, Go or Python](../INDEX.md#language-sdks) and implement
+   the released lifecycle. Check version/capabilities on every request;
+   verify HTTP mirrors and authorization before dispatch. Unsupported
+   peers remain unsupported, never silently downgraded.
+3. **Port one narrow read workflow.** Register ordinary typed tools and
+   return bounded structured data. Validate the schemas against the
+   shared profile and appropriate strict-output subset. Keep ordering
+   deterministic. Add verified Skills or resource templates where
+   warranted; review all list/get/read views.
+4. **Port state and side effects separately.** Retain application
+   transaction/idempotence, consent and reconciliation semantics.
+   Plan continuation binding, task persistence, cancellation and
+   worker recovery explicitly. A task ID and MRTR token are not
+   historical receipts. See [writes and recovery](writes-and-receipts.md).
+5. **Complete trust and freshness policy.** Bind reviewed lockfile pins
+   to origin/scope, check grants on every access, partition caches,
+   expire linked data, handle subscription loss and configure bounded
+   exporters. Do not copy credentials, raw logs or private manifests
+   into the new tree.
+6. **Migrate clients against actual behavior.** Negotiate optional
+   extensions and result codecs. Some SDKs need separate Tasks
+   adapters; some interop pair/header coverage is limited. Read the
+   [matrix coverage](../../tools/README.md). If a host lacks an
+   optional feature, use a separately designed ordinary tool path
+   where safe; do not fake support or restore a legacy handshake.
+7. **Verify a staged rollout locally.** Run native tests, deterministic
+   checks, replay, interop and the relevant smoke sample. Record
+   any unsupported paths and preserve rollback state. Only introduce
+   opt-in draft features after stable checks pass; check that disabling
+   them returns the original released capabilities.
 
-    // Accept `{ code }` as an alias for `{ program }` in read/execute calls.
-    accept_code_alias: true,
-
-    // Upper bound for caller-supplied `timeout_ms`.
-    max_timeout_ms: 60_000,
-};
+```sh
+nix develop --no-update-lock-file -c python3 tools/check_conformance.py --skills-dir skills/
+nix develop --no-update-lock-file -c python3 tools/check_knowledge.py
+nix develop --no-update-lock-file -c python3 eval/replay/runner.py --split dev
+nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py
 ```
 
-## Discovering TypeScript Signatures
-
-`read({ help: "index" })` returns the manifest revision and a compact topic
-directory. Call `read({ help: "<topic>" })` for that topic's TypeScript
-declarations with JSDoc, plus its action contracts. If an index entry has a
-`help` field, use it as the selector. For example, a topic named `index`
-uses a qualified selector such as `index.search`. Reuse the same help until
-the manifest revision changes. `read({ help: "sdk" })` returns the full SDK.
-
-Servers can opt in with `.with_help_hints(true)` on `BlitzService::builder`.
-This appends at most 512 UTF-8 bytes of generated guidance to MCP handshake
-instructions, including pointers from eligible direct shortcuts to their read
-help. Enable it when the client exposes the read tool to the model, and keep
-custom instructions focused on application-specific guidance.
-
-Build with the `preview` feature and enable `.with_exact_help(true)` for
-exact operation selectors (e.g. `read({ help: "orders.get" })`), or
-`.with_multi_topic_help(true)` for bounded comma-batch queries
-(`help: "topicA,topicB"`, capped at 8 selectors with byte budget and `remaining`
-continuation) and `help: "search:<term>"`. All discovery entry points
-(`tools/list`, `help`, `sdk`, `resources/read`, `invalid_help` suggestions) are
-filtered through the caller's live `Grant` (`with_discovery_authorizer`), and
-shared multi-tenant servers only advertise explicitly declared `public_topics`
-in handshake `instructions`.
-
-## Direct Shortcut Tools (`DirectTool`)
-
-Some high-frequency operations (such as `memory_search` or `memory_get`) benefit from a direct single-call MCP tool alongside CodeAct composition. Declare them in `manifest.json` under `direct_tools` and set `expose_direct_tools: true`:
-
-```json
-"direct_tools": [
-  {
-    "name": "orders_get",
-    "operation": "orders.get",
-    "description": "Fetch a single order by ID without launching a program."
-  }
-]
-```
-
-Direct tools share the exact same `Handler`, `Grant`, strict ingress validation, and error catalog as CodeAct calls, while bypassing sandbox startup latency for trivial lookups.
-
-## Extending `status` Output (`StatusExtender`)
-
-Attach service-specific metadata (e.g. store sequence, active machines, feature flags) to `status` responses via `.with_status_extender(...)`:
-
-```rust
-let service = BlitzService::builder(...)
-    .with_status_extender(Arc::new(|grant| {
-        let mut extra = serde_json::Map::new();
-        extra.insert("tenant".into(), serde_json::json!(grant.session));
-        extra
-    }))
-    .build();
-```
-
-## Dual-Era MCP Protocol Support
-
-`blitz-server` serves both MCP eras on the same endpoint:
-
-| Era | Version(s) | Discovery | Transport |
-|---|---|---|---|
-| **Latest (Stateless)** | `2026-07-28` | `server/discover` + per-request `_meta["io.modelcontextprotocol/protocolVersion"]` and `Mcp-Method` / `Mcp-Name` headers | `rmcp` or `jsonrpc::handle_jsonrpc` |
-| **Legacy (Stateful)** | `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize` handshake + `tools/list` / `resources/list` | `rmcp` or `jsonrpc::handle_jsonrpc` |
-
-## Migrating an Existing MCP Server
-
-1. **Generate or author `manifest.json`** covering all read and write operations, tagging numeric fields with `x-blitz-grammar` (`int53`, `decimal_string`, `id_string`).
-2. **Mount `/mcp/blitz` alongside your existing `/mcp` endpoint** using `blitz_server::jsonrpc::handle_jsonrpc`.
-3. **Wire your existing authorization & store layer** into `Handler`, `ActionExecutor`, `WriteSessionFactory`, and `ReceiptResolver`.
-4. **Verify with real production probes** (`Mode::Production` + `tools/list`, `resources/read`, `status`, `read`, `receipt`, fail-closed `execute`).
-5. **Cut over clients** (or expose prefixed tools + `DirectTool` shortcuts for zero-downtime drop-in replacement) and retire legacy Bun/Node/flat-tool layers once verified.
+Migration evidence must show authorized success and intended denials,
+not just smaller context. Use the
+[blitz-migrate-v2 skill](../../skills/blitz-migrate-v2/SKILL.md) for a
+reviewable old-to-new mapping. Release and publication are separate
+decisions; see [packaging](packaging-and-releases.md).

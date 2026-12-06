@@ -1,94 +1,117 @@
-# Packaging & Release Guide
+# Packaging and releases
 
-Blitz MCP publishes coordinated releases across **four package ecosystems** plus **Nix / GitHub Releases** for the sandbox runtime binaries.
+Blitz MCP v2 is developed from one source tree with exact SDK/dependency
+pins and shared protocol/behavior contracts. The package coordinates
+below describe the source; registry publication is a separate release
+decision. Do not assume v2 has already been uploaded or use an unpinned
+registry install as a substitute for the v2 source.
 
-## Package Matrix
+## Source packages and pins
 
-| Ecosystem | Registry | Package Name(s) | Source Directory | Versioning |
-|---|---|---|---|---|
-| **Rust** | [crates.io](https://crates.io) | `blitz-core`, `blitz-manifest`, `blitz-sandbox`, `blitz-server`, `blitz-mcp` | `crates/*` | `vX.Y.Z` (workspace lockstep) |
-| **TypeScript** | [npmjs.com](https://www.npmjs.com) | `blitz-mcp` | `packages/ts` | `vX.Y.Z` |
-| **Python** | [pypi.org](https://pypi.org) | `blitz-mcp` (import `blitz_mcp`) | `packages/python` | `vX.Y.Z` |
-| **Go** | [pkg.go.dev](https://pkg.go.dev) | `github.com/dravengarden/blitz-mcp/sdk/go` | `sdk/go` | `sdk/go/vX.Y.Z` |
-| **Runtime Binaries** | Nix Flake + GitHub Releases | `blitz-runtime`, `blitz-supervisor-static`, `blitz-gen` | `flake.nix` | `vX.Y.Z` |
+| Ecosystem | Package source | Supported toolchain / SDK |
+| --- | --- | --- |
+| Rust / crates.io | [crates/blitz-mcp](../../crates/blitz-mcp/README.md) facade, eleven workspace crates in lockstep at 2.0.0 | Rust 1.99.1 / edition 2024, rmcp 3.12.1; `Cargo.lock` |
+| npm | [packages/ts](../../packages/ts/README.md), `blitz-mcp` 2.0.0, ESM subpaths | Node 24+, official server/client 2.4.0, Zod 4.6.7; `package-lock.json` |
+| PyPI | [packages/python](../../packages/python/README.md), `blitz-mcp` 2.0.0 (`blitz_mcp`) | Python 3.12+, mcp 2.3.0, typed async modules; `uv.lock` |
+| Go modules | [sdk/go](../../sdk/go/README.md), `github.com/dravengarden/blitz-mcp/sdk/go` | Go 1.25+, go-sdk v1.9.0; `go.mod`, `go.sum` |
+| Nix | Repository development shell | Pinned `flake.lock`; no historical sandbox binary bundle |
 
-## Cross-Language Parity Guarantee
+Use local source dependencies for development as the four
+[example projects](../../examples/README.md) do: npm file, Cargo
+path, Go module replacement and uv path source. When publishing,
+preserve appropriate exact package/SDK versions and update locks in a
+reviewed change. Rust independent crates can be consumed without
+all facade features. TypeScript subpaths and Python/Go domain packages
+allow selective composition, not a mandatory runtime.
 
-All four ecosystems run the exact same machine-readable test vectors from [`spec/vectors/`](../../spec/vectors/) in CI:
-- `spec/vectors/encoding/v1.json` — raw JSON ingress rejection codes, RFC 8785 canonicalization, and `sha256:` digests
-- `spec/vectors/frames/v1.json` — HMAC-SHA256 frame authentication, direction secrets, contiguous chunk assembly, and single-terminal transitions
+The Go module currently declares a path without a `/v2` suffix.
+Before a stable major-version registry release, explicitly resolve
+Go's semantic import versioning/module-path and submodule tag scheme
+and test downstream resolution. Do not prescribe an untested
+`@v2.0.0` fetch for that path.
 
-## Pre-Release Checklist
+## Release and preview policy
 
-Run every ecosystem's test suite and package dry-run locally before tagging:
+Released builds target MCP 2026-07-28 only. The `v2` branch is the
+integration branch in the approved [plan](../plan-v2-modern-mcp.md);
+the intended default release follows final integrated verification.
+The draft rollout channel is `next` with explicit preview opt-in.
+The local v2 source includes gated experimental projections, but
+no default entrypoint depends on or advertises them. The SDK
+entrypoints and flags are listed in
+[Chapter 8](../../knowledge/frontier-2027-03-30.md).
+A release of projection code does not declare the proposal finalized.
 
-```bash
-# 1. Spec & cross-language vectors
-python3 tools/check_spec.py
-python3 -m unittest discover -s eval/p0
+The immutable [v0.1.1 tag](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)
+and [release/v0.1 branch](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
+preserve existing consumers and their docs. Do not update or reuse
+historical tags for this incompatible architecture.
 
-# 2. Rust crates (check, clippy, tests, packaging list)
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-for crate in blitz-core blitz-manifest blitz-sandbox blitz-server blitz-mcp; do
-  cargo package -p "$crate" --no-verify --list >/dev/null
-done
+## Local pre-release checks
 
-# 3. TypeScript (npm)
-node --test packages/ts/test/*.test.mjs
-(cd packages/ts && npm pack --dry-run)
+From the repository root:
 
-# 4. Python (PyPI)
-PYTHONPATH=packages/python/src python3 -m unittest discover -s packages/python/tests
-
-# 5. Go module
-(cd sdk/go && go test -race ./...)
+```sh
+nix develop --no-update-lock-file -c python3 tools/check_conformance.py --skills-dir skills/
+nix develop --no-update-lock-file -c python3 tools/check_knowledge.py
+nix develop --no-update-lock-file -c python3 -m unittest discover -s conformance -v
+nix develop --no-update-lock-file -c python3 -m unittest discover -s benchmarks -v
+nix develop --no-update-lock-file -c python3 -m unittest discover -s tools -p 'test_*.py' -v
+nix develop --no-update-lock-file -c python3 -m unittest discover -s eval -v
+nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py
+nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py --preview
+nix develop --no-update-lock-file -c bash examples/verify.sh
+nix flake check --no-build --no-update-lock-file
 ```
 
-## Publishing Order & Commands
+Follow the native SDK README gates as well:
 
-### 1. Rust (`crates.io`)
-Publish in strict topological dependency order (waiting ~15s between dependent crates for index propagation):
+- [Rust](../../crates/blitz-mcp/README.md): format, pedantic Clippy,
+  workspace all-feature tests and the facade without default features.
+- [TypeScript](../../packages/ts/README.md): npm ci, build, tsgo
+  strict typecheck, Oxlint/Oxfmt, unit/live tests and npm pack dry run.
+- [Go](../../sdk/go/README.md): formatting, module verification,
+  vet, race tests, lint.
+- [Python](../../packages/python/README.md): uv sync locked,
+  Ruff checks/format, strict basedpyright and pytest.
 
-```bash
-cargo publish -p blitz-core --locked
-cargo publish -p blitz-manifest --locked
-cargo publish -p blitz-sandbox --locked
-cargo publish -p blitz-server --locked
-cargo publish -p blitz-mcp --locked
-```
+Check package contents: public API declarations/types, readmes/license,
+intended schemas/assets and no private data, credentials, local logs
+or unintended build artifacts. Resolve and test the intended published
+artifact with the target consumer and a matching pinned SDK. Distinguish
+the reference checker, actual language behavior and live interop.
+Use the [official referee wrapper](../../tools/README.md#official-conformance-referee)
+for selected upstream scenarios; a dry run or a green local subset
+alone is not official certification.
 
-### 2. TypeScript (`npmjs`)
-```bash
-cd packages/ts
-npm publish --access public --provenance
-```
+## Publication readiness
 
-### 3. Python (`PyPI`)
-```bash
-cd packages/python
-python3 -m build
-twine upload dist/*
-```
-*(In GitHub Actions, `.github/workflows/release.yml` uses PyPI OIDC Trusted Publishing so no long-lived API token is stored.)*
+The current development CI is [.github/workflows/ci.yml](../../.github/workflows/ci.yml).
+The historical tag-triggered
+[release workflow](../../.github/workflows/release.yml) still references
+v0.1 tools/crates and legacy toolchain assumptions in the v2 integration
+source. It is **not** a verified v2 publication pipeline. Update and
+test that automation separately before issuing v2 tags; do not run a
+legacy publisher against this tree.
 
-### 4. Go (`pkg.go.dev`)
-Go modules are published via Git tag. Because the Go module lives in the `sdk/go` subdirectory, push **both** the root release tag and the Go submodule tag:
+A coordinated release requires, in addition to the above checks:
 
-```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git tag -a sdk/go/v0.1.0 -m "Go SDK v0.1.0"
-git push origin v0.1.0 sdk/go/v0.1.0
-```
+1. Confirm the final pinned protocol, SDKs, version metadata, native
+   package contents and preview isolation. Record exact verification
+   results and supported/unsupported coverage.
+2. Validate Rust publication in dependency order (protocol, independent
+   domains, client, facade), npm ESM declarations/subpath packaging,
+   Python wheel/sdist with `py.typed`, and the resolved Go major
+   version/path/tags. Check lockfiles and registry package names.
+3. Align release automation with the v2 toolchain and package topology.
+   Review reproducibility, provenance and registry authorization
+   configuration. Do not publish example deployment placeholders or
+   historical static sandbox binaries.
+4. Obtain the release maintainer's explicit merge/push/publish decision
+   after the integrated gate. Publication credentials and registry
+   settings belong outside public docs/source; no login or publishing
+   is needed for local verification.
 
-Then warm the Go module proxy:
-```bash
-GOPROXY=https://proxy.golang.org go list -m github.com/dravengarden/blitz-mcp/sdk/go@v0.1.0
-```
-
-### 5. Automated CI Release (`.github/workflows/release.yml`)
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which:
-1. Verifies all 4 language test suites and `check_spec.py`.
-2. Publishes Rust crates (when `CARGO_REGISTRY_TOKEN` is configured), npm (`NPM_TOKEN` or OIDC provenance), and PyPI (OIDC Trusted Publisher).
-3. Builds and attaches static Linux `blitz-supervisor` and `blitz-gen` binaries to the GitHub Release.
+No paid live-model comparison is a v2 release gate. Any future empirical
+performance claim must satisfy the separate evidence policy in
+[knowledge](../../knowledge/INDEX.md).

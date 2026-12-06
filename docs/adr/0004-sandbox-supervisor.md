@@ -1,23 +1,17 @@
 # ADR 0004: Independent supervisor owns program lifecycle
 
-Status: accepted (2026-11-30)
+Status: historical (accepted for v0.1 on 2026-11-30; not a v2 runtime
+component under [ADR 0005](0005-stateless-official-sdks.md)).
 
-## Context
+The earlier CodeAct implementation used an independent execution
+supervisor and containment policy to own program lifecycle and
+deadlines. The original record is preserved on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/blob/release/v0.1/docs/adr/0004-sandbox-supervisor.md)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
 
-Engine-level CPU limits are not reliable, and a core crash must not leave an
-untracked program running or let a late result be released.
-
-## Decision
-
-A small independent supervisor has sole launch authority. It creates a
-per-run cgroup inside a fenced per-instance subtree, records an absolute
-monotonic deadline before launching anything, serializes launch with
-closure, enforces wall time even while the core is down, and records exactly
-one terminal verdict after verifying the group recursively empty. Output is
-released only on `completed` recorded before the deadline. Reaping is bound to
-a non-reusable instance identity and cgroup handle.
-
-## Consequences
-
-Linux with cgroup v2 delegation is required for production. Other platforms
-run only in an explicitly unsafe development mode.
+V2 does not ship a generated-code sandbox or reuse its safety
+guarantees. Any independent CodeAct or client-side PTC environment
+needs its own reviewed execution and permission policy. The
+optional CodeAct benchmark arm is a deterministic declarative cost
+model, not a sandbox. MCP Apps additionally require a host-rendered
+UI sandbox, which is a different boundary.

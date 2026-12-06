@@ -1,42 +1,107 @@
-# Field observation
+# Field observation: bounded data, local evidence
 
-- Server side: OTel with profile attributes (inner call counts, bytes
-  delivered, help revision hits, budget refusals, error codes, server-observed
-  action outcomes with client delivery marked unknown where correlation is
-  unavailable), local-first storage with rotation and
-  deletion periods; arguments, results and trace baggage excluded by default.
-- Client side: per-harness transcript parsers. Collection requires explicit
-  session selection; parsers extract allowlisted fields locally and apply value
-  filtering before any storage, export or AI analysis; access controls and
-  retention apply.
-- Per-source coverage matrix (versioned, with synthetic fixtures) naming
-  available fields and reliable join keys: Claude Code local JSONL, Codex MCP
-  items and usage events, Antigravity hook transcript path, Grok live JSON
-  events vs Markdown export, DeepSeek export via its harness plugin, and
-  opencode (row added when a parser exists; until then it is explicitly
-  eval-only and field metrics show as unavailable). Resumed and child sessions
-  are deduplicated; broker events are joined only on reliable IDs; missing task
-  boundaries, usage or success are reported as unknown. Cross-client reports
-  list every client, including those without data.
-- Reports: release-over-release comparison, post-deploy drift/regression
-  detection, periodic AI analysis with cited evidence.
-- Field-to-eval loop: real incidents become private regression tests only
-  through separately reviewed synthetic reproducers; raw transcripts never
-  become fixtures.
-- Adopters run this continuously in production; their configuration and data
-  stay in their own environments.
+Observe modern MCP calls without recording their payloads. Blitz v2
+propagates W3C Trace Context across stateless requests (SEP-414) and
+provides bounded MCP/GenAI OpenTelemetry adapters. Observation must
+not change request semantics, authorize an operation, or introduce a
+legacy handshake or session ID.
 
-## Shipped Local Observation Tooling
+## Separate trace context from exported measurements
 
-- **`tools/blitz_observe.py`**: Bounded-enum stdio JSON-RPC proxy wrapper for
-  any local MCP server. Emits method/tool-family/latency/byte/error buckets
-  with fixed-size digest correlation and bounded streaming I/O; drops raw
-  arguments, paths, search terms, and free-form error text before export.
-- **`tools/parse_transcripts.py`**: Local allowlisted transcript parsers for
-  Codex, Claude Code, and Antigravity sessions with explicit session-ID
-  selection, resume deduplication, and zero-leakage secret-injection tests.
-- **`tools/insitu_ab.py`**: Deterministic session-unit arm assignment (never
-  per-connection), breach-first safety scanning, and session-cluster reporting.
-- **`tools/scaffold_case.py`**: Scaffolds freshly authored synthetic dev/holdout
-  replay cases (never importing raw production transcripts) validated by
-  `python3 tools/check_knowledge.py`.
+Use `traceparent`, `tracestate` and `baggage` in `params._meta` as
+validated propagation carriers. Forward only to authorized recipients
+under host policy. Do not export their contents as metric labels.
+The shared
+[telemetry schema](../spec/2026-07-28/observability.schema.json)
+defines fixed enum dimensions for method, operation/tool category,
+error and outcome. Unknown values map to `other` where defined.
+Use numeric durations, counts and sizes to describe the exchange.
+
+Never export credential/header values, tool arguments/results, resource
+contents or URIs, unbounded method names, principal/request/task IDs,
+exception text, continuation state or baggage. An exporter may have
+other process instrumentation besides Blitz's sink; configure and test
+those instrumentation scopes too. In particular, the Python SDK guide
+explains how to keep upstream SDK transport instrumentation out of a
+strictly bounded exporter. No module automatically enables global OTel
+configuration or a remote collector.
+
+## Local tools and data boundaries
+
+[tools/README.md](../tools/README.md#observation-and-local-ab) documents:
+
+- `tools/blitz_observe.py`: a local stdio wrapper forwarding stateless
+  newline-delimited JSON-RPC bytes unchanged, with bounded in-flight
+  correlation and sink validation. It emits closed enum categories,
+  transport, protocol/result/error categories, arm, and numeric
+  measurements, not raw RPC contents or free-form error text. HTTP
+  applications can call its measurement builder on a completed
+  exchange; it is not an HTTP proxy or network client.
+- `tools/parse_transcripts.py`: local allowlisted extraction for the
+  supported client formats. Use only explicitly selected, authorized
+  local inputs; missing usage/task boundaries/correlation remain
+  unknown. Do not export the underlying transcript. Inspect CLI help
+  and parser tests for exact version/field coverage.
+- `tools/insitu_ab.py`: local study-session assignment, persisted
+  enrollment, deduplication and reporting, with an independent
+  breach signal. `tools/decision_rule_insitu_v1.py` evaluates a
+  separately prepared numeric session summary; it is not the paired
+  task-study policy.
+- `tools/scaffold_case.py`: starts a freshly authored synthetic
+  replay case, never imports raw production traffic.
+
+For a configured local stdio client, an observer command has the form
+below (use only a known local synthetic fixture and a private output
+path; replace the command with the intended fixture command):
+
+```sh
+python3 tools/blitz_observe.py wrap --output /tmp/blitz-observe-events.jsonl -- <stdio-server-command>
+```
+
+The command wraps the subprocess used by the client, not a standalone
+traffic generator. HTTP integrations use their own SDK middleware
+and application-completed-exchange telemetry path.
+
+Optional A/B correlation `session_id` is a local pseudonym, not an
+MCP session identifier or telemetry metric dimension. Independent
+processes can join records only with a consistently provisioned
+local `BLITZ_SESSION_SECRET` and reliable source correlation. A random
+process-local key allows unjoined measurements. Explicit seed or
+persisted enrollment across processes requires that shared secret;
+otherwise the study assignment is not trustworthy. Keep the secret,
+enrollment and measurements in the adopter's protected environment.
+Historical v1 pseudonym schemes are not mixed into a new v2 study.
+
+## Verify and interpret
+
+```sh
+nix develop --no-update-lock-file -c python3 tools/check_conformance.py
+nix develop --no-update-lock-file -c python3 -m unittest discover -s tools -p 'test_*.py' -v
+```
+
+The shared trace/redaction cases and native sink tests use synthetic
+values; the local observer/parser tests check filtering, bounded
+behavior and unchanged forwarding. A configured deployment must also
+verify its actual exporter/authorization/retention policy.
+
+Measure request outcomes, bytes, call counts and durations without
+assuming client-side delivery or agent success. Correlate only on
+reliable local IDs; separate server work from model-facing payload
+or progress. Coverage gaps matter: report missing usage, unsupported
+clients/features, stream disconnects and absent task boundaries as
+unknown rather than silently filling them. Context byte counts are not
+provider token usage. Trace span context is not a credential.
+Use the separate paired/in-situ rules in [evals](evals.md) for any
+future authorized evidence study; neither raw measurement count nor a
+small diagnostic comparison is a performance verdict.
+
+Retain local minimized records only for an explicit authorized purpose
+and bounded period; restrict access, rotate/delete files, and never
+commit raw logs, real transcripts, credentials, private hostnames or
+real measurements. To fix a regression publicly, reconstruct only the
+invariant with newly authored synthetic data and verify it using the
+contract/replay suite. Use the
+[diagnose](../skills/blitz-diagnose/SKILL.md) and
+[distill](../skills/blitz-distill/SKILL.md) workflows to record justified
+conclusions. The [historical v0.1 observation docs](https://github.com/dravengarden/blitz-mcp/blob/release/v0.1/docs/field-observation.md)
+describe different runtime metrics and are not v2 instructions.

@@ -1,25 +1,16 @@
 # ADR 0002: One trusted Rust core, thin hosts in four languages
 
-Status: accepted (2026-11-30)
+Status: historical (accepted for v0.1 on 2026-11-30; superseded for v2 by
+[ADR 0005](0005-stateless-official-sdks.md)).
 
-## Context
+The earlier architecture placed execution policy and sandbox
+supervision in a shared Rust core, with embedded or sidecar host
+adapters. The original record is preserved on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/blob/release/v0.1/docs/adr/0002-trusted-rust-core.md)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
 
-Rust, Go, TypeScript and Python must be first-class. Re-implementing
-authorization, budgets and sandbox supervision four times multiplies the
-security surface and the chance of divergent behavior.
-
-## Decision
-
-`blitz-core` (Rust) owns the MCP surface, broker, policy decisions, budgets,
-projection, error mapping, sandbox supervision and telemetry. Rust hosts embed
-it; other languages run it as a sidecar over an authenticated frame protocol.
-Hosts hold backend credentials and are trusted, but they never decide
-authorization or budgets; they enforce the core's effective scope only through
-gated adapters verified by shared vectors.
-
-## Consequences
-
-One security implementation and one sandbox. Hosts stay small but still carry
-a gated enforcement kernel per language. Cross-language equality rests on a
-canonical manifest, canonical encoding and shared vectors rather than shared
-code.
+V2 instead uses independent, composable server/client implementations on
+each language's official SDK. Shared schemas, semantic vectors, native
+tests and a cross-language interop matrix check the common protocol
+and policy contract. There is no Rust sidecar or mandatory execution
+core for TypeScript, Go or Python.

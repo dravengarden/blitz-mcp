@@ -1,24 +1,18 @@
 # ADR 0001: Read path first; writes are a separate track
 
-Status: accepted (2026-11-30)
+Status: historical (accepted for v0.1 on 2026-11-30; superseded for v2 by
+[ADR 0006](0006-explicit-state-and-integrity.md)).
 
-## Context
+The earlier profile separated efficient read execution from stronger
+transactional/idempotent write semantics. It deliberately did not infer
+exactly-once effects from successful program execution. The original
+record is preserved on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/blob/release/v0.1/docs/adr/0001-read-path-first.md)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
 
-Three design review rounds of a combined read/write v1 kept finding deeper
-exactly-once problems in the write path (crash windows across the core/host
-boundary, replica uniqueness, caller-controlled identifiers, external effects),
-while the read path converged.
-
-## Decision
-
-v1 ships the lean read profile plus an optional `execute` pass-through that
-makes no idempotency claim. Crash-safe writes become **Blitz Writes**: a
-standalone specification with a model-checked formal model (TLA+ or P),
-reviewed before any implementation, starting with one PostgreSQL transaction
-domain and local effects only.
-
-## Consequences
-
-v1 can ship and be measured sooner. Integrators that need writes use the
-"adding actions safely" guide and gated action adapters until Blitz Writes
-lands. v1 makes no write-recovery comparison claims against incumbents.
+In v2 there is no mandated write/receipt wire contract or program runner.
+Applications use their own typed MCP tools and preserve domain
+authorization, transactions, effect reconciliation and idempotence
+explicitly. MRTR and Tasks are separate standard mechanisms for
+missing input and durable task state; neither proves once-only effects.
+See [application writes and recovery](../guides/writes-and-receipts.md).

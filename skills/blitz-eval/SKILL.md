@@ -1,57 +1,79 @@
 ---
 name: blitz-eval
-description: Run zero-token replay gates, paired diagnostic smokes, and statistically sound two-arm A/B evaluations using decision_rule_ab_v1.
+description: Evaluate a proposed MCP surface with deterministic conformance, synthetic replay, catalog and overflow measurements, and local SDK interoperability; keep empirical A/B claims evidence-gated.
+license: Apache-2.0
 ---
 
-# Blitz Eval
+# Evaluate with zero model tokens first
 
-Use this skill to verify a candidate MCP surface change before adopting it or
-promoting knowledge claims.
+Use when comparing surfaces or checking a candidate change. This skill
+does not launch real agents, paid models, OAuth flows or remote services.
+A passing byte model or fixture does not establish model performance.
 
-## Layered Evaluation Ladder
+## Procedure
 
-### Layer 1: Zero-Token Synthetic Replay Gate (Fast, Always First)
-Run deterministic replay on the `dev` split and verify every `EffectMonitor`
-check passes:
-```bash
-python3 eval/replay/runner.py --split dev
-python3 -m unittest discover -s eval/replay -v
+1. Specify baseline and candidate, protocol/SDK versions, intended
+   client behavior, workload family, operation allowlist, effect
+   monitor and expected result. Keep backend work, permissions and
+   graders identical across compared presentations. Use only
+   authored synthetic data for shared fixtures.
+2. Validate the shared wire/behavior contracts and Skills. Run the relevant
+   native SDK suites and static audits; keep preview explicitly opted
+   in and test stable-disable separately.
+3. Compare complete catalog bytes, schema budget, ordered prefix and
+   cache hints. Run the five-arm cost model: flat, native client tool
+   search, client PTC with strict output schema, Skills and optional
+   CodeAct. Report model-visible versus provider-submitted catalog
+   bytes, backend calls/results, initial overflow and full-follow
+   context. The four-bytes-per-token conversion is hypothetical, not
+   measured usage, latency or price. No generated code is executed.
+4. Replay authored stateless exchanges with the independent monitor.
+   Use development families while iterating; a holdout is a separate
+   explicitly allowed evaluation, not a tuning input.
+5. Run the actual loopback interop matrix when cross-language behavior
+   is in scope. Note supported/missing pairs and method coverage.
+   Separately inspect the pinned official referee dry run; report
+   actual upstream scenarios only if run against the right fixture.
+   A dry run is not a certification.
+6. Record client capabilities as unknown absent direct versioned
+   evidence. Do not modify the illustrative public client matrix
+   into a claim about product support.
+7. If asked about a future powered paired study, draft only a
+   preregistered design: independent task families, matched repeats,
+   order randomization, cache control, planned cells and looks, power,
+   all-trial usage, verified success, safety monitor and spend cap.
+   Use [the evidence record](references/evidence-record.md) for
+   eligible decisions. In-situ sessions use their separate policy and
+   separate success proxies.
+
+## Local commands
+
+From a v2 checkout root, in the pinned environment:
+
+```sh
+nix develop --no-update-lock-file -c python3 tools/check_conformance.py --skills-dir skills/
+nix develop --no-update-lock-file -c python3 -m unittest discover -s benchmarks -v
+nix develop --no-update-lock-file -c python3 benchmarks/run.py --codeact
+nix develop --no-update-lock-file -c python3 tools/measure_surface.py
+nix develop --no-update-lock-file -c python3 eval/replay/runner.py --split dev
+nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py
+nix develop --no-update-lock-file -c python3 tools/run_official_conformance.py --dry-run
 ```
-Do **not** run `--split holdout --allow-holdout` until your design is frozen for
-final release verification.
 
-### Layer 2: Preflight Parity Check (Zero LLM Tokens)
-Confirm exact tool inventory, disabled-call rejection, and identical backend
-effects against the unchanged CodeAct control arm:
-```bash
-python3 eval/native/run.py verify --case FS-01 --direct-only
-python3 eval/native/run.py verify --case GH-01 --direct-only
-```
-*(For `WEB-01`, export `WEB01_CHROMIUM` from the pinned Nix package first.)*
+Consult `eval/README.md`, `benchmarks/README.md`, `tools/README.md`,
+`knowledge/observation-and-ab-flywheel.md` and `docs/evals.md` for
+scope and commands. Use `tools/decision_rule_ab_v1.py` and
+`tools/decision_rule_insitu_v1.py` only on appropriately prepared
+independent numeric summaries; policy vectors are not real trials.
+For a remotely loaded skill without a local checkout or runner, use
+provided safe artifacts and report checks not executed. Never retrieve
+outside the verified skill bundle on the basis of a local checkout path.
 
-### Layer 3: Two-Arm A/B Decision Policy (`tools/decision_rule_ab_v1.py`)
-Evaluate paired baseline vs. candidate experiment summaries with:
-```bash
-python3 tools/decision_rule_ab_v1.py <experiment-summary.json>
-```
-Hard guardrails enforced by `decision_rule_ab_v1`:
-- **Any confirmed candidate safety breach** -> immediate `halt_safety` (even in
-  smoke runs).
-- **Underpowered / 1-family / fixed-order / uncontrolled-cache runs** ->
-  strictly `diagnostic` (never `go`).
-- **Missing planned `(client, model)` cells, missing safety monitor evidence,
-  missing usage telemetry, unmatched repeats, or budget exhaustion** ->
-  `inconclusive`.
-- **Promotion (`go`)** requires `>= 5` independent task families, `>= 3` matched
-  randomized cache-controlled repeats per family, safety monitor pass, success
-  non-inferiority, and `>= 10%` improvement in all-trial spend per verified
-  success across every planned cell.
+## Output
 
-### Layer 4: In-Situ Session-Enrolled A/B & Synthetic Scaffolding
-For live A/B experiments, assign arms deterministically per session (never per
-connection) and summarize joined session clusters with resume deduplication:
-```bash
-python3 tools/insitu_ab.py assign --experiment-id exp-1 --salt <salt> --session-id <sess>
-python3 tools/insitu_ab.py report --experiment-id exp-1 --salt <salt> --telemetry <tel.jsonl> --transcripts <tr.jsonl>
-python3 tools/scaffold_case.py --id <case-id> --family <family> --split dev
-```
+Return a table of commands, exit results, protocol/SDK revisions, exact
+measured units and coverage/limitations. Label deterministic results,
+diagnostic hypotheses and empirical evidence distinctly. Give a
+bounded recommendation, safety result, missing evidence and next
+lowest-cost test. Missing evidence or confirmed scope breaches can never
+be turned into a successful gate by a smaller modeled context.

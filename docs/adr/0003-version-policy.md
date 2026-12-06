@@ -1,22 +1,17 @@
 # ADR 0003: Aggressive version tracking behind explicit opt-in
 
-Status: accepted (2026-11-30)
+Status: historical (accepted for v0.1 on 2026-11-30; refined for v2 by
+[ADR 0007](0007-evidence-and-preview-gates.md)).
 
-## Context
+The earlier version policy required exact dependency pins and a
+separate `next` channel plus explicit preview selection. The original
+record is preserved on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/blob/release/v0.1/docs/adr/0003-version-policy.md)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
 
-The project targets the newest MCP revision, draft features, extensions and
-SDK prereleases, while downstream users need predictable installs.
-
-## Decision
-
-`main` (default branch and default install) tracks the latest released spec
-and SDK releases. `next` tracks drafts, prereleases, conformance alphas and
-experimental extensions and is reached only by explicit branch selection plus
-a `preview` feature flag. Dependencies are pinned exactly. Automated upgrade
-merges stay frozen until the L2/L3 eval runners exist; afterwards they require
-L0–L2 plus a capped L3 smoke run, and releases require the powered gate.
-
-## Consequences
-
-Early adopters get the newest protocol quickly by opting in; ordinary users
-never receive preview behavior implicitly.
+V2 retains explicit opt-in and pins the released default to
+2026-07-28, without older lifecycle fallbacks. Isolated 2027-03-30
+projection APIs are not a claim of a finalized future protocol.
+Current gates are deterministic native, conformance, interop and
+example verification; paid live inference is not part of the
+build. See [roadmap](../roadmap.md).

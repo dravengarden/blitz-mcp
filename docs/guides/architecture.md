@@ -1,67 +1,131 @@
-# Sandbox & Architecture Guide
+# Architecture: composable stateless server and client
 
-Blitz MCP isolates untrusted agent-generated TypeScript/JavaScript programs using defense-in-depth across process, syscall, network, filesystem, memory, and V8 isolate boundaries.
+Blitz v2 targets released MCP **2026-07-28**, with optional negotiated
+extensions layered on the official SDKs. It is not a single trusted Rust
+execution core behind sidecars, a sandbox distribution or a mandatory
+application surface. Use the SDK directly where no Blitz policy is needed.
 
-## Core Design Principles
-
-1. **One Trusted Rust Core (ADR 0002)**: Ingress validation, canonical JSON / SHA-256 digests, HMAC frame authentication, authorization intersection, budget accounting, and sandbox supervision live in Rust (`blitz-core` + `blitz-sandbox`).
-2. **Independent Lifecycle Supervision (ADR 0004)**: The host never trusts the guest to respect its own deadline. `blitz-supervisor` owns the cgroup v2 subtree, enforces the monotonic wall-clock timeout, reaps the entire cgroup (`cgroup.kill`), and emits a single authoritative verdict.
-3. **Fail-Closed Production Mode**: `Mode::Production` runs mandatory startup self-checks (seccomp filter active, network egress denied, closure-limited filesystem mounts, cgroup delegation) before accepting any program. If any probe fails, startup fails closed — never downgrading to an unsandboxed or weaker engine.
-
-## Execution Topology
+## Request and policy boundary
 
 ```mermaid
-sequenceDiagram
-    participant C as Client / Agent
-    participant S as BlitzService
-    participant P as RuntimePool
-    participant Sup as blitz-supervisor (cgroup v2)
-    participant B as bwrap + seccomp-BPF
-    participant W as workerd (runner -> program -> gateway)
-    participant Br as HMAC Unix Broker
-    participant H as Host Handler / WriteSession
-
-    C->>S: tools/call read or execute
-    S->>P: acquire slot + grant snapshot
-    P->>Sup: spawn isolated run in delegated cgroup
-    Sup->>B: exec esbuild (strip TS) then workerd
-    B->>W: start 3 isolates (untrusted program isolated from secrets)
-    W->>Br: signed broker RPC over mounted Unix socket
-    Br->>Br: strict raw ingress + grammar + schema + budget + grant check
-    Br->>H: authorized call with deadline + CallContext
-    H-->>Br: bounded JSON output (or Refusal)
-    Br-->>W: signed JSON reply
-    W-->>Sup: nonce-authenticated terminal frame
-    Sup-->>P: single verdict + cgroup.kill cleanup
-    P-->>S: bounded structured MCP result
-    S-->>C: MCP tool response
+flowchart TD
+    C["Application client + official SDK"]
+    B["HTTP/stdio transport and modern envelope"]
+    P["Trusted host authorization / limits / routing"]
+    S["SDK dispatch + selected Blitz policies"]
+    A["Application tools"]
+    D["Skill and resource providers"]
+    W["Continuation, overflow and task stores"]
+    M["Bounded telemetry sink"]
+    C <--> B
+    B <--> P
+    P <--> S
+    S --> A
+    S --> D
+    A --> W
+    D --> W
+    S --> M
 ```
 
-## Layer-by-Layer Isolation
+A stateless request carries the protocol version and client capabilities
+in `params._meta`. The client negotiates with `server/discover`, and
+HTTP routing mirrors agree with the body. Validate the request and
+resource-server grant at the host boundary, then apply application
+authorization for the method, tool, resource or task. The SDK owns
+transport, framing and its ordinary method dispatch. Handler results
+are ordinary MCP JSON-RPC result objects; inspect `resultType` before
+reading the result. There is no compatibility handshake or session
+fallback. A subscription stream is request-scoped and finite.
 
-### 1. Three-Isolate `workerd` Split
-Inside `workerd`, untrusted agent code runs in its own V8 isolate (`program`) separated from trusted plumbing:
-- **`runner` isolate**: invokes `program`, reads bounded output up to the envelope limit, and emits a nonce-stamped terminal frame so forged `console.log` lines from user code can never hijack completion.
-- **`program` isolate**: receives only the generated `api` proxy (and optional top-level namespace aliases when `expose_top_level` is enabled). It has **no** filesystem APIs, **no** `process.env`, **no** raw socket/network bindings, and **no** broker secret.
-- **`gateway` isolate**: holds the per-run HMAC secret and Unix-socket binding to the host broker, checks run expiry, and forwards only structured RPC envelopes.
+The following paths are independent integration points, not a required
+import set.
 
-### 2. `bubblewrap` + Minimal Tool Closures
-`blitz-sandbox` resolves the exact dynamic-library closure (`ToolClosure`) of `workerd` and `esbuild` and mounts only those read-only paths into an empty user/mount/IPC/UTS/PID/network namespace (`--unshare-all`, `--cap-drop ALL`, `--die-with-parent`, `--new-session`). Host files, `/home`, `/etc` secrets, and network interfaces do not exist inside the sandbox.
+## Modules across four languages
 
-### 3. Seccomp-BPF Denylist
-`blitz-sandbox::seccomp` generates a BPF filter installed via `bubblewrap --seccomp` that blocks dangerous syscalls (network sockets other than AF_UNIX, `ptrace`, `mount`, `bpf`, `io_uring`, `userfaultfd`, keyring/namespace escapes, etc.). On startup, `Runtime::start` verifies via `/proc/self/status` (`SeccompFilters`) inside the sandbox that the filter is active.
+TypeScript subpaths are relative to `blitz-mcp`, Rust names to the
+`blitz-mcp` facade (independent `blitz-*` crates also available), Go
+paths to `github.com/dravengarden/blitz-mcp/sdk/go`, and Python paths to
+`blitz_mcp`. See the [SDK READMEs](../INDEX.md#language-sdks) for
+signatures and working snippets.
 
-### 4. `blitz-supervisor` & Delegated Cgroup v2
-`blitz-supervisor` (built as a zero-dependency static musl binary via `.#blitz-supervisor-static`) manages a per-run cgroup v2 directory under the delegated user slice:
-- Enforces `memory.max`, `memory.swap.max = 0`, `pids.max`, and monotonic wall-clock timeout.
-- Supports **cooperative early cancellation**: when an MCP client sends `notifications/cancelled`, the host signals the run's `AtomicBool` cancel flag, aborts in-flight waiting, and triggers immediate cgroup termination.
-- Always tears down the entire cgroup (`cgroup.kill`) before returning its single verdict so backgrounded timers or helper processes can never outlive a run.
+| Boundary | TypeScript | Rust | Go | Python |
+| --- | --- | --- | --- | --- |
+| Core/SDK | `createServer`, `createHttpHandler`, `registerTypedTool` | `protocol::Stable`, rmcp `ServerHandler` | `protocol.NewServerWithOptions`, `protocol.AddTool` | `Server`, `protocol.Tool` |
+| Skills | `skills.attachSkills`, `loadDirectorySkills` | `skills::Catalog`, provider implementations | `skills.FSProvider`, `RegisterWithTTL` | `skills.SkillCatalog`, directory/memory providers |
+| Resources | `resources.UriTemplate`, `overflowMiddleware` | `resources::ResourceRouter`, `OverflowLayer` | `resources.ResourceTemplate`, `RegisterOverflow` | `resources.ResourceRouter`, `OverflowMiddleware` |
+| Discovery | `discovery.installOrderedToolCatalog` and document helpers | `discovery::ToolCatalog`, card/catalog/Registry helpers | `discovery.Routing`, `Mount`, `BudgetMiddleware` | `discovery.ServerCard`, `AiCatalog`, `RegistryServer` |
+| MRTR | `mrtr.ContinuationCodec`, `requireInput` | `mrtr::ContinuationCodec`, form/URL helpers | `mrtr.Codec`, `AEADCodec`, `Form`, `URL` | `mrtr.ContinuationCodec`, `input_required` |
+| Tasks | `tasks.TaskManager`, `attachTasks` | `tasks::TaskRegistry`, store interface | `tasks.Register`, `Create`, `CreationMiddleware` | `tasks.TaskManager`, memory/SQLite stores |
+| Security | `security.withBearerAuth`, pins/audit | `security::BearerAuthLayer`, `Lockfile` | `security.RequireBearer`, pins/audit | `security.BearerAuthMiddleware`, pins/audit |
+| Observability | `observability.traceMeta`, `observe`, `otelSink` | `observability::TraceContext`, `TelemetryLayer` | `observability.Receiving`, `Middleware`, `OTel` | `observability.Telemetry`, context helpers |
+| UI | `ui.registerAppResource`, `appBundle` | `ui::AppResource`, `model_summary` | `ui.Bind`, `Register`, `Summary` | `ui.App`, `bind_tool`, `summary_result` |
+| Client | `client.connectHttp` and feature-specific adapters | `client::Client::connect` | `client.NewWithOptions`, SDK session helpers | `Client`, domain helpers |
 
-### 5. Concurrent `RuntimePool`
-For multi-request servers, `blitz_sandbox::pool::RuntimePool` bounds concurrent sandbox executions with a FIFO semaphore (`PoolConfig { max_concurrent, queue_timeout, ... }`), applies wait time against the caller's deadline, and rejects overload deterministically with `capacity` (`retryable: true`).
+SDKs retain their native language interfaces: TypeScript uses strict
+typed ESM exports, Rust features and Tower composition, Go explicit
+context propagation, and Python typed async services. The
+[shared JSON Schema subset](../../spec/README.md) and
+[behavioral corpus](../../conformance/README.md) give cross-language
+wire consistency, not identical application APIs.
 
-### 6. Strict Raw Ingress & Budgets (`blitz-core`)
-Every broker call passes through `blitz_core::ingress` before reaching your handler:
-- Rejects duplicate keys, lone UTF-16 surrogates, invalid UTF-8, nesting depth > 64, undeclared numbers, `-0`, integers outside `int53` (`±(2^53 - 1)`), and malformed decimal strings.
-- Computes RFC 8785 (JCS) canonical JSON and `sha256:` digests identical across Rust, TypeScript, Python, and Go.
-- Enforces per-run call counts, per-reply byte caps, aggregate broker traffic limits, and `Settlement` accounting for handlers whose outcome is uncertain (`Unknown` / `PendingUntil`).
+## State ownership
+
+| Module / data | Minimal single-process choice | Multi-replica or persistent design |
+| --- | --- | --- |
+| Discovery and tool descriptions | Immutable deterministic catalog | Versioned deployment snapshot; stable order per authorized view |
+| Skills | Trusted directory snapshot or embedded bytes | Same reviewed immutable manifests and file assets on each replica |
+| Static/template resources | Bounded provider | Authorized readers over a shared or consistently versioned data source |
+| Overflow | Memory TTL store | Pluggable shared store with ownership, byte/entry limits and TTL |
+| Response cache | Client cache per origin and full authorization context | Explicitly scoped sharing only for public data; invalidate on changes |
+| MRTR | Signed opaque continuation | Compatible securely managed keys, clocks and reauthorization across replicas |
+| Tasks | Memory records and local workers | SQLite for local restart persistence, durable scheduler/store for distributed work |
+| Subscriptions | Request-scoped notification stream | Authorized filters, bounded listeners, new subscriptions and read on loss |
+| UI | Resource plus summary | Trusted host renderer with restrictive resource CSP and sandbox |
+| Telemetry | Bounded local sink | Reviewed exporter and instrumentation; trace carriers not labels |
+
+For edge hosting, keep immutable inputs outside the per-request server
+factory. Read-only embedded Skills/resources can eliminate a runtime
+filesystem dependency, as in the
+[TypeScript edge example](../../examples/ts-edge-skills-resources/README.md).
+Stateful operations cannot assume that a request comes back to the
+replica that generated an overflow URI or task ID. The host owns
+storage consistency, key management, authorization and recovery.
+The [Go gateway](../../examples/go-gateway-registry/README.md) shows
+separate admission lanes and a bounded stream lifetime.
+
+MRTR tokens are authenticated, often signed rather than encrypted.
+Tasks persist status independently of the transport; creating a task
+does not schedule a durable job automatically, and cancellation is
+cooperative. For application effects see
+[Application writes and recovery](writes-and-receipts.md).
+
+## Trust and observation
+
+Apply the same access policy to every exposed view, including metadata
+and resources. Use private caching for personalized views; don't
+interpret cache hints, schema annotations, trace context, a skill
+manifest or a UI interaction as authorization. Verify reviewed
+canonical JSON pins and raw skill bytes independently. OAuth access
+verification and DPoP signature/replay checks require real host hooks.
+Keep authorization-relevant context out of user-controlled metadata.
+Do not export credentials, content, unrestricted strings or identities
+in metric attributes. The [security chapter](../../knowledge/supply-chain-and-auth.md)
+and [field-observation guide](../field-observation.md) give the review
+boundaries.
+
+## Preview isolation
+
+Stable entrypoints have no draft dependency at runtime. The
+2027-03-30 schema corpus is separate; a stable schema cannot depend
+on a draft schema. Opt into the Rust feature, TypeScript subpath,
+Go experimental package or Python experimental module only with
+the explicit preview policy and negotiated peer extensions. Some
+live preview adapters use the released SDK transport with draft
+extensions; see [the preview chapter](../../knowledge/frontier-2027-03-30.md).
+The default build remains the released protocol.
+
+For prior architecture decisions see the [ADR index](../adr/README.md).
+The historical sandbox and transactional CodeAct design remain on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1));
+they are not security or runtime components of v2.

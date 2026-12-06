@@ -1,16 +1,59 @@
-# Roadmap & Version Policy
+# Roadmap and version policy
 
-## Version Policy
+## Contract for v2
 
-- `main` is the default branch and default install path; it tracks the latest released MCP specification (`2026-07-28`) alongside dual-era backwards compatibility (`2025-11-25` down to `2024-11-05`).
-- Exact pins (lockfiles, Nix flake inputs, and shared `spec/vectors/`) gate every release across Rust, TypeScript, Python, and Go.
+- The released default is stateless MCP **2026-07-28**, built on
+  exactly pinned official TypeScript, Rust, Go and Python SDKs.
+  Optional extensions are negotiated; no legacy compatibility
+  handshake, session-based fallback, custom tool surface or SDK fork.
+- The **2027-03-30** draft is isolated behind the experimental
+  feature/subpath/package/module and explicit preview enablement.
+  Use the `next` channel for draft rollout. Projected draft schemas
+  and live extension demonstrations over the pinned released
+  transport are not final-protocol support.
+- The v0.1 CodeAct implementation is archived on
+  [release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
+  (tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
+  Existing consumers stay pinned; v2 is an incompatible architecture.
+- Exact dependency pins, shared conformance and model-free verification
+  gate changes. No paid live inference or raw production data belongs
+  in this release cycle.
 
-## Phase Status
+## Implementation and gates
 
-| Phase | Status | Deliverables |
-|---|---|---|
-| **P0** | Done | Apache-2.0 repository, machine-readable tool schemas (`status`, `read`, `execute`, `receipt`), manifest schema, protocol-era table, error catalog, encoding & frame vectors, Python reference validator (`blitz_ref.py`), zero-token eval harness, and `blitz-gen` CLI. |
-| **P1** | Done | Trusted Rust core (`blitz-core`: strict ingress/JCS/digests, HMAC frame protocol, run budgets, `writes` / `OperationId` / `ReceiptStore`), hardened `blitz-sandbox` (`blitz-supervisor` over delegated cgroup v2, seccomp-BPF denylist, pinned `bwrap` tool closures, 3-isolate `workerd` + `esbuild`, cooperative cancellation, `WriteSession` taint-on-caught-refusal rollback, concurrent `RuntimePool`), full `blitz-server` (`BlitzService`, `BlitzServer` over `rmcp` 3.12, transport-agnostic `jsonrpc::handle_jsonrpc`, `SurfaceConfig`, `DirectTool`, `sdk_document` resource, dual-era MCP), runnable `blitz-commerce-demo`, and Nix `blitz-runtime` / `blitz-supervisor-static` distribution. |
-| **P1.5 (Multi-Language Packaging & Docs)** | Done | Top-level `blitz-mcp` Rust facade crate + crates.io metadata (`0.1.0`), zero-dependency TypeScript (`packages/ts`), Python (`packages/python`), and Go (`sdk/go`) packages verified against shared `spec/vectors/`, official user guides (`docs/guides/`), and multi-ecosystem CI/release workflows. |
-| **P2** | Planned | Live L2–L4 multi-model evaluation benchmarks with statistical reporting, OpenTelemetry exporters, client transcript parsers (Claude Code, Codex, Antigravity), and Agent Skills for automated repo onboarding. |
-| **P3** | Planned | Sidecar host bridge binaries for running `blitz-sandbox` directly from TypeScript/Python/Go servers without embedding Rust, plus formal TLA+ verification of distributed multi-replica write protocols. |
+This is the scope of the [approved v2 integration plan](plan-v2-modern-mcp.md).
+Source/fixture availability is not a substitute for a test report on
+the exact integrated revision.
+
+| Plan wave | Source deliverable | Verification / next gate |
+| --- | --- | --- |
+| 1 — Foundations | Pinned four-language Nix shell, stable/draft schemas, conformance vectors | Local checker, digest and isolation tests; nix flake check |
+| 2 — Core libraries | Independent skills, resources, discovery, MRTR, tasks, security integration, observability, UI and client adapters | Strict native builds, lint/typecheck and tests in each language |
+| 3 — Security, verification and examples | Auth/lockfile/static audit modules, deterministic byte/replay harness, 4×4 interop, official referee wrapper, four reference integrations | Native security suites, matrix and examples; retain supported-coverage notes |
+| 4 — Knowledge, Skills, docs and site | Eight book chapters, six self-hosted workflows and modern guides; separate website refresh | Knowledge/Skills validators, source/link hygiene, website checks |
+| 5 — Integrated gate | Combined source on the v2 integration branch | Run all native gates, shared checks, interop and smokes on the merged revision before requesting a release decision |
+
+## Release readiness and future work
+
+The current [packaging guide](guides/packaging-and-releases.md) identifies
+publication readiness work separately from library behavior. Do not
+publish example Registry placeholders or infer registry availability
+from package metadata. Existing v0.1 tags and clients remain untouched.
+
+Keep explicit limits visible: current interop has documented stdio
+and named-method coverage, some alternate-result adapters compensate
+for upstream codec gaps, and draft projections are not a full future
+transport release. Improve these only with pinned upstream updates and
+new conformance evidence. Re-evaluate proposals when finalized; test
+stable-disable behavior throughout.
+
+Future optimization candidates include client-specific loading and
+PTC comparisons, shared-store and replica performance, and independently
+reviewed client capability evidence. Promote only scoped claims under
+the [knowledge evidence policy](../knowledge/INDEX.md); an authored
+byte benchmark or a dry-run referee is not powered empirical evidence.
+Any actual live study requires a separate preregistration and approval.
+
+The final integrated verification and an explicit release-maintainer
+decision precede merge/push/publication; this roadmap schedules no
+live model studies, credentials or publishing actions.

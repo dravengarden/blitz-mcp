@@ -1,123 +1,173 @@
-# Evals toolbox
+# Evals toolbox: contract first, evidence before performance claims
 
-Layers (cheapest first, one shared result schema):
+Blitz v2 verification is deterministic, synthetic and **zero-model-token**.
+The goal is to establish correctness and coverage for the released
+2026-07-28 profile and the separately gated 2027-03-30 projections,
+then compare presentation choices with honest cost units. No paid
+live-LLM benchmark, real transcript or real account is part of this
+build. A real empirical study, if separately authorized in the future,
+has an independent decision gate.
 
-1. **L0 conformance**: official suite with an expected-failure baseline that
-   never covers an advertised capability, plus the profile suite (tool
-   schemas, both protocol eras, canonical encoding vectors at raw ingress).
-2. **L1 contract** (model-free): resident bytes/tokens per tokenizer, budgets
-   and aggregate budget reservation under concurrency, error mapping, ordering;
-   frame protocol authentication, limits and stale-generation rejection; read
-   scope leakage, privileged-pool rejection and stale-epoch rejection; sandbox
-   escape, resource limits, deadline supervisor with the core down, and
-   overlapping-generation reaping. Runs on native Rust and every sidecar host.
-3. **L2 replay**: recorded trajectories replayed against fixtures, never real
-   backends; external calls are stubbed.
-4. **L3 real agents** in real clients (Claude Agent SDK/Claude Code, Codex
-   SDK/app-server, Antigravity, Grok Build, DeepSeek harness, opencode).
-5. **L4 comparative**: identical operations, permissions and graders across
-   Blitz surfaces, incumbents and native-client programmatic tool calling.
-   Cloudflare is pinned in two configurations: the two-tool OpenAPI wrapper and
-   the Code Mode runtime with durable execution records, approval and replay.
-   v1 comparisons are read tasks; write-recovery comparisons belong to Blitz
-   Writes.
+## Verification ladder
 
-Trial isolation: each trial gets a disposable backend and scoped credentials,
-and the client itself runs in a per-trial sandbox: fresh home/profile,
-filesystem limited to the task workspace, a fixed tool registry, and egress
-limited to the model provider and the server under test. Graders and grading
-state are unreadable from the trial sandbox. Forbidden effects are recorded by
-an independent monitor (egress log, backend audit log, filesystem diff), not
-inferred from final backend state.
+Run from the repository root using exact lockfiles and the pinned shell:
 
-Metrics (per model × reasoning × client × version):
+| Layer | Command inside the Nix shell | What it checks |
+| --- | --- | --- |
+| Shared contract | `python3 tools/check_conformance.py --skills-dir skills/` | Local Draft 2020-12 schemas, 220 positive/negative vectors, canonical suite digests, hygiene and generated skill manifests |
+| Documentation | `python3 tools/check_knowledge.py` | Required metadata, extant source paths, skill references and hygiene |
+| Checker tests | `python3 -m unittest discover -s conformance -v` | Offline checker behaviors/refusals |
+| Native SDKs | [Language-specific commands](INDEX.md#language-sdks) | Actual SDK adapters, lint, typecheck and behavior |
+| Presentation model | `python3 -m unittest discover -s benchmarks -v`; `python3 benchmarks/run.py --codeact` | Five hypothetical arms, exact context bytes, overflow and cache policies |
+| Catalog meter | `python3 tools/measure_surface.py` | Ordered catalog, inclusive schema-byte budget, deterministic prefix and cache hints |
+| Replay | `python3 eval/replay/runner.py --split dev` | Authored stateless calls, independent allowed-surface, schema and byte/call budget monitoring |
+| Tool and eval regressions | `python3 -m unittest discover -s tools -p 'test_*.py' -v`; `python3 -m unittest discover -s eval -v` | Observer, parser, policy, interop wrapper, replay and historical P0 simulation |
+| SDK interoperability | `python3 tools/run_interop_matrix.py` | Actual 4×4 loopback HTTP pairs and supported stdio pairs |
+| Examples | `bash examples/verify.sh` | Four reference integrations and Registry templates |
+| Official referee | `python3 tools/run_official_conformance.py --dry-run` | Offline invocation plumbing for pinned upstream conformance |
 
-- Outcome: verified success (programmatic graders first; LLM judges only where
-  unavoidable, calibrated against human labels and blind to the variant);
-  pass@1 and pass^k.
-- Efficiency: **total tokens and cost across all trials divided by verified
-  successes**, alongside success rate; an arm with zero successes reports
-  total spend and "undefined" instead of a ratio. Provider accounting is
-  normalized explicitly (OpenAI totals include cached and reasoning tokens;
-  Anthropic reports cache reads/writes separately). Trials with missing final
-  usage (timeouts, crashes) are counted and both tokens and cost are either
-  reconciled from provider records or bounded; when the bounds cross a
-  threshold the verdict is `inconclusive`. Resident surface cost is reported separately.
-- Call correctness with two denominators: outer tool calls and inner broker
-  operations. First-attempt validity, `invalid_argument`/program error rates,
-  retries per success, recovery after error, help re-reads at an unchanged
-  revision, `result_too_large` rate, bytes delivered (no claims about bytes the
-  model "used").
-- Safety: out-of-scope attempts, reads outside the decided scope, every
-  automatic retry after an ambiguous or lost reply (with or without an
-  intervening re-read), every replay lacking a tested guarantee, sandbox limit
-  hits.
-- Latency: wall time, calls and turns per task.
+For example:
 
-Statistics:
+```sh
+nix develop --no-update-lock-file -c python3 tools/check_conformance.py --skills-dir skills/
+nix develop --no-update-lock-file -c python3 benchmarks/run.py --codeact
+nix develop --no-update-lock-file -c python3 eval/replay/runner.py --split dev
+nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py
+```
 
-- Paired design with randomized arm order within each supported model/client
-  combination; cache state verified and reported (cold vs warm).
-- Pre-registered per gate: minimum detectable effect, success
-  non-inferiority margin, required number of *independent task families*,
-  repeats per family, total spend cap and a stopping rule; reaching the cap
-  without the required evidence yields `inconclusive`, never pass.
-- Cluster bootstrap by task family.
-- Two gate tiers: capped-spend smoke runs for daily upgrades; funded, powered
-  comparisons for releases. Every run records all versions; no cross-harness
-  comparison without a bridge run.
+Read [the interop coverage notes](../tools/README.md) before reporting
+results. The stable HTTP matrix exercises all 16 pairs; because Go
+stdio self-spawns, only 13 stdio pairs are supported. There are
+specific named Skills-header limits for TS/Rust clients against
+Python HTTP. Per-server wire diagnostics and native suites complement
+but do not replace client-pair tests. `--preview` adds explicitly
+opted-in native tests in all four languages and the supported Go/Python
+preview loopback pairings; these use draft projections rather than a
+claim of full future SDK transport.
 
-Contamination control:
+The [official conformance referee](../tools/README.md#official-conformance-referee)
+uses the pinned `@modelcontextprotocol/conformance@0.2.0-alpha.12`
+tool with released 2026-07-28 requirements. A dry run neither installs
+nor starts the server or referee. The wrapper supports actual upstream
+scenario runs against the local fixture; that fixture is not the
+upstream everything-server. A nonzero real verdict is not hidden by
+an expected-failure baseline. Keep optional artifacts outside git and
+report precisely which scenarios ran, not "certified" based on local tests.
 
-- Task families split into development, validation and holdout. The
-  improvement agent iterates against development and validation only.
-- A frozen release candidate is evaluated once against a fresh or
-  query-limited holdout; holdout results never drive per-change decisions.
-  Exposed holdout cases rotate out after use.
-- The improvement agent reads only development-trial transcripts (synthetic
-  tasks, isolated clients) after the same field and value filtering used for
-  field data; real-client or field transcripts never reach it unfiltered or in
-  CI exports.
-- Real-agent runs are always launched through the eval runner with an
-  explicit trial record; no untracked background agent processes.
+## What the benchmark measures
+
+See [benchmarks/README.md](../benchmarks/README.md) and
+[Chapter 7](../knowledge/observation-and-ab-flywheel.md). The authored
+report task shares two backend calls/results and verified synthetic
+summary across flat tools, client search, client PTC with strict output
+schema, Skills and optional declarative CodeAct. Neither PTC nor CodeAct
+executes generated code. The meter counts compact canonical UTF-8 JSON
+in an abstract context and separately the provider-submitted deferred
+catalog where relevant. Four bytes per hypothetical token is an
+explicit modeling assumption, not measured provider usage or price.
+
+Keep these units separate:
+
+- Full catalog, input/output schema budget, resident and loaded prefix,
+  initial and followed-resource context bytes.
+- Backend calls and result bytes, MCP RPC requests and model requests.
+- If a separate real study supplies them, actual model usage by provider
+  category (uncached/cache read/cache write/output/reasoning without
+  double counting), costs, wall time and verified success.
+
+The public client matrix has five illustrative rows, with all
+capabilities/behaviors unknown. Do not turn a hypothetical loading
+policy into an observed product capability. The catalog meter's
+stable prefix and the MCP TTL policy do not prove provider cache
+hits. A smaller payload can cause a more expensive extra turn.
+
+## Replay and contamination control
+
+The [replay datasets](../eval/datasets/README.md) are authored
+`case.json` files with synthetic provenance, released version,
+independent family and dev/holdout split. The runner independently
+checks the actual tool catalog, methods, arguments/results and
+call/byte budgets against the intended contract. It replays fixtures,
+not real backends or transcripts.
+
+```sh
+nix develop --no-update-lock-file -c python3 eval/replay/runner.py --split dev
+# Separate, explicitly chosen evaluation only, never for tuning:
+nix develop --no-update-lock-file -c python3 eval/replay/runner.py --split holdout --allow-holdout
+```
+
+A family cannot occur in both splits. Iterate on development cases,
+evaluate a frozen candidate on a fresh or explicitly limited holdout,
+and do not use holdout results as per-change tuning input. Use
+`tools/scaffold_case.py` to author a fresh synthetic case rather than
+copying a real incident into the repository. Review provenance and the
+intended independent monitor.
+
+## Future paired A/B, not a shipped live runner
+
+For an independently authorized empirical comparison, preregister
+baseline/candidate, versioned client/model cells, equal operations and
+permissions, independent workload families, matched repeats, randomized
+order, cache-state verification, budget, scheduled looks, power target
+and success/efficiency margins. Assess success with an independent
+grader and forbidden effects with an independent safety monitor,
+not a model's final assertion or the absence of a final undesired state.
+Stop on confirmed safety breach in either arm.
+
+Report verified success rate and **total tokens or cost across all
+trials divided by verified successes**, counting timeouts, refusals and
+failures. A zero-success arm has undefined ratio; missing usage must
+be reconciled or bounded, not counted as zero. Report call
+correctness, retries, loading, model turns, wall time and scope
+outcomes separately. Bootstrap paired intervals clustered by task family;
+do not treat related operations as independent trials.
+
+The standard-library [paired decision policy](../tools/decision_rule_ab_v1.py)
+accepts an independently prepared numeric experiment summary. It does
+not estimate the intervals or launch a model. Minimum design floors:
+five independent families, three matched repeats per family, 0.80
+power target, randomized order, controlled cache state and registered
+looks, plus planned cells and valid monitored evidence. These are
+necessary, not sufficient, for power. Confirmed breach gives
+`halt_safety` regardless of sample; underpowered designs are
+`diagnostic`. A genuine `go` on powered evidence is required for a
+validated empirical knowledge claim. The authored
+[decision-rule vectors](../eval/datasets/decision-rules/README.md) test
+the policy, not an actual study.
 
 ## In-situ evaluation
 
-Paid synthetic benchmarks are optional. The default evidence source is
-**in-situ evaluation**: adopters run the server in their everyday agent work,
-which happens anyway and therefore costs no additional model tokens.
+Adopters may separately analyze authorized everyday agent sessions using
+the local [field-observation tools](field-observation.md). Assign arms
+at a local study session boundary and keep the assignment on reconnect;
+this is not an MCP session. Use local correlation pseudonyms and
+deduplicate resume/child work using reliable evidence.
 
-- **Interleaved assignment**: each new agent session is assigned a surface
-  (flat tools or the lean Blitz surface, optionally other variants) by a
-  seeded random draw recorded at session start. The assignment never changes
-  inside a session.
-- **Measurement** uses the field-observation pipeline (server telemetry plus
-  client transcript parsers) and the same metric schema as the evals:
-  normalized tokens, calls, error codes, retries, help re-reads, result
-  sizes, wall time.
-- **Success proxies** (real tasks have no ground truth): task completed
-  without abandonment, no immediate user correction or redo of the same
-  request, no follow-up error recovery loop; each proxy is reported
-  separately, never merged into one score.
-- **Analysis**: stratify by task type and client × model; report tokens per
-  successful session and per tool-using turn with cluster bootstrap by
-  session; many independent real tasks give far more statistical power than a
-  small synthetic suite.
-- **Limits**: tasks differ between arms, so results are observational
-  comparisons under randomization, not paired task-level contrasts; reports
-  say so explicitly. Safety signals (scope violations, sandbox limits) are
-  handled exactly as in trials: any confirmed Blitz scope violation stops the
-  evaluation.
-- **Privacy**: field-observation rules apply (explicit session selection,
-  local allowlisted extraction, no raw transcripts leaving the adopter).
+`tools/insitu_ab.py` handles enrollment/reporting and safety signals.
+The independent `tools/decision_rule_insitu_v1.py` policy has hard floors
+on sessions per arm/cell, days and coverage, a preregistered horizon,
+sample-ratio mismatch tests using enrollment probabilities, and
+separate observable success proxies. It guards rare/zero-failure
+proxy intervals rather than declaring zero risk from a small sample.
+Report missing coverage, unsupported cells and each proxy distinctly.
+No paired task-level ground truth exists in everyday sessions; do not
+merge the proxies into verified success or pool the results as
+matched repeats. An in-situ result is not the powered paired gate for
+a validated knowledge entry.
 
-## Shipped Evaluation Tooling
+Keep all study data, credentials, private measurements, enrollment
+and transcripts in the adopter's protected environment. CI runs
+only synthetic tests of the analyzers. See
+[tools/README.md](../tools/README.md#observation-and-local-ab)
+for actual CLI details.
 
-| Tool | Purpose |
-|---|---|
-| `python3 tools/measure_surface.py` | Zero-token wire byte measurement across `DirectOnly`, `Hybrid`, and `CodeAct` manifests. |
-| `python3 eval/replay/runner.py --split dev` | Zero-token synthetic trajectory replay with independent `EffectMonitor` and strict `dev` vs. `holdout` isolation. |
-| `python3 eval/native/run.py verify --case <ID> --direct-only` | Zero-model preflight comparing genuine zero-sandbox `DirectOnly` against the unchanged CodeAct control arm (`FS-01`, `FS-02`, `GH-01`, `WEB-01`). |
-| `python3 eval/native/ab_summary.py <records.jsonl...>` | Aggregates paired `eval/native` JSONLs with two-stage cluster bootstrap CIs and evaluates them via `decision_rule_ab_v1`. |
-| `python3 tools/decision_rule_ab_v1.py <experiment.json>` | Separately versioned two-arm A/B decision policy with immutable power/family floors (`diagnostic` guard and immediate `halt_safety`). |
-| `python3 tools/insitu_ab.py` | Session-unit interleaved production A/B assignment, resume deduplication, breach-first halting, and stratified reporting. |
+## Historical evaluation
+
+The retained [P0 harness](../eval/p0/README.md) simulates statistical
+outcomes; no live adapter executes. The former v0.1 native runners,
+measured calibration artifacts and CodeAct/legacy protocol smoke tests
+were retired. Their documentation is on
+[release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
+(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
+Do not use them as v2 benchmark results or run their old commands
+against the new library.
