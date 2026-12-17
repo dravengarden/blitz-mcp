@@ -9,6 +9,7 @@ decisions and their consequences for contributors and integrators.
 - [0005: Stateless protocol on official SDKs](0005-stateless-official-sdks.md)
 - [0006: Explicit state, integrity and application authority](0006-explicit-state-and-integrity.md)
 - [0007: Released default, isolated preview and evidence gates](0007-evidence-and-preview-gates.md)
+- [0008: Opt-in CodeAct and broker modules outside the v2 core](0008-opt-in-codeact-and-broker.md)
 
 ## Historical (superseded for v2)
 

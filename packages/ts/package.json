@@ -72,6 +72,14 @@
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js"
     },
+    "./codeact": {
+      "types": "./dist/codeact/index.d.ts",
+      "import": "./dist/codeact/index.js"
+    },
+    "./broker": {
+      "types": "./dist/broker/index.d.ts",
+      "import": "./dist/broker/index.js"
+    },
     "./experimental/2027-03-30": {
       "types": "./dist/experimental/2027-03-30.d.ts",
       "import": "./dist/experimental/2027-03-30.js"

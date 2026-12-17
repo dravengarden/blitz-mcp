@@ -19,6 +19,7 @@ import type {
 } from "../src/types.js";
 import { UriTemplate, registerTemplateResource } from "../src/resources.js";
 import type { TemplateParameterNames } from "../src/resources.js";
+import { readMethod } from "../src/codeact/index.js";
 
 const server = createServer({ name: "sample", version: "2.0.0" });
 const input = inputSchema({ count: z.number().int(), title: z.string().optional() });
@@ -86,3 +87,27 @@ const wrongSubscription: SubscriptionId = task;
 // @ts-expect-error a resource URI is not a digest
 const wrongDigest: Sha256Digest = resource;
 void [rawTask, wrongUri, wrongTask, wrongSubscription, wrongDigest];
+
+const methodBase = {
+  summary: "Double",
+  input: z.object({ count: z.number() }),
+  output: z.object({ doubled: z.number() }),
+  example: "return await sdk.math.double({ count: 1 })",
+};
+readMethod({
+  ...methodBase,
+  effect: "read",
+  handler: ({ count }) => ({ doubled: count * 2 }),
+});
+readMethod({
+  ...methodBase,
+  effect: "read",
+  // @ts-expect-error a handler must return the declared output
+  handler: () => ({ doubled: "wrong" }),
+});
+readMethod({
+  ...methodBase,
+  // @ts-expect-error write methods cannot be bound into a program
+  effect: "write",
+  handler: () => ({ doubled: 1 }),
+});

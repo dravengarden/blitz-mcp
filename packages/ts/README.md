@@ -99,6 +99,8 @@ not proof of runtime capabilities.
 | `blitz-mcp/ui`                      | MCP Apps resource registration, explicit CSP and separate model summaries                                                                  |
 | `blitz-mcp/security`                | OAuth 2.1 resource server middleware, DPoP/CIMD/token-exchange checks, lockfile pinning and a static metadata/schema auditor               |
 | `blitz-mcp/client`                  | Pinned SDK client, discovery, cache-aware SDK requests, lazy resource links and subscription consumption                                   |
+| `blitz-mcp/codeact`                 | **Opt-in.** Typed read-only SDK registry, on-demand declarations, program validation, pluggable runner and bounded results                 |
+| `blitz-mcp/broker`                  | **Opt-in.** Content-addressed static discovery, operator read/write classification, scoped visibility and idle process reaping             |
 | `blitz-mcp/experimental/2027-03-30` | **Explicitly opted-in draft projections**, not a released protocol implementation                                                          |
 
 ### Resources and subscriptions
@@ -293,6 +295,90 @@ and `lintStrictSchema` return sorted, deterministic findings for CI
 (`hasErrors(findings)`): strict structured-output schema rules, annotation
 consistency with declared behavior, hidden characters, instruction
 injection markers and secret-like values.
+
+### CodeAct (opt-in)
+
+One small tool gives a model a typed SDK and lets it fetch, filter and combine
+data in one program, instead of listing every function as a tool.
+
+```ts
+import { z } from "zod";
+import { CodeAct, NamespaceRegistry, readMethod, registerCodeActTool } from "blitz-mcp/codeact";
+import { attachOverflowStore, MemoryOverflowStore } from "blitz-mcp/resources";
+
+const registry = new NamespaceRegistry({
+  root: "sdk",
+  namespaces: {
+    notes: {
+      description: "Sample notes",
+      methods: {
+        search: readMethod({
+          effect: "read",
+          summary: "Search notes",
+          input: z.object({ query: z.string() }),
+          output: z.object({ items: z.array(z.string()) }),
+          example: 'return await sdk.notes.search({ query: "sample" })',
+          handler: ({ query }, { signal }) => searchNotes(query, signal),
+        }),
+      },
+    },
+  },
+});
+const store = new MemoryOverflowStore();
+const codeact = new CodeAct({
+  registry,
+  overflow: { mode: "resource_link", store, inlineBytes: 16_384, ttlMs: 300_000 },
+});
+
+// Inside the server factory:
+registerCodeActTool(server, "notes_read", codeact, {
+  description: 'Read notes with a program. Start with {"help":"index"}.',
+  resolve: (ctx) => ({ context: undefined, principal: principalOf(ctx) }),
+});
+attachOverflowStore(server, store, store.root, principalOf);
+```
+
+`help` accepts `index`, namespaces, exact functions or a comma-separated batch
+and returns compact declarations with a `catalog_digest`. `code` is an async
+function body in erasable TypeScript or JavaScript that returns JSON data.
+Failures use one envelope, `{ code, symbol, invalid_field, message,
+valid_options, expected_signature, hint }`, without stack traces. Throw
+`CodeActError` from a handler to add an application error; other exceptions
+are reported without their message.
+
+Only read methods can be registered, so a program has no write binding to
+call. Blitz cannot prove that a handler is free of side effects; that remains
+the author's responsibility. The deadline, SDK call limit and result limit are
+enforced outside the runner. Use overflow mode `inline_bounded` behind a broker
+that stores large results itself.
+
+`SubprocessRunner`, the default, starts a Node process per program with an
+empty environment, no file or process permission, no string code generation and
+a realm containing only ECMAScript built-ins and the SDK. **It is not a
+sandbox for hostile code**: Node's permission model does not make that claim and
+does not cover the network on Node 24. For untrusted programs use its `wrap`
+option to start the same child under an OS sandbox such as bwrap with seccomp
+and cgroup limits, or implement `CodeActRunner` over workerd. The static checks
+are for quick feedback only.
+
+TypeScript stripping uses Node's `module.stripTypeScriptTypes`, which prints one
+`ExperimentalWarning` to stderr per process.
+
+### Broker (opt-in)
+
+`DiscoveryCache.load(target, discover)` returns a server's tool catalog without
+starting the server when its content is unchanged. The key covers the digest of
+the symlink-resolved executable, arguments, declared `inputs` and the protocol
+version. Declare an interpreter's script in `inputs`; only `command` is hashed
+automatically. Launch the `ResolvedTarget.command` passed to `discover`.
+
+`ToolPolicy` holds the operator's `read` or `write` effect and required scopes
+for each tool. Server annotations are ignored. Unclassified tools, tools
+without scopes and empty grants are denied. `brokerCall` authorizes before it
+invokes and rejects results over `maxResultBytes`; it bounds what is forwarded,
+not what the transport buffers. `IdleReaper` shares a lazily started process
+while leased and stops it after the idle period; `stopProcess` is a suitable
+stop helper. Connecting to servers remains the application's task.
 
 ### Experimental 2027-03-30
 
