@@ -23,7 +23,7 @@ is a provider subset, not every valid MCP schema.
 | Repeated instruction workflows | Verified SEP-2640 Skills; lazy entrypoint/references |
 | Large optional data | Bounded resources, overflow links and slices |
 | Human interaction or long work | MRTR or negotiated Tasks and optional Apps |
-| Existing independently secured CodeAct engine | Evaluate separately; not a built-in v2 preset or runtime |
+| Independently secured read-only CodeAct engine | Opt-in `blitz-mcp/codeact` subpath paired with an external OS/V8 sandbox (`bwrap`/`seccomp` or `workerd`; see [ADR 0008](../adr/0008-opt-in-codeact-and-broker.md)); not part of the default v2 core |
 
 There is no universal tool-count threshold. Compare equal operations,
 permissions, backend outcomes and presentation costs. The deterministic

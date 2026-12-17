@@ -65,7 +65,9 @@ limitations. There is no mandatory Rust sidecar for other languages.
 
 ## Decisions and roadmap
 
-- [Architecture decision records](adr/README.md).
+- [Architecture decision records](adr/README.md) — including
+  [ADR 0008](adr/0008-opt-in-codeact-and-broker.md) for the opt-in
+  `blitz-mcp/codeact` and `blitz-mcp/broker` TypeScript modules.
 - [Roadmap and version policy](roadmap.md).
 - [Approved v2 execution plan](plan-v2-modern-mcp.md) — the architectural
   intent and wave ownership; not a substitute for the actual SDK
