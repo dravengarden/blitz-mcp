@@ -5,6 +5,7 @@
 ))]
 
 mod client;
+mod disk;
 mod entry;
 mod init;
 mod keeper;

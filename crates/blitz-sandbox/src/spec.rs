@@ -40,6 +40,10 @@ pub enum Mount {
 pub struct Limits {
     /// Memory, including files in memory. There is no swap.
     pub memory_bytes: u64,
+    /// Disk space for all [`Mount::ReadWrite`] directories together, with what
+    /// is in them at the start. It is measured, not enforced by the kernel, so
+    /// a fast writer gets somewhat further before it is killed.
+    pub disk_bytes: u64,
     /// Processes and threads.
     pub processes: u32,
     /// Whole CPUs. The sandbox also sees only this many.
@@ -122,6 +126,9 @@ pub struct Outcome {
     pub timed_out: bool,
     /// The kernel killed a process of the command for lack of memory.
     pub out_of_memory: bool,
+    /// Since the last result, everything that ran was killed because the files
+    /// took too much disk space. They are still there and can be removed.
+    pub out_of_disk: bool,
     /// Time since the start.
     pub ms: u64,
     /// Output so far.

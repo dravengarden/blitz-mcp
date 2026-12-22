@@ -13,7 +13,10 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,6 +27,7 @@ use rustix::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    disk::{self, Disk},
     entry::{COMMANDS, INSIDE, INSIDE_BIN, LOGS},
     seccomp,
     spec::{Exec, Mount, Outcome, Output, Spec, State},
@@ -89,6 +93,7 @@ struct Entry {
     ended: Option<Outcome>,
     peeked: Option<Output>,
     timed_out: bool,
+    out_of_disk: bool,
     alone: bool,
 }
 
@@ -98,6 +103,8 @@ struct Kept {
     entries: Mutex<HashMap<String, Entry>>,
     changed: Condvar,
     process: Mutex<Child>,
+    /// Commands were killed for lack of space, and no later one has said so.
+    disk_news: AtomicBool,
 }
 
 impl Kept {
@@ -136,6 +143,7 @@ impl Kept {
             entries: Mutex::default(),
             changed: Condvar::new(),
             process: Mutex::new(process),
+            disk_news: AtomicBool::new(false),
         });
         match receive(&sandbox.init) {
             Ok((FromInit::Ready(facts), _)) if facts.contained() => {}
@@ -157,7 +165,35 @@ impl Kept {
                 std::process::exit(1);
             }
         });
+        if let Some(mut disk) = writable_disk(spec)? {
+            let sandbox = sandbox.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(disk::POLL);
+                    // Without a measurement nothing may go on.
+                    if disk.is_exceeded().unwrap_or(true) {
+                        sandbox.kill_commands();
+                    }
+                }
+            });
+        }
         Ok(sandbox)
+    }
+
+    /// Ends all commands and what they left running, but not the sandbox.
+    fn kill_commands(&self) {
+        let mut entries = self.lock();
+        let mut killed = false;
+        for (id, entry) in entries.iter_mut() {
+            // The group is gone once nothing of the command runs.
+            if fs::write(self.command_group(id).join("cgroup.kill"), "1").is_ok() {
+                entry.out_of_disk = entry.ended.is_none();
+                killed = true;
+            }
+        }
+        if killed {
+            self.disk_news.store(true, Ordering::Relaxed);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
@@ -215,6 +251,7 @@ impl Kept {
             exit,
             timed_out: entry.timed_out,
             out_of_memory: killed.is_some_and(|n| n != "0"),
+            out_of_disk: entry.out_of_disk || self.disk_news.swap(false, Ordering::Relaxed),
             ms: since(entry.started),
             output,
         });
@@ -257,6 +294,7 @@ impl Kept {
                     exit: None,
                     timed_out: false,
                     out_of_memory: false,
+                    out_of_disk: false,
                     ms: since(entry.started),
                     output,
                 });
@@ -299,6 +337,18 @@ impl Kept {
         };
         send(&self.init, &start, &[procs.as_fd(), text.as_fd()])
     }
+}
+
+fn writable_disk(spec: &Spec) -> io::Result<Option<Disk>> {
+    let writable = spec.mounts.iter().filter_map(|mount| match mount {
+        Mount::ReadWrite { from, .. } => Some(from.clone()),
+        _ => None,
+    });
+    let writable: Vec<PathBuf> = writable.collect();
+    if writable.is_empty() {
+        return Ok(None);
+    }
+    Disk::new(writable, spec.limits.disk_bytes).map(Some)
 }
 
 fn since(started: Option<Instant>) -> u64 {

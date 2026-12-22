@@ -51,6 +51,7 @@ fn spec(work: &Path) -> Spec {
         loopback: true,
         limits: Limits {
             memory_bytes: 256 << 20,
+            disk_bytes: 64 << 20,
             processes: 64,
             cpus: 2,
             lifetime_secs: 120,
@@ -243,6 +244,34 @@ fn exhaustion_hits_the_command_and_not_the_sandbox() {
     assert_eq!((cleaned.head.as_str(), cleaned.full), ("alive\n", false));
     let full = r.run("6", "head -c 20000000 /dev/zero > /tmp/x || echo refused");
     assert!(full.contains("No space left") && full.contains("refused"));
+}
+
+#[test]
+#[ignore = "needs a systemd user session"]
+fn files_have_a_limit_together() {
+    let r = open(|_| {});
+    r.run("1", "sleep 60 & echo $! > p");
+    let greedy = r.exec("2", "cat /dev/zero > a", |_| {});
+    assert!(greedy.out_of_disk && !greedy.timed_out);
+    assert_eq!(greedy.exit, Some(137));
+    let size = fs::metadata(r.work.path().join("a")).expect("file").len();
+    assert!(size > 64 << 20);
+    // It is said once more, for commands that ran in the background.
+    assert!(r.exec("3", "ls", |_| {}).out_of_disk);
+    let clean = r.exec("4", "rm a; sleep 1; echo ok", |_| {});
+    assert_eq!(
+        (clean.output.head.as_str(), clean.out_of_disk),
+        ("ok\n", false)
+    );
+    let small = r.exec(
+        "5",
+        "head -c 30000000 /dev/zero > b; sleep 1; echo ok",
+        |_| {},
+    );
+    assert_eq!(
+        (small.output.head.as_str(), small.out_of_disk),
+        ("ok\n", false)
+    );
 }
 
 #[test]

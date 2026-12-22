@@ -6,9 +6,9 @@ Status: accepted. Refines [ADR 0004](0004-sandbox-supervisor.md) and
 ## Context
 
 v2 dropped the v0.1 sandbox together with its engine. What remains,
-`bwrapSandbox`, isolates one read-only program that ends with its result. Agents that
-work in a shell need more: one sandbox that keeps files and background processes over many commands, and stays
-usable after any of them misbehaves.
+`bwrapSandbox`, isolates one read-only program that ends with its result. Agents
+that work in a shell need more: one sandbox that keeps files and background
+processes over many commands, and stays usable after any of them misbehaves.
 
 ## Decision
 
@@ -21,8 +21,10 @@ usable after any of them misbehaves.
   limits do not depend on the caller, and the sandbox ends with the keeper.
 - Each command gets its own cgroup. A deadline ends all it started and nothing else.
 - The first process inside reports its state, and `open` fails if a layer is missing.
-- What a model can run into is reported in the result: deadline, lack of memory,
-  full logs, cut output.
+- Disk space of writable directories is measured by the keeper, because quotas need
+  privileges. Beyond the limit it kills the commands and keeps the files.
+- What a model can run into is reported in the result: deadline, lack of memory or
+  disk space, full logs, cut output.
 
 ## Consequences
 

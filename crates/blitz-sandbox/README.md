@@ -16,7 +16,7 @@ let spec = Spec {
     directory: "/work".into(),
     shell: vec!["/usr/bin/bash".into()],
     loopback: true,
-    limits: Limits { memory_bytes: 1 << 30, processes: 256, cpus: 2, lifetime_secs: 3600 },
+    limits: Limits { memory_bytes: 1 << 30, disk_bytes: 1 << 30, processes: 256, cpus: 2, lifetime_secs: 3600 },
     log_bytes: 64 << 20,
     output_bytes: 20_000,
 };
@@ -62,4 +62,11 @@ Linux on x86-64 or aarch64, cgroup v2, a systemd user session, and `bwrap` and
 linked helper needs its libraries at paths that the mounts leave free, as in a
 Nix store. Otherwise link it statically.
 
-There is no limit on the disk space of a `ReadWrite` mount.
+## Disk space
+
+The files in `ReadWrite` mounts share a limit, `disk_bytes`. An ordinary user can
+set no quota, so the size is measured, up to four times a second. Beyond the limit
+all commands are killed and the result says so. The files stay, and a command that
+removes some can run. A fast writer gets further than the limit before it is
+noticed. Space of deleted files that are still open is not counted, but commands
+are also killed when less than a fiftieth of the file system is free.
