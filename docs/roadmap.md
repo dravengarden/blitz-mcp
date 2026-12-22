@@ -21,7 +21,7 @@
 
 ## Now
 
-1. Publish 2.0.0 to npm and crates.io; see
+1. Publish 2.0.1 to npm and crates.io; see
    [packaging and releases](guides/packaging-and-releases.md).
 2. A stronger CodeAct runner than `bwrapSandbox`, with seccomp and cgroup limits.
 3. CodeAct in Rust, after its error shape, help and catalog digest have shared

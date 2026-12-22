@@ -1,6 +1,6 @@
 {
   "name": "blitz-mcp",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Give agents a large API through one small MCP tool. CodeAct plus composable TypeScript modules for stateless MCP.",
   "keywords": [
     "agent",

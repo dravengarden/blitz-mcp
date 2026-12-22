@@ -79,10 +79,10 @@ valid fields, the expected signature and ``Did you mean `region`?``.
 
 | Language | Command |
 | --- | --- |
-| TypeScript, Node 24+ | `npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.0/blitz-mcp-2.0.0.tgz zod@4.6.7` |
-| Rust 1.95+ | `cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.0.0` |
+| TypeScript, Node 24+ | `npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz-mcp-2.0.1.tgz zod@4.6.7` |
+| Rust 1.95+ | `cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.0.1` |
 | Go 1.25+ | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0` |
-| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.0/blitz_mcp-2.0.0-py3-none-any.whl` |
+| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz_mcp-2.0.1-py3-none-any.whl` |
 
 Blitz is not on npm, crates.io or PyPI yet. Do not install a `blitz-mcp` package from there.
 

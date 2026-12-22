@@ -1,11 +1,14 @@
 //! Validated identifiers at the application boundary.
 
+use std::fmt::Write as _;
+
 use crate::{Error, Result};
 use fluent_uri::Uri;
 use percent_encoding::percent_decode_str;
 use rmcp::model::RequestId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::{fmt, str::FromStr};
 
 macro_rules! identifier {
@@ -146,7 +149,12 @@ impl Sha256Digest {
     /// Compute the digest of raw bytes.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
-        Self(rmcp::model::sha256_digest(bytes))
+        let mut digest = String::from("sha256:");
+        for byte in Sha256::digest(bytes) {
+            // Writing to a String cannot fail.
+            let _ = write!(digest, "{byte:02x}");
+        }
+        Self(digest)
     }
 }
 
