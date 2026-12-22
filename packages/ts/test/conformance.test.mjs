@@ -13,6 +13,7 @@ import * as observability from "blitz-mcp/observability";
 import * as ui from "blitz-mcp/ui";
 import * as security from "blitz-mcp/security";
 import * as draft from "blitz-mcp/experimental/2027-03-30";
+import { evaluate, resolveRegistry } from "./codeact-vectors.mjs";
 
 const specRoot = new URL("../../../spec/", import.meta.url);
 const vectorRoot = new URL("../../../conformance/", import.meta.url);
@@ -173,6 +174,7 @@ const suiteNames = [
   "observability",
   "ui",
   "security",
+  "codeact",
   "experimental-2027-03-30",
 ];
 const digests = json("digests.json", vectorRoot);
@@ -194,7 +196,7 @@ for (const suiteName of suiteNames) {
     assert.equal(sha256(canonicalJson(suite)), digests.files[path]);
     assert.ok(validate("conformance.schema.json", suite));
     for (const vector of suite.vectors) {
-      await t.test(vector.id, () => {
+      await t.test(vector.id, async () => {
         let actual;
         if (vector.operation === "schema") {
           assertSchema(vector.schema, vector.input, vector.expected);
@@ -202,6 +204,9 @@ for (const suiteName of suiteNames) {
           if (runtimeSchema)
             assert.equal(runtimeSchema.safeParse(vector.input).success, vector.expected);
           actual = vector.expected;
+        } else if (suiteName === "codeact") {
+          actual = await evaluate(vector.operation, resolveRegistry(vector.input, suite.vectors));
+          assert.deepEqual(actual, vector.expected);
         } else {
           const operation = operations[vector.operation];
           assert.equal(typeof operation, "function", vector.operation);

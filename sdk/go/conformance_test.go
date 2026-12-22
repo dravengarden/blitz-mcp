@@ -104,6 +104,8 @@ func assertJSON(t *testing.T, got, want any) {
 func TestConformance(t *testing.T) {
 	c := schemaCatalog(t)
 	index := readJSON(t, "../../conformance/digests.json").(object)["files"].(object)
+	// CodeAct is implemented in TypeScript and Rust only.
+	delete(index, "codeact/vectors.json")
 	if len(index) != 9 {
 		t.Fatalf("expected nine suite digests, got %d", len(index))
 	}

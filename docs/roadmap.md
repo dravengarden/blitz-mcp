@@ -21,8 +21,9 @@
 
 ## Now
 
-1. CodeAct in Rust, after its error shape, help and catalog digest have shared
-   conformance vectors.
+1. CodeAct in Rust. `crates/blitz-codeact` has the registry, help and program
+   checks and passes the shared `conformance/codeact` vectors. It is not released
+   yet: the engine, a runner and the MCP tool are missing.
 
 TypeScript and Rust are the primary SDKs. Go and Python follow the shared
 conformance corpus. New 2027-03-30 draft work is paused until the draft is final.

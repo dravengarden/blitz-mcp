@@ -1,0 +1,3728 @@
+{
+  "$schema": "../../spec/conformance.schema.json",
+  "version": 1,
+  "suite": "codeact",
+  "protocolVersion": "2026-07-28",
+  "experimental": false,
+  "vectors": [
+    {
+      "id": "failure-minimal",
+      "description": "Every key is present; fields that do not apply are null.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "timeout",
+        "message": "The program exceeded 10 ms",
+        "fields": {}
+      },
+      "expected": {
+        "code": "timeout",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "The program exceeded 10 ms",
+        "valid_options": null,
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "failure-complete",
+      "description": "All optional fields are preserved.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "rate_limited",
+        "message": "Too many requests",
+        "fields": {
+          "symbol": "sdk.notes.search",
+          "invalid_field": "limit",
+          "valid_options": [
+            "1",
+            "2"
+          ],
+          "expected_signature": "sdk.notes.search(input: {}): Promise<unknown>",
+          "hint": "Retry later."
+        }
+      },
+      "expected": {
+        "code": "rate_limited",
+        "symbol": "sdk.notes.search",
+        "invalid_field": "limit",
+        "message": "Too many requests",
+        "valid_options": [
+          "1",
+          "2"
+        ],
+        "expected_signature": "sdk.notes.search(input: {}): Promise<unknown>",
+        "hint": "Retry later."
+      }
+    },
+    {
+      "id": "failure-invalid-code",
+      "description": "A code outside lower snake case is replaced.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "Not-A-Code",
+        "message": "Sample",
+        "fields": {}
+      },
+      "expected": {
+        "code": "handler_error",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "Sample",
+        "valid_options": null,
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "failure-code-length",
+      "description": "A code has at most 64 characters.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message": "Sample",
+        "fields": {}
+      },
+      "expected": {
+        "code": "handler_error",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "Sample",
+        "valid_options": null,
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "failure-first-line",
+      "description": "Only the first line of the message, options and hint is kept.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "handler_error",
+        "message": "First\r\nat internal frame",
+        "fields": {
+          "valid_options": [
+            "one\ntwo"
+          ],
+          "hint": "Hint\rmore"
+        }
+      },
+      "expected": {
+        "code": "handler_error",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "First",
+        "valid_options": [
+          "one"
+        ],
+        "expected_signature": null,
+        "hint": "Hint"
+      }
+    },
+    {
+      "id": "failure-text-at-limit",
+      "description": "Exactly 500 code points are kept, including those outside the BMP.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "handler_error",
+        "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "fields": {}
+      },
+      "expected": {
+        "code": "handler_error",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "valid_options": null,
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "failure-text-over-limit",
+      "description": "Longer text keeps 499 code points and an ellipsis.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "handler_error",
+        "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "fields": {}
+      },
+      "expected": {
+        "code": "handler_error",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+        "valid_options": null,
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "failure-option-limit",
+      "description": "At most 64 options are listed.",
+      "operation": "codeact.failure",
+      "input": {
+        "code": "invalid_argument",
+        "message": "Sample",
+        "fields": {
+          "valid_options": [
+            "o0",
+            "o1",
+            "o2",
+            "o3",
+            "o4",
+            "o5",
+            "o6",
+            "o7",
+            "o8",
+            "o9",
+            "o10",
+            "o11",
+            "o12",
+            "o13",
+            "o14",
+            "o15",
+            "o16",
+            "o17",
+            "o18",
+            "o19",
+            "o20",
+            "o21",
+            "o22",
+            "o23",
+            "o24",
+            "o25",
+            "o26",
+            "o27",
+            "o28",
+            "o29",
+            "o30",
+            "o31",
+            "o32",
+            "o33",
+            "o34",
+            "o35",
+            "o36",
+            "o37",
+            "o38",
+            "o39",
+            "o40",
+            "o41",
+            "o42",
+            "o43",
+            "o44",
+            "o45",
+            "o46",
+            "o47",
+            "o48",
+            "o49",
+            "o50",
+            "o51",
+            "o52",
+            "o53",
+            "o54",
+            "o55",
+            "o56",
+            "o57",
+            "o58",
+            "o59",
+            "o60",
+            "o61",
+            "o62",
+            "o63",
+            "o64"
+          ]
+        }
+      },
+      "expected": {
+        "code": "invalid_argument",
+        "symbol": null,
+        "invalid_field": null,
+        "message": "Sample",
+        "valid_options": [
+          "o0",
+          "o1",
+          "o2",
+          "o3",
+          "o4",
+          "o5",
+          "o6",
+          "o7",
+          "o8",
+          "o9",
+          "o10",
+          "o11",
+          "o12",
+          "o13",
+          "o14",
+          "o15",
+          "o16",
+          "o17",
+          "o18",
+          "o19",
+          "o20",
+          "o21",
+          "o22",
+          "o23",
+          "o24",
+          "o25",
+          "o26",
+          "o27",
+          "o28",
+          "o29",
+          "o30",
+          "o31",
+          "o32",
+          "o33",
+          "o34",
+          "o35",
+          "o36",
+          "o37",
+          "o38",
+          "o39",
+          "o40",
+          "o41",
+          "o42",
+          "o43",
+          "o44",
+          "o45",
+          "o46",
+          "o47",
+          "o48",
+          "o49",
+          "o50",
+          "o51",
+          "o52",
+          "o53",
+          "o54",
+          "o55",
+          "o56",
+          "o57",
+          "o58",
+          "o59",
+          "o60",
+          "o61",
+          "o62",
+          "o63"
+        ],
+        "expected_signature": null,
+        "hint": null
+      }
+    },
+    {
+      "id": "catalog-basic",
+      "description": "The digest, signatures, index and bindings of a small SDK.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample statistics",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return (await sdk.stats.count()).total",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "notes": {
+              "description": "Sample notes",
+              "methods": {
+                "search": {
+                  "summary": "Search sample notes",
+                  "example": "return await sdk.notes.search({ query: \"sample\" })",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      },
+                      "order": {
+                        "type": "string",
+                        "enum": [
+                          "newest",
+                          "oldest"
+                        ]
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 20
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "get": {
+                  "summary": "Read one sample note",
+                  "example": "return await sdk.notes.get({ id: \"n1\" })",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "Note identifier"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "index": "notes(get,search): Sample notes\nstats(count): Sample statistics",
+        "bindings": {
+          "notes": [
+            "get",
+            "search"
+          ],
+          "stats": [
+            "count"
+          ]
+        },
+        "signatures": [
+          "sdk.notes.get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>",
+          "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "sdk.stats.count(input?: {}): Promise<{ total: number }>"
+        ]
+      }
+    },
+    {
+      "id": "catalog-definition-order",
+      "description": "Definition order changes neither the digest nor the output.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "notes": {
+              "description": "Sample notes",
+              "methods": {
+                "get": {
+                  "summary": "Read one sample note",
+                  "example": "return await sdk.notes.get({ id: \"n1\" })",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "Note identifier"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "search": {
+                  "summary": "Search sample notes",
+                  "example": "return await sdk.notes.search({ query: \"sample\" })",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      },
+                      "order": {
+                        "type": "string",
+                        "enum": [
+                          "newest",
+                          "oldest"
+                        ]
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 20
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "stats": {
+              "description": "Sample statistics",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return (await sdk.stats.count()).total",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "index": "notes(get,search): Sample notes\nstats(count): Sample statistics",
+        "bindings": {
+          "notes": [
+            "get",
+            "search"
+          ],
+          "stats": [
+            "count"
+          ]
+        },
+        "signatures": [
+          "sdk.notes.get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>",
+          "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "sdk.stats.count(input?: {}): Promise<{ total: number }>"
+        ]
+      }
+    },
+    {
+      "id": "catalog-constraint-changes-digest",
+      "description": "A constraint is part of the digest even where the signature is equal.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string",
+                        "pattern": "^a"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:91b3dc0b7551d420e4411469ecea6cee831a57fbb199b90a0fb735a0f850c687",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: string }): Promise<unknown>"
+        ]
+      }
+    },
+    {
+      "id": "catalog-without-constraint",
+      "description": "The same signature as the previous case with another digest.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:e65e1447742e4cf260ef6f29494058276984765fc0bcd27a35e78856cb778ccc",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: string }): Promise<unknown>"
+        ]
+      }
+    },
+    {
+      "id": "types-scalars",
+      "description": "Scalar types; integers are marked.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string"
+                      },
+                      "b": {
+                        "type": "boolean"
+                      },
+                      "c": {
+                        "type": "null"
+                      },
+                      "d": {
+                        "type": "number"
+                      },
+                      "e": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "a",
+                      "b",
+                      "c",
+                      "d",
+                      "e"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string"
+                      },
+                      "b": {
+                        "type": "boolean"
+                      },
+                      "c": {
+                        "type": "null"
+                      },
+                      "d": {
+                        "type": "number"
+                      },
+                      "e": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "a",
+                      "b",
+                      "c",
+                      "d",
+                      "e"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:7c8b3e03b51506b65369d85bbd9d3b5a84bb5dfbdcf90fd4228d7477f08fd14f",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input: { a: string; b: boolean; c: null; d: number; e: number /* int */ }): Promise<{ a: string; b: boolean; c: null; d: number; e: number /* int */ }>"
+        ]
+      }
+    },
+    {
+      "id": "types-required-first",
+      "description": "Required properties come first, then names in code unit order.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "b": {
+                        "type": "string"
+                      },
+                      "a": {
+                        "type": "string"
+                      },
+                      "Z": {
+                        "type": "string"
+                      },
+                      "c": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "c",
+                      "b"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "b": {
+                        "type": "string"
+                      },
+                      "a": {
+                        "type": "string"
+                      },
+                      "Z": {
+                        "type": "string"
+                      },
+                      "c": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "c",
+                      "b"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:03223aed42d223f95a1b8938a46c21cf07f88743e5e55a56cd0ee1235cadf14e",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input: { b: string; c: string; Z?: string; a?: string }): Promise<{ b: string; c: string; Z?: string; a?: string }>"
+        ]
+      }
+    },
+    {
+      "id": "types-ranges",
+      "description": "Numeric, length and item bounds, including open ends.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "b": {
+                        "type": "number",
+                        "maximum": 5
+                      },
+                      "c": {
+                        "type": "string",
+                        "minLength": 2
+                      },
+                      "d": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "maxItems": 3
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "b": {
+                        "type": "number",
+                        "maximum": 5
+                      },
+                      "c": {
+                        "type": "string",
+                        "minLength": 2
+                      },
+                      "d": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1,
+                        "maxItems": 3
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:b4083e8f2b1a97dec9db482661cf028cb2c863aa8c16c912ee7bd1e483892a70",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: number /* int, 0.. */; b?: number /* ..5 */; c?: string /* 2.. chars */; d?: string[] /* 1..3 items */ }): Promise<{ a?: number /* int, 0.. */; b?: number /* ..5 */; c?: string /* 2.. chars */; d?: string[] /* 1..3 items */ }>"
+        ]
+      }
+    },
+    {
+      "id": "types-safe-integer-bounds",
+      "description": "The implicit safe integer range is not shown.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:e5cc9653d5599f2e8037e15a0599172872d333f830c5bf328b9e3f605e9b151d",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: number /* int */ }): Promise<{ a?: number /* int */ }>"
+        ]
+      }
+    },
+    {
+      "id": "types-notes-order",
+      "description": "A comment lists description, int, range, format and default in this order.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "description": "Sample",
+                        "format": "sample",
+                        "minimum": 1,
+                        "maximum": 2,
+                        "default": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "integer",
+                        "description": "Sample",
+                        "format": "sample",
+                        "minimum": 1,
+                        "maximum": 2,
+                        "default": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:3c0e85ffd59a936093f0b2506780e32d93b446f0e0326f43ece7068b6bd698ec",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: number /* Sample, int, 1..2, sample, default 1 */ }): Promise<{ a?: number /* Sample, int, 1..2, sample, default 1 */ }>"
+        ]
+      }
+    },
+    {
+      "id": "types-default-object",
+      "description": "Object defaults use sorted keys.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "object",
+                        "additionalProperties": {},
+                        "default": {
+                          "b": [
+                            1,
+                            null
+                          ],
+                          "a": "x"
+                        }
+                      },
+                      "b": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "default": null
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "object",
+                        "additionalProperties": {},
+                        "default": {
+                          "b": [
+                            1,
+                            null
+                          ],
+                          "a": "x"
+                        }
+                      },
+                      "b": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "default": null
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:efbcb38c5a61b11ff52a7cc866d0a55dca524b35edfd859bddab29638460631b",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: Record<string, unknown> /* default {\"a\":\"x\",\"b\":[1,null]} */; b?: string | null /* default null */ }): Promise<{ a?: Record<string, unknown> /* default {\"a\":\"x\",\"b\":[1,null]} */; b?: string | null /* default null */ }>"
+        ]
+      }
+    },
+    {
+      "id": "types-enum-and-const",
+      "description": "Enums and constants are JSON literals without duplicates.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "enum": [
+                          "b",
+                          1,
+                          null,
+                          true,
+                          "b"
+                        ]
+                      },
+                      "b": {
+                        "const": "x"
+                      },
+                      "c": {
+                        "const": null
+                      },
+                      "d": {
+                        "enum": []
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "enum": [
+                          "b",
+                          1,
+                          null,
+                          true,
+                          "b"
+                        ]
+                      },
+                      "b": {
+                        "const": "x"
+                      },
+                      "c": {
+                        "const": null
+                      },
+                      "d": {
+                        "enum": []
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:0a5e804f8974141311144d3a0b4c4f9bbef1a518f663c643bb34279272cad5a1",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: \"b\" | 1 | null | true; b?: \"x\"; c?: null; d?: never }): Promise<{ a?: \"b\" | 1 | null | true; b?: \"x\"; c?: null; d?: never }>"
+        ]
+      }
+    },
+    {
+      "id": "types-unions",
+      "description": "anyOf, oneOf, allOf and type lists, with parentheses where needed.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "b": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "c": {
+                        "allOf": [
+                          {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "d": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "e": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "b": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "c": {
+                        "allOf": [
+                          {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "d": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "e": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:8a07071a317f84426596d483cf8a0a3f1d080cc13786f9417ac13c38349d910e",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: string | number; b?: string | null; c?: (string | null) & number; d?: string | null; e?: (string | null)[] }): Promise<{ a?: string | number; b?: string | null; c?: (string | null) & number; d?: string | null; e?: (string | null)[] }>"
+        ]
+      }
+    },
+    {
+      "id": "types-tuples",
+      "description": "Tuples with and without a rest element.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "b": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "items": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "b": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "items": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:52665cdc774ec1132b19607b5891d82205bda15a84dd1adcd8b0fc41cc0115de",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: [string, number]; b?: [string, ...(string | null)[]] }): Promise<{ a?: [string, number]; b?: [string, ...(string | null)[]] }>"
+        ]
+      }
+    },
+    {
+      "id": "types-objects",
+      "description": "Closed, open, typed and mixed objects.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": false
+                      },
+                      "b": {
+                        "type": "object"
+                      },
+                      "c": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "d": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "x"
+                        ],
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "e": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "x"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": false
+                      },
+                      "b": {
+                        "type": "object"
+                      },
+                      "c": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "d": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "x"
+                        ],
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "e": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "x"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:3333de8d9c99c24693c39378e0033e6fd4d5eaf8d23326fc65d48556c026d712",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: {}; b?: Record<string, unknown>; c?: Record<string, number>; d?: { x: string; [key: string]: unknown }; e?: { x: string } }): Promise<{ a?: {}; b?: Record<string, unknown>; c?: Record<string, number>; d?: { x: string; [key: string]: unknown }; e?: { x: string } }>"
+        ]
+      }
+    },
+    {
+      "id": "types-unsupported",
+      "description": "References and other keywords degrade to unknown.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "$ref": "#/$defs/Sample"
+                      },
+                      "b": {
+                        "not": {
+                          "type": "string"
+                        }
+                      },
+                      "c": {},
+                      "d": {
+                        "type": "array"
+                      },
+                      "e": true
+                    },
+                    "additionalProperties": false,
+                    "$defs": {
+                      "Sample": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "$ref": "#/$defs/Sample"
+                      },
+                      "b": {
+                        "not": {
+                          "type": "string"
+                        }
+                      },
+                      "c": {},
+                      "d": {
+                        "type": "array"
+                      },
+                      "e": true
+                    },
+                    "additionalProperties": false,
+                    "$defs": {
+                      "Sample": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:3dfa30fb42e31a688bc725caa859726910e68efc49594385f8dc6a807b2ab24c",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { a?: unknown; b?: unknown; c?: unknown; d?: unknown[]; e?: unknown }): Promise<{ a?: unknown; b?: unknown; c?: unknown; d?: unknown[]; e?: unknown }>"
+        ]
+      }
+    },
+    {
+      "id": "types-quoted-names",
+      "description": "Names that are not identifiers are quoted.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "odd-key": {
+                        "type": "string"
+                      },
+                      "$ok": {
+                        "type": "string"
+                      },
+                      "_ok": {
+                        "type": "string"
+                      },
+                      "1a": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "odd-key": {
+                        "type": "string"
+                      },
+                      "$ok": {
+                        "type": "string"
+                      },
+                      "_ok": {
+                        "type": "string"
+                      },
+                      "1a": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "digest": "sha256:9faac631279f4ce589367e09212492eab168ad072fc097d8acbbee3fa101682b",
+        "index": "odd(get): Sample",
+        "bindings": {
+          "odd": [
+            "get"
+          ]
+        },
+        "signatures": [
+          "sdk.odd.get(input?: { $ok?: string; \"1a\"?: string; _ok?: string; \"odd-key\"?: string }): Promise<{ $ok?: string; \"1a\"?: string; _ok?: string; \"odd-key\"?: string }>"
+        ]
+      }
+    },
+    {
+      "id": "types-whitespace",
+      "description": "Comment text is one line: ECMAScript white space collapses, U+0085 stays.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string",
+                        "description": " a \n\t b ﻿ cd "
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        },
+        "query": "odd"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:72c3d244b7d0a690af45a5a05a19fc636fbdd751430cc155deba7617d26d58a3",
+        "topics": [
+          "odd"
+        ],
+        "text": "declare namespace sdk.odd {\n  /** Sample */\n  function get(input?: { a?: string /* a b cd */ }): Promise<unknown>;\n  // return await sdk.odd.get({})\n}"
+      }
+    },
+    {
+      "id": "comment-terminators",
+      "description": "Summaries, descriptions and field notes cannot close a comment.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "multi\nline */ text",
+              "methods": {
+                "get": {
+                  "summary": "Close */ comment",
+                  "example": "return await sdk.odd.get()",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "a": {
+                        "type": "string",
+                        "description": "a */ b"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        },
+        "query": "index,odd"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:323a7703ceebfaee2cefc66baa067f0657532956a4a4ffb5aa191edf56bb219a",
+        "topics": [
+          "index",
+          "odd"
+        ],
+        "text": "// sdk.<namespace>.<function>(input); read-only. Send a function body and return JSON data.\nodd(get): multi line * / text\ndeclare namespace sdk.odd {\n  /** Close * / comment */\n  function get(input?: { a?: string /* a * / b */ }): Promise<unknown>;\n  // return await sdk.odd.get()\n}"
+      }
+    },
+    {
+      "id": "registry-empty",
+      "description": "A registry needs a namespace.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {}
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-empty-namespace",
+      "description": "A namespace needs a method.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "notes": {
+              "description": "Sample",
+              "methods": {}
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-reserved-name",
+      "description": "Reserved words are not SDK names.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "delete": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return await sdk.delete.count()",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-prototype-name",
+      "description": "Object.prototype members are not SDK names.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "toString": {
+                  "summary": "Count sample notes",
+                  "example": "return await sdk.stats.toString()",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-name-characters",
+      "description": "Names start with a letter and use letters, digits and underscores.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "_sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return await _sdk.stats.count()",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-example-other-symbol",
+      "description": "An example must call its own symbol.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return 1",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-example-multiline",
+      "description": "An example is a single line.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return await\nsdk.stats.count()",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-example-unknown-symbol",
+      "description": "An example may only use declared symbols.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return [await sdk.stats.count(), await sdk.stats.sum()]",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "registry-example-syntax",
+      "description": "An example must parse.",
+      "operation": "codeact.catalog",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "stats": {
+              "description": "Sample",
+              "methods": {
+                "count": {
+                  "summary": "Count sample notes",
+                  "example": "return await sdk.stats.count(",
+                  "input": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "total"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "reason": "invalid_registry"
+      }
+    },
+    {
+      "id": "help-default",
+      "description": "Without a query, help returns the index.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "index"
+        ],
+        "text": "// sdk.<namespace>.<function>(input); read-only. Send a function body and return JSON data.\nnotes(get,search): Sample notes\nstats(count): Sample statistics"
+      }
+    },
+    {
+      "id": "help-blank",
+      "description": "Blank topics are ignored.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": " , "
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "index"
+        ],
+        "text": "// sdk.<namespace>.<function>(input); read-only. Send a function body and return JSON data.\nnotes(get,search): Sample notes\nstats(count): Sample statistics"
+      }
+    },
+    {
+      "id": "help-index",
+      "description": "The index topic.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "index"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "index"
+        ],
+        "text": "// sdk.<namespace>.<function>(input); read-only. Send a function body and return JSON data.\nnotes(get,search): Sample notes\nstats(count): Sample statistics"
+      }
+    },
+    {
+      "id": "help-namespace",
+      "description": "A whole namespace.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "notes"
+        ],
+        "text": "declare namespace sdk.notes {\n  /** Read one sample note */\n  function get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>;\n  // return await sdk.notes.get({ id: \"n1\" })\n  /** Search sample notes */\n  function search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>;\n  // return await sdk.notes.search({ query: \"sample\" })\n}"
+      }
+    },
+    {
+      "id": "help-method",
+      "description": "One function, without the SDK root.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes.get"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "notes.get"
+        ],
+        "text": "declare namespace sdk.notes {\n  /** Read one sample note */\n  function get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>;\n  // return await sdk.notes.get({ id: \"n1\" })\n}"
+      }
+    },
+    {
+      "id": "help-root-prefix",
+      "description": "The SDK root is optional.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "sdk.notes.get"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "notes.get"
+        ],
+        "text": "declare namespace sdk.notes {\n  /** Read one sample note */\n  function get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>;\n  // return await sdk.notes.get({ id: \"n1\" })\n}"
+      }
+    },
+    {
+      "id": "help-batch-order",
+      "description": "Topics are merged, deduplicated and sorted, with the index first.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "stats,notes.search,notes.get,notes.search,index"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "index",
+          "notes.get",
+          "notes.search",
+          "stats"
+        ],
+        "text": "// sdk.<namespace>.<function>(input); read-only. Send a function body and return JSON data.\nnotes(get,search): Sample notes\nstats(count): Sample statistics\ndeclare namespace sdk.notes {\n  /** Read one sample note */\n  function get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>;\n  // return await sdk.notes.get({ id: \"n1\" })\n  /** Search sample notes */\n  function search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>;\n  // return await sdk.notes.search({ query: \"sample\" })\n}\ndeclare namespace sdk.stats {\n  /** Count sample notes */\n  function count(input?: {}): Promise<{ total: number }>;\n  // return (await sdk.stats.count()).total\n}"
+      }
+    },
+    {
+      "id": "help-namespace-covers-method",
+      "description": "A namespace includes its functions.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes.get,notes"
+      },
+      "expected": {
+        "ok": true,
+        "catalog_digest": "sha256:d54f8f8142ee5173b26de72f153fbfc55e42d770957d216246183e225bbc4897",
+        "topics": [
+          "notes"
+        ],
+        "text": "declare namespace sdk.notes {\n  /** Read one sample note */\n  function get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>;\n  // return await sdk.notes.get({ id: \"n1\" })\n  /** Search sample notes */\n  function search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>;\n  // return await sdk.notes.search({ query: \"sample\" })\n}"
+      }
+    },
+    {
+      "id": "help-unknown-namespace",
+      "description": "An unknown topic lists the index and namespaces.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "note"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "note",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "index",
+            "notes",
+            "stats"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `notes`?"
+        }
+      }
+    },
+    {
+      "id": "help-unknown-method",
+      "description": "An unknown function lists its namespace.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes.serch"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "notes.serch",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "notes.get",
+            "notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `notes.search`?"
+        }
+      }
+    },
+    {
+      "id": "help-unknown-far",
+      "description": "Without a near match, the hint is generic.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "completely-different"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "completely-different",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "index",
+            "notes",
+            "stats"
+          ],
+          "expected_signature": null,
+          "hint": "Use index to list all namespaces."
+        }
+      }
+    },
+    {
+      "id": "help-batch-fails",
+      "description": "One unknown topic fails the batch.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes,missing"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "missing",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "index",
+            "notes",
+            "stats"
+          ],
+          "expected_signature": null,
+          "hint": "Use index to list all namespaces."
+        }
+      }
+    },
+    {
+      "id": "help-extra-segment",
+      "description": "A path below a function is unknown.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "notes.get.id"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "notes.get.id",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "notes.get",
+            "notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `notes.get`?"
+        }
+      }
+    },
+    {
+      "id": "help-long-topic",
+      "description": "The reported topic has at most 128 code points.",
+      "operation": "codeact.help",
+      "input": {
+        "registry": "catalog-basic",
+        "query": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_topic",
+          "symbol": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "invalid_field": "help",
+          "message": "Unknown help topic",
+          "valid_options": [
+            "index",
+            "notes",
+            "stats"
+          ],
+          "expected_signature": null,
+          "hint": "Use index to list all namespaces."
+        }
+      }
+    },
+    {
+      "id": "symbol-near-method",
+      "description": "Suggest a function in the same namespace.",
+      "operation": "codeact.symbol",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.serach"
+      },
+      "expected": {
+        "code": "unknown_symbol",
+        "symbol": "sdk.notes.serach",
+        "invalid_field": null,
+        "message": "sdk.notes.serach is not part of this read-only SDK",
+        "valid_options": [
+          "sdk.notes.get",
+          "sdk.notes.search"
+        ],
+        "expected_signature": null,
+        "hint": "Did you mean `sdk.notes.search`?"
+      }
+    },
+    {
+      "id": "symbol-near-namespace",
+      "description": "Suggest a namespace.",
+      "operation": "codeact.symbol",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.nots.search"
+      },
+      "expected": {
+        "code": "unknown_symbol",
+        "symbol": "sdk.nots.search",
+        "invalid_field": null,
+        "message": "sdk.nots.search is not part of this read-only SDK",
+        "valid_options": [
+          "sdk.notes",
+          "sdk.stats"
+        ],
+        "expected_signature": null,
+        "hint": "Did you mean `sdk.notes`?"
+      }
+    },
+    {
+      "id": "symbol-case",
+      "description": "Suggestions ignore case.",
+      "operation": "codeact.symbol",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.GET"
+      },
+      "expected": {
+        "code": "unknown_symbol",
+        "symbol": "sdk.notes.GET",
+        "invalid_field": null,
+        "message": "sdk.notes.GET is not part of this read-only SDK",
+        "valid_options": [
+          "sdk.notes.get",
+          "sdk.notes.search"
+        ],
+        "expected_signature": null,
+        "hint": "Did you mean `sdk.notes.get`?"
+      }
+    },
+    {
+      "id": "symbol-far",
+      "description": "No suggestion without a near match.",
+      "operation": "codeact.symbol",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.payments.transfer"
+      },
+      "expected": {
+        "code": "unknown_symbol",
+        "symbol": "sdk.payments.transfer",
+        "invalid_field": null,
+        "message": "sdk.payments.transfer is not part of this read-only SDK",
+        "valid_options": [
+          "sdk.notes",
+          "sdk.stats"
+        ],
+        "expected_signature": null,
+        "hint": "Request help for a namespace to see its functions."
+      }
+    },
+    {
+      "id": "symbol-no-namespace",
+      "description": "A bare root.",
+      "operation": "codeact.symbol",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk"
+      },
+      "expected": {
+        "code": "unknown_symbol",
+        "symbol": "sdk",
+        "invalid_field": null,
+        "message": "sdk is not part of this read-only SDK",
+        "valid_options": [
+          "sdk.notes",
+          "sdk.stats"
+        ],
+        "expected_signature": null,
+        "hint": "Request help for a namespace to see its functions."
+      }
+    },
+    {
+      "id": "arguments-valid",
+      "description": "Valid arguments reach the handler.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {
+          "query": "a",
+          "limit": 2
+        }
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "arguments-null",
+      "description": "Null means no arguments.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.stats.count",
+        "args": null
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "arguments-null-missing",
+      "description": "Null arguments still miss required fields.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.get",
+        "args": null
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.get",
+          "invalid_field": "id",
+          "valid_options": null,
+          "expected_signature": "sdk.notes.get(input: { id: string /* Note identifier, 1..64 chars */ }): Promise<{ id: string; title: string } | null>",
+          "hint": "Example: return await sdk.notes.get({ id: \"n1\" })"
+        }
+      }
+    },
+    {
+      "id": "arguments-typo",
+      "description": "A misspelled field is reported before the missing one, with a suggestion.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {
+          "qurey": "a"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": "qurey",
+          "message": "Unrecognized input field",
+          "valid_options": [
+            "limit",
+            "order",
+            "query"
+          ],
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Did you mean `query`?"
+        }
+      }
+    },
+    {
+      "id": "arguments-extra",
+      "description": "An unrelated field has no suggestion.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.stats.count",
+        "args": {
+          "verbose": true
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.stats.count",
+          "invalid_field": "verbose",
+          "message": "Unrecognized input field",
+          "valid_options": [],
+          "expected_signature": "sdk.stats.count(input?: {}): Promise<{ total: number }>",
+          "hint": "Remove the unrecognized field."
+        }
+      }
+    },
+    {
+      "id": "arguments-missing",
+      "description": "A missing field is named.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {}
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": "query",
+          "valid_options": null,
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Example: return await sdk.notes.search({ query: \"sample\" })"
+        }
+      }
+    },
+    {
+      "id": "arguments-type",
+      "description": "A wrong type names its field.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {
+          "query": 1
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": "query",
+          "valid_options": null,
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Example: return await sdk.notes.search({ query: \"sample\" })"
+        }
+      }
+    },
+    {
+      "id": "arguments-enum",
+      "description": "An enum lists its values.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {
+          "query": "a",
+          "order": "newst"
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": "order",
+          "valid_options": [
+            "newest",
+            "oldest"
+          ],
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Example: return await sdk.notes.search({ query: \"sample\" })"
+        }
+      }
+    },
+    {
+      "id": "arguments-range",
+      "description": "A bound names its field.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": {
+          "query": "a",
+          "limit": 0
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": "limit",
+          "valid_options": null,
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Example: return await sdk.notes.search({ query: \"sample\" })"
+        }
+      }
+    },
+    {
+      "id": "arguments-not-object",
+      "description": "Arguments must be one object.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.search",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.notes.search",
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": "sdk.notes.search(input: { query: string; limit?: number /* int, 1..100, default 20 */; order?: \"newest\" | \"oldest\" }): Promise<{ items: string[] }>",
+          "hint": "Pass exactly one object argument."
+        }
+      }
+    },
+    {
+      "id": "arguments-unknown-symbol",
+      "description": "An unknown symbol is reported by the dispatcher.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "catalog-basic",
+        "symbol": "sdk.notes.find",
+        "args": {}
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_symbol",
+          "symbol": "sdk.notes.find",
+          "invalid_field": null,
+          "message": "sdk.notes.find is not part of this read-only SDK",
+          "valid_options": [
+            "sdk.notes.get",
+            "sdk.notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `sdk.notes.get`?"
+        }
+      }
+    },
+    {
+      "id": "arguments-nested-extra",
+      "description": "A nested unrecognized field has a path and no options.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": {
+          "root": "sdk",
+          "namespaces": {
+            "odd": {
+              "description": "Sample",
+              "methods": {
+                "get": {
+                  "summary": "Sample",
+                  "example": "return await sdk.odd.get({})",
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "filter": {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tag"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        },
+        "symbol": "sdk.odd.get",
+        "args": {
+          "filter": {
+            "tag": "a",
+            "tagz": "b"
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.odd.get",
+          "invalid_field": "filter.tagz",
+          "message": "Unrecognized input field",
+          "valid_options": null,
+          "expected_signature": "sdk.odd.get(input?: { filter?: { tag: string }; ids?: string[] }): Promise<unknown>",
+          "hint": "Remove the unrecognized field."
+        }
+      }
+    },
+    {
+      "id": "arguments-nested-missing",
+      "description": "A nested missing field has a path.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "arguments-nested-extra",
+        "symbol": "sdk.odd.get",
+        "args": {
+          "filter": {}
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.odd.get",
+          "invalid_field": "filter.tag",
+          "valid_options": null,
+          "expected_signature": "sdk.odd.get(input?: { filter?: { tag: string }; ids?: string[] }): Promise<unknown>",
+          "hint": "Example: return await sdk.odd.get({})"
+        }
+      }
+    },
+    {
+      "id": "arguments-array-item",
+      "description": "Array positions are part of the path.",
+      "operation": "codeact.arguments",
+      "input": {
+        "registry": "arguments-nested-extra",
+        "symbol": "sdk.odd.get",
+        "args": {
+          "ids": [
+            "a",
+            1
+          ]
+        }
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_argument",
+          "symbol": "sdk.odd.get",
+          "invalid_field": "ids.1",
+          "valid_options": null,
+          "expected_signature": "sdk.odd.get(input?: { filter?: { tag: string }; ids?: string[] }): Promise<unknown>",
+          "hint": "Example: return await sdk.odd.get({})"
+        }
+      }
+    },
+    {
+      "id": "program-valid",
+      "description": "A function body with top-level await and return.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const { items } = await sdk.notes.search({ query: \"a\" });\nreturn items.length;"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-types",
+      "description": "Erasable TypeScript is accepted.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const ids: string[] = ['a'];\ntype Id = string;\nreturn await Promise.all(ids.map((id: Id) => sdk.notes.get({ id })));"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-types-as-js",
+      "description": "TypeScript sent as JavaScript suggests the language.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "js",
+        "code": "const id: string = 'a';\nreturn id;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "syntax_error",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "This looks like TypeScript; set language to \"ts\"."
+        }
+      }
+    },
+    {
+      "id": "program-enum",
+      "description": "TypeScript that needs code generation is unsupported.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "enum Sample { A }\nreturn Sample.A;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unsupported_syntax",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Only erasable TypeScript is supported; avoid enum, namespace and parameter properties."
+        }
+      }
+    },
+    {
+      "id": "program-syntax",
+      "description": "A syntax error in either language.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return (1;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "syntax_error",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Send a function body: statements with top-level await and a final return."
+        }
+      }
+    },
+    {
+      "id": "program-syntax-js",
+      "description": "A JavaScript syntax error.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "js",
+        "code": "return (1;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "syntax_error",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Send a function body: statements with top-level await and a final return."
+        }
+      }
+    },
+    {
+      "id": "program-closes-wrapper",
+      "description": "A program cannot close the function that holds it.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "js",
+        "code": "return 1;\n}\nasync function other() {"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "syntax_error",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Send a function body: statements with top-level await and a final return."
+        }
+      }
+    },
+    {
+      "id": "program-unknown-method",
+      "description": "Unknown functions are found before execution.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return await sdk.notes.find({});"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_symbol",
+          "symbol": "sdk.notes.find",
+          "invalid_field": null,
+          "message": "sdk.notes.find is not part of this read-only SDK",
+          "valid_options": [
+            "sdk.notes.get",
+            "sdk.notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `sdk.notes.get`?"
+        }
+      }
+    },
+    {
+      "id": "program-unknown-namespace",
+      "description": "Unknown namespaces are found before execution.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return sdk.note;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_symbol",
+          "symbol": "sdk.note",
+          "invalid_field": null,
+          "message": "sdk.note is not part of this read-only SDK",
+          "valid_options": [
+            "sdk.notes",
+            "sdk.stats"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `sdk.notes`?"
+        }
+      }
+    },
+    {
+      "id": "program-optional-chain",
+      "description": "Optional chaining and white space do not hide a symbol.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return await sdk ?. notes\n  . find({});"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_symbol",
+          "symbol": "sdk.notes.find",
+          "invalid_field": null,
+          "message": "sdk.notes.find is not part of this read-only SDK",
+          "valid_options": [
+            "sdk.notes.get",
+            "sdk.notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `sdk.notes.get`?"
+        }
+      }
+    },
+    {
+      "id": "program-spread-call",
+      "description": "A spread does not hide a symbol.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return [...await sdk.notes.search({ query: 'a' }), ...sdk.notes.find()];"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "unknown_symbol",
+          "symbol": "sdk.notes.find",
+          "invalid_field": null,
+          "message": "sdk.notes.find is not part of this read-only SDK",
+          "valid_options": [
+            "sdk.notes.get",
+            "sdk.notes.search"
+          ],
+          "expected_signature": null,
+          "hint": "Did you mean `sdk.notes.get`?"
+        }
+      }
+    },
+    {
+      "id": "program-other-object",
+      "description": "Only the SDK root is checked.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const my = { sdk: { find: 1 } };\nreturn my.sdk.find;"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-literals",
+      "description": "Strings, templates, comments and regular expressions are not code.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "// fetch(1)\nconst a = 'process' + \"eval\" + `import ${1} require`; /* sdk.x.y */\nreturn [a, /fetch[(['\"`\\/]/.test(a)];"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-template-expression",
+      "description": "Template expressions are code.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return `a ${`b ${fetch('x')}`}`;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-division",
+      "description": "Division does not start a regular expression.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 4, g = 2;\nreturn a / g + (a) / fetch / 1;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-astral",
+      "description": "Text outside the BMP does not shift positions.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = '😀😀';\nreturn fetch(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-keyword-regex",
+      "description": "A regular expression may follow a keyword.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return /process/.test('a');"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-denies-import",
+      "description": "import is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = await import('a');\nreturn a;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "import",
+          "invalid_field": null,
+          "message": "import is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-denies-export",
+      "description": "export is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "export const a = 1;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "export",
+          "invalid_field": null,
+          "message": "export is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Return the result instead of exporting it."
+        }
+      }
+    },
+    {
+      "id": "program-denies-require",
+      "description": "require is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn require(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "require",
+          "invalid_field": null,
+          "message": "require is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-denies-process",
+      "description": "process is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn process(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "process",
+          "invalid_field": null,
+          "message": "process is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-denies-fetch",
+      "description": "fetch is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn fetch(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-denies-webassembly",
+      "description": "WebAssembly is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn WebAssembly(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "WebAssembly",
+          "invalid_field": null,
+          "message": "WebAssembly is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-denies-eval",
+      "description": "eval is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn eval(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "eval",
+          "invalid_field": null,
+          "message": "eval is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Dynamic code generation is disabled."
+        }
+      }
+    },
+    {
+      "id": "program-denies-function",
+      "description": "Function is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn Function(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "Function",
+          "invalid_field": null,
+          "message": "Function is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Dynamic code generation is disabled."
+        }
+      }
+    },
+    {
+      "id": "program-denies-globalthis",
+      "description": "globalThis is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn globalThis(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "globalThis",
+          "invalid_field": null,
+          "message": "globalThis is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Use local variables and the SDK root object."
+        }
+      }
+    },
+    {
+      "id": "program-denies-console",
+      "description": "console is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn console(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "console",
+          "invalid_field": null,
+          "message": "console is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Return the data you need; there is no console."
+        }
+      }
+    },
+    {
+      "id": "program-denies-settimeout",
+      "description": "setTimeout is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn setTimeout(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "setTimeout",
+          "invalid_field": null,
+          "message": "setTimeout is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Timers are not available; await SDK calls directly."
+        }
+      }
+    },
+    {
+      "id": "program-denies-setinterval",
+      "description": "setInterval is refused with a specific hint.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = 1;\nreturn setInterval(a);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "setInterval",
+          "invalid_field": null,
+          "message": "setInterval is not allowed (line 2)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Timers are not available; await SDK calls directly."
+        }
+      }
+    },
+    {
+      "id": "program-denies-constructor",
+      "description": "Constructor access is refused even as a property.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return ''.constructor;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "constructor",
+          "invalid_field": null,
+          "message": "constructor is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Prototype and constructor access is disabled."
+        }
+      }
+    },
+    {
+      "id": "program-denies-proto",
+      "description": "Prototype access is refused.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return ({}).__proto__;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "__proto__",
+          "invalid_field": null,
+          "message": "__proto__ is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Prototype and constructor access is disabled."
+        }
+      }
+    },
+    {
+      "id": "program-denies-escape",
+      "description": "Escaped identifiers are refused.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "js",
+        "code": "return f\\u0065tch('a');"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "Escaped identifier",
+          "invalid_field": null,
+          "message": "Escaped identifier is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Write identifiers without escapes."
+        }
+      }
+    },
+    {
+      "id": "program-denies-spread",
+      "description": "A spread is not property access.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return [...process];"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "process",
+          "invalid_field": null,
+          "message": "process is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-allows-property",
+      "description": "Denied names are allowed as properties and keys.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "const a = { process: 1, fetch: 2 };\nreturn a.process + a?.fetch;"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-forbidden-before-syntax",
+      "description": "A forbidden name is reported before a syntax error.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return fetch((;"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-comment-end",
+      "description": "Every ECMAScript line terminator ends a line comment.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "// note return fetch(1);"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "forbidden_syntax",
+          "symbol": "fetch",
+          "invalid_field": null,
+          "message": "fetch is not allowed (line 1)",
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Programs can only call the SDK; they have no module, host, network or file access."
+        }
+      }
+    },
+    {
+      "id": "program-nesting-limit",
+      "description": "Brackets may be nested 256 levels deep.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "js",
+        "code": "return ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));"
+      },
+      "expected": {
+        "ok": true
+      }
+    },
+    {
+      "id": "program-nesting-exceeded",
+      "description": "Deeper nesting is refused before parsing.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]];"
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "syntax_error",
+          "symbol": null,
+          "invalid_field": null,
+          "valid_options": null,
+          "expected_signature": null,
+          "hint": "Split it into simpler statements with intermediate variables."
+        }
+      }
+    },
+    {
+      "id": "program-nesting-literal",
+      "description": "Brackets in literals do not count.",
+      "operation": "codeact.program",
+      "input": {
+        "registry": "catalog-basic",
+        "language": "ts",
+        "code": "return '((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((';"
+      },
+      "expected": {
+        "ok": true
+      }
+    }
+  ]
+}

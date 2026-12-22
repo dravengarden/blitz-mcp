@@ -2,6 +2,7 @@
   "algorithm": "sha256",
   "canonicalization": "blitz-conformance-json-v1",
   "files": {
+    "codeact/vectors.json": "sha256:905f9ea09ddf8394f370742ff51f6a736bee46d76422d082aa7311b965f967cb",
     "discovery/vectors.json": "sha256:4b5df89b0accb6d3a0660ec5aa6180ff6a3197b80ed884b22462cf8afabd1cf5",
     "experimental-2027-03-30/vectors.json": "sha256:500e5d7e7da351fc0a5a02cac7d5f66d23f76a068956da449d7fa17d14c85a61",
     "mrtr/vectors.json": "sha256:dcdd79a9e7159f18d728067dcae14aa0b17550829131505b8de07eb824f00895",

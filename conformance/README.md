@@ -17,6 +17,7 @@ runtime-specific serialization.
 | `observability/` | W3C trace metadata and bounded-enum, data-minimized telemetry |
 | `ui/` | App HTML resources, resource CSP, URI binding and separate compact model summaries |
 | `security/` | OAuth metadata, resource audience and issuer binding, step-up scopes, stable CIMD, decoded DPoP structure and hash pinning |
+| `codeact/` | Error shape and text limits, catalog digest, signatures, help topics, argument refusals and program checks. TypeScript and Rust only |
 | `experimental-2027-03-30/` | Explicit opt-in negotiation, draft-03 CIMD and restored metadata, files, interceptors, events, variants and resource operations |
 
 ## Vector format and runners
@@ -112,6 +113,22 @@ standard MCP names and fields; the schema assertions select those objects.
   one subscription; variant selection is explicit or uses the first
   advertised variant; filesystem checks operate on revision preconditions,
   not a live filesystem.
+
+### CodeAct
+
+TypeScript and Rust implement CodeAct, so only they run this suite. Go and Python
+skip it, the offline checker validates its structure but not its outcomes, and the
+published vector count excludes it.
+
+- `registry` defines an SDK with JSON Schemas, or is the `id` of the case that
+  defines it. Expectations are complete, including the text that a model reads.
+- `message` is absent where a parser or a schema validator words it: for
+  `syntax_error`, `unsupported_syntax` and `invalid_argument`. Only `Unrecognized
+  input field` is fixed. If several arguments are invalid, an unrecognized field
+  is reported first; the order of others is not fixed.
+- Text lengths count Unicode code points. Names sort by code unit.
+- V8 also refuses invalid regular expressions and repeated declarations when it
+  compiles a program. A checker in another language may leave these to the runner.
 
 ## Canonical JSON and vector digests
 

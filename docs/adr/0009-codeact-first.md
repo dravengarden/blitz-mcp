@@ -32,6 +32,11 @@ MCP SDK, the overflow store and the default runner, and copied its source instea
   operator delegates and names. The library does not guess that path, since it
   would change the controllers of a cgroup that belongs to someone else. If the
   limits cannot be set, construction fails.
+- **Program checks.** Parsing TypeScript in the host is a risk of its own: nested
+  type arguments take exponential time, and deep nesting permanently breaks Node's
+  type stripper. TypeScript checks programs in a worker thread that it replaces
+  after three seconds or a crash. Rust cannot stop a thread, so its parser reads a
+  limited number of tokens. Both refuse more than 256 nested brackets.
 - **Tiers.** New modules start in TypeScript or Rust. Go and Python follow the
   shared conformance corpus. New draft-protocol work is paused.
 

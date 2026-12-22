@@ -59,6 +59,8 @@ def benchmark_sections() -> dict[str, str]:
     vectors = sum(
         len(json.loads(path.read_text(encoding="utf-8"))["vectors"])
         for path in (ROOT / "conformance").glob("*/vectors.json")
+        # The published number counts vectors that all four languages run.
+        if path.parent.name != "codeact"
     )
     return {
         "chart": "\n" + "\n".join(chart) + "\n",

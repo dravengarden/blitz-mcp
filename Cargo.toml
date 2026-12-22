@@ -11,6 +11,7 @@ members = [
     "crates/blitz-observability",
     "crates/blitz-ui",
     "crates/blitz-client",
+    "crates/blitz-codeact",
     "crates/blitz-mcp",
 ]
 
@@ -42,6 +43,12 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
 jsonschema = { version = "0.56.0", default-features = false }
 fluent-uri = "0.4.1"
+# The stripper that Node.js uses for `stripTypeScriptTypes`, and its parser. The
+# token source in blitz-codeact/src/budget.rs follows the parser's major version.
+swc_common = "28.0.0"
+swc_ecma_ast = "31.0.1"
+swc_ecma_parser = { version = "48.1.1", default-features = false, features = ["typescript", "stacker", "unstable"] }
+swc_ts_fast_strip = "62.0.0"
 percent-encoding = "2.3.2"
 base64 = "0.22.1"
 sha2 = "0.11.3"

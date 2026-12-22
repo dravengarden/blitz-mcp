@@ -145,6 +145,8 @@ def _digests() -> list[tuple[str, str]]:
     assert index["algorithm"] == "sha256"
     assert index["canonicalization"] == "blitz-conformance-json-v1"
     files = object_value(index["files"])
+    # CodeAct is implemented in TypeScript and Rust only.
+    del files["codeact/vectors.json"]
     assert set(files) == {f"{suite}/vectors.json" for suite in SUITES}
     return [(file, string(digest)) for file, digest in sorted(files.items())]
 

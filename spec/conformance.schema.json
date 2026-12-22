@@ -23,6 +23,7 @@
             "observability",
             "ui",
             "security",
+            "codeact",
             "experimental-2027-03-30"
           ]
         },
@@ -213,6 +214,10 @@
               "type": "string",
               "pattern": "^sha256:[0-9a-f]{64}$"
             },
+            "codeact/vectors.json": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
             "experimental-2027-03-30/vectors.json": {
               "type": "string",
               "pattern": "^sha256:[0-9a-f]{64}$"
@@ -227,6 +232,7 @@
             "observability/vectors.json",
             "ui/vectors.json",
             "security/vectors.json",
+            "codeact/vectors.json",
             "experimental-2027-03-30/vectors.json"
           ],
           "additionalProperties": false

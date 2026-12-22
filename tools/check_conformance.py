@@ -45,8 +45,23 @@ SUITES = (
     "observability",
     "ui",
     "security",
+    "codeact",
     EXPERIMENTAL_SUITE,
 )
+# Outcomes of these suites are checked by the SDKs that implement them, not here.
+CODEACT = "codeact"
+CODEACT_OPERATIONS = {"failure", "catalog", "help", "symbol", "arguments", "program"}
+FAILURE_KEYS = {
+    "code",
+    "symbol",
+    "invalid_field",
+    "message",
+    "valid_options",
+    "expected_signature",
+    "hint",
+}
+# Their wording belongs to a parser or a schema validator, so a vector omits it.
+UNWORDED_CODES = {"syntax_error", "unsupported_syntax", "invalid_argument"}
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_SKILL_FILES = 512
 MAX_SKILL_BYTES = 16 * 1024 * 1024
@@ -1118,6 +1133,41 @@ OPERATIONS = {
 }
 
 
+def check_codeact(case: JsonObject, vectors: list[JsonObject]) -> None:
+    """Check references and error shapes; TypeScript and Rust check the outcomes."""
+    operation = case["operation"].removeprefix(CODEACT + ".")
+    require(operation in CODEACT_OPERATIONS, "unknown CodeAct operation")
+    registry = case["input"].get("registry")
+    if isinstance(registry, str):
+        require(
+            any(
+                other["id"] == registry
+                and isinstance(other["input"].get("registry"), dict)
+                for other in vectors
+            ),
+            "unknown registry reference",
+        )
+    else:
+        require(
+            isinstance(registry, dict) != (operation == "failure"), "missing registry"
+        )
+    expected = case["expected"]
+    if operation in {"failure", "symbol"}:
+        error = expected
+    elif expected["ok"] or operation == "catalog":
+        return
+    else:
+        error = expected["error"]
+    missing = FAILURE_KEYS - set(error)
+    require(
+        set(error) <= FAILURE_KEYS
+        and (
+            not missing or missing == {"message"} and error["code"] in UNWORDED_CODES
+        ),
+        "incomplete CodeAct failure",
+    )
+
+
 def check_vectors(
     root: Path, catalog: SchemaCatalog
 ) -> tuple[JsonObject, dict[str, int]]:
@@ -1160,8 +1210,12 @@ def check_vectors(
                     require(
                         operation.startswith(suite + "."), "operation in wrong suite"
                     )
-                    require(operation in OPERATIONS, "unknown reference operation")
-                    actual = OPERATIONS[operation](case["input"], catalog)
+                    if suite == CODEACT:
+                        check_codeact(case, doc["vectors"])
+                        actual = case["expected"]
+                    else:
+                        require(operation in OPERATIONS, "unknown reference operation")
+                        actual = OPERATIONS[operation](case["input"], catalog)
                 require(
                     canonical_bytes(actual) == canonical_bytes(case["expected"]),
                     "expected outcome mismatch",
