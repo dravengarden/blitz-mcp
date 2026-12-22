@@ -1,6 +1,6 @@
 # ADR 0005: Stateless protocol on official SDKs
 
-Status: accepted for v2 ([plan D1–D4](../plan-v2-modern-mcp.md)).
+Status: accepted for v2 ([plan D1–D4](../archive/plan-v2-modern-mcp.md)).
 
 Supersedes [ADR 0002](0002-trusted-rust-core.md) and removes the v0.1
 program supervisor from the v2 architecture

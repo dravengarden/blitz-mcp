@@ -4,526 +4,180 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <meta id="meta-theme-color" name="theme-color" content="#080e1c" />
-  <title>Blitz MCP v2 — Composable Zero-Lock-In MCP 2026-07-28 Libraries</title>
-  <meta name="description" content="Composable Server and Client libraries for stateless MCP 2026-07-28 and opt-in experimental 2027-03-30, layered directly on the official TypeScript, Rust, Go, and Python MCP SDKs." />
+  <title>Blitz MCP: a large API through one small tool</title>
+  <meta name="description" content="Register typed functions once. Agents see one MCP tool, read the declarations they need, and run short programs next to your data. Open source, on the official MCP SDKs." />
+  <link rel="canonical" href="https://dravengarden.github.io/blitz-mcp/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem("blitz-theme");
-        var mode = saved === "dark" || saved === "light" ? saved : "system";
-        var resolved = mode === "system"
-          ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
-          : mode;
-        document.documentElement.dataset.theme = resolved;
-        document.documentElement.dataset.themeMode = mode;
-        var meta = document.getElementById("meta-theme-color");
-        if (meta) meta.setAttribute("content", resolved === "light" ? "#ffffff" : "#080e1c");
-      } catch (_) {
-        document.documentElement.dataset.theme = "dark";
-        document.documentElement.dataset.themeMode = "system";
-      }
-    })();
-  </script>
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://dravengarden.github.io/blitz-mcp/" />
+  <meta property="og:title" content="Give agents a large API through one small tool" />
+  <meta property="og:description" content="Typed functions, one MCP tool, and programs that run next to your data." />
+  <meta property="og:image" content="https://dravengarden.github.io/blitz-mcp/assets/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="stylesheet" href="styles.css" />
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="nav">
-    <div class="container nav-inner">
-      <a class="brand" href="#">
-        <img class="brand-mark brand-mark-dark" src="assets/logo-mark.svg" alt="Blitz MCP logo" width="32" height="32" />
-        <img class="brand-mark brand-mark-light" src="assets/logo-mark-light.svg" alt="Blitz MCP logo" width="32" height="32" />
-        <span>BLITZ</span>
-        <span class="brand-pill">MCP v2</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#protocol">Protocol</a>
-        <a href="#modules">Modules</a>
-        <a href="#quickstart">Quickstart</a>
-        <a href="#interop">Interop</a>
-        <a href="#examples">Examples</a>
-        <a href="#knowledge">Knowledge</a>
-        <a href="#sdks">SDKs</a>
-      </nav>
-      <div class="nav-actions">
-        <button id="theme-toggle" class="icon-btn" type="button" title="Theme: System" aria-label="Toggle color theme">System</button>
-        <a class="icon-btn" href="https://github.com/dravengarden/blitz-mcp" target="_blank" rel="noreferrer">GitHub ↗</a>
-      </div>
-    </div>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap top">
+    <a class="brand" href="./">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/logo-mark-light.svg" />
+        <img src="assets/logo-mark.svg" alt="" width="30" height="30" />
+      </picture>
+      Blitz MCP
+    </a>
+    <nav aria-label="Main">
+      <a href="#install">Install</a>
+      <a class="wide" href="#modules">Modules</a>
+      <a href="https://github.com/dravengarden/blitz-mcp/blob/main/docs/INDEX.md">Docs</a>
+      <a href="https://github.com/dravengarden/blitz-mcp">GitHub</a>
+    </nav>
   </header>
 
-  <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="container hero-inner">
-        <div class="hero-copy">
-          <div class="eyebrow">
-            <span class="dot"></span>
-            <span>v2.0 · Stateless MCP 2026-07-28 + Opt-In Experimental 2027-03-30</span>
-          </div>
-          <h1>
-            Composable MCP <span class="nowrap">2026-07-28</span>.<br />
-            <span class="accent">Zero forks. Zero lock-in.</span>
-          </h1>
-          <p class="lead">
-            Blitz MCP v2 layers 9+1 orthogonal Server and Client modules directly on the official TypeScript, Rust, Go, and Python MCP SDKs — pure stateless protocol, verified SEP-2640 Skills, overflow resources, durable Tasks, OAuth 2.1 security, and isolated 2027-03-30 previews.
-          </p>
-          <div class="hero-cta">
-            <a class="btn btn-primary" href="#quickstart">Quickstart</a>
-            <a class="btn btn-secondary" href="#modules">Explore 9+1 Modules</a>
-            <a class="btn btn-secondary" href="#interop">4×4 Interop Matrix</a>
-          </div>
-        </div>
+  <main id="main">
+    <section class="wrap hero">
+      <div>
+        <h1>Give agents a large API through one small tool</h1>
+        <p class="lead">Register typed functions once. The model sees one MCP tool, reads the declarations it needs, and sends a short program that runs next to your data. Only the answer enters its context.</p>
+        <p class="actions">
+          <a class="button" href="#try">Try it locally</a>
+          <a class="button quiet" href="https://github.com/dravengarden/blitz-mcp/blob/main/examples/codeact-quickstart/server.mjs">Read the server, 43 lines</a>
+        </p>
+      </div>
+      <ol class="demo" aria-label="One exchange between a model and the example server">
+        <li>
+          <h2>The model asks what exists</h2>
+          <pre data-code>{ "help": "orders" }</pre>
+          <pre class="reply" data-code>declare namespace shop.orders {
+  /** List orders, oldest first */
+  function list(input?: {
+    region?: "north" | "south" | "west"
+  }): Promise&lt;{ cents: number; id: number;
+                region: string }[]&gt;;
+}</pre>
+        </li>
+        <li>
+          <h2>It sends a program</h2>
+          <pre data-code>const totals: Record&lt;string, number&gt; = {};
+for (const { region, cents } of await shop.orders.list())
+  totals[region] = (totals[region] ?? 0) + cents;
+return totals;</pre>
+        </li>
+        <li>
+          <h2>It reads 45 bytes, not 20,227</h2>
+          <pre class="reply" data-code>{"north":241271,"south":240250,"west":239529}</pre>
+        </li>
+      </ol>
+    </section>
 
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-val">9 + 1</div>
-            <div class="stat-lbl">Orthogonal modules (+ opt-in 2027-03-30)</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val">4 × 4</div>
-            <div class="stat-lbl">Cross-language client × server interop</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val">220</div>
-            <div class="stat-lbl">Shared conformance vectors (9 suites)</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-val">0 Forks</div>
-            <div class="stat-lbl">Official TS · Rust · Go · Python SDKs</div>
-          </div>
+    <section class="band">
+      <div class="wrap split">
+        <div>
+          <h2>Mistakes come back as corrections</h2>
+          <p>Arguments are checked against your Zod schema before the handler runs. The model gets the wrong field, the valid ones and the signature, so the next attempt can succeed. Stack traces and internal messages never reach it.</p>
+        </div>
+        <pre class="reply" data-code>{
+  "code": "invalid_argument",
+  "symbol": "shop.orders.list",
+  "invalid_field": "regoin",
+  "valid_options": ["region"],
+  "hint": "Did you mean `region`?"
+}</pre>
+      </div>
+    </section>
+
+    <section class="wrap split">
+      <div>
+        <h2>What it saves</h2>
+        <p>Bytes of context for the same two-call report over a 14-tool catalog, presented in five ways.</p>
+        <p class="note">This is a <a href="https://github.com/dravengarden/blitz-mcp/blob/main/benchmarks/README.md">deterministic model</a> with synthetic data. It does not measure tokens or accuracy with a real model. Tool search comes close here. CodeAct gains most when results are large or a task needs several calls.</p>
+      </div>
+      <div class="chart" role="group" aria-label="Context bytes by presentation"><!-- evidence:chart -->
+<div class="bar"><span>One tool per function</span><i style="width:100.0%"></i><b>8,885</b></div>
+<div class="bar"><span>Programmatic tool calling in the client</span><i style="width:96.6%"></i><b>8,579</b></div>
+<div class="bar"><span>Skills over MCP</span><i style="width:32.3%"></i><b>2,867</b></div>
+<div class="bar"><span>Tool search in the client</span><i style="width:23.2%"></i><b>2,061</b></div>
+<div class="bar bar-main"><span>CodeAct</span><i style="width:18.4%"></i><b>1,633</b></div>
+<!-- /evidence:chart --></div>
+    </section>
+
+    <section class="band" id="try">
+      <div class="wrap split">
+        <div>
+          <h2>Try it locally</h2>
+          <p>You need Git and <a href="https://nixos.org/download/">Nix</a> with flakes. The script builds the package, starts the server above and plays the model’s part. It uses no API key.</p>
+        </div>
+        <div class="command">
+          <pre id="try-code">git clone https://github.com/dravengarden/blitz-mcp
+cd blitz-mcp
+nix develop -c examples/codeact-quickstart/smoke.sh</pre>
+          <button type="button" data-copy="try-code" hidden>Copy</button>
         </div>
       </div>
     </section>
 
-    <!-- Protocol & Boundary -->
-    <section id="protocol">
-      <div class="container">
-        <div class="section-kicker">Protocol &amp; Architecture</div>
-        <h2>Pure stateless <span class="nowrap">2026-07-28</span> baseline, isolated <span class="nowrap">2027-03-30</span> preview</h2>
-        <p class="section-sub">
-          Default builds target the released stateless MCP 2026-07-28 specification exclusively — zero legacy handshake or session fallback, and zero proprietary tool names. Draft 2027-03-30 features stay behind explicit opt-in entrypoints.
-        </p>
-
-        <div class="compare-grid">
-          <div class="compare-card highlight">
-            <div class="compare-head">
-              <strong>Stable Default · MCP 2026-07-28</strong>
-              <span class="tag tag-good">Default Baseline</span>
-            </div>
-            <ul class="check-list">
-              <li><span class="check-icon">[✓]</span><span>Stateless <code>server/discover</code>, SEP-2127 Server Cards, AI Catalog, and Registry <code>server.json</code> — zero <code>initialize</code> or <code>Mcp-Session-Id</code> session state.</span></li>
-              <li><span class="check-icon">[✓]</span><span>Streamable HTTP routing mirrors (<code>Mcp-Method</code>, <code>Mcp-Name</code>, <code>Mcp-Protocol-Version</code>) and strict STDIO transport support.</span></li>
-              <li><span class="check-icon">[✓]</span><span>Official extensions negotiated explicitly per request: SEP-2640 Skills, SEP-2549 caching, <code>subscriptions/listen</code>, MRTR, SEP-2663 Tasks, SEP-414 tracing, and MCP Apps UI.</span></li>
-              <li><span class="check-icon">[✓]</span><span>Layers cleanly on official SDK objects without forking transports or imposing a custom wire catalog.</span></li>
-            </ul>
-          </div>
-
-          <div class="compare-card preview-card">
-            <div class="compare-head">
-              <strong>Opt-In Boundary · Experimental 2027-03-30</strong>
-              <span class="tag tag-exp">Explicit Opt-In</span>
-            </div>
-            <ul class="check-list">
-              <li><span class="check-icon check-exp">[+]</span><span>Draft extensions: <code>io.modelcontextprotocol/files</code> (<code>upload_required</code>), <code>interceptors</code> (SEP-2624), <code>events</code> (SEP-3415), <code>variants</code> (SEP-2053), and <code>filesystems</code>.</span></li>
-              <li><span class="check-icon check-exp">[+]</span><span>Draft updates: CIMD <code>draft-03</code> compliance and restored optional <code>_meta</code> on sampling, elicit, and roots payloads.</span></li>
-              <li><span class="check-icon check-exp">[+]</span><span>Never imported or advertised by default entrypoints — requires explicit peer negotiation and preview gate activation.</span></li>
-            </ul>
-            <div class="entrypoint-grid">
-              <div class="entrypoint-item"><span>TypeScript</span><code>blitz-mcp/experimental/2027-03-30</code></div>
-              <div class="entrypoint-item"><span>Rust</span><code>feature = "experimental-2027-03-30"</code></div>
-              <div class="entrypoint-item"><span>Go</span><code>.../sdk/go/experimental/v20270330</code></div>
-              <div class="entrypoint-item"><span>Python</span><code>blitz_mcp.experimental.v2027_03_30</code></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="arch-card">
-          <svg viewBox="0 0 980 245" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Blitz MCP v2 composable server and client architecture diagram">
-            <defs>
-              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" class="arch-arrow"/>
-              </marker>
-            </defs>
-
-            <!-- Client column -->
-            <rect x="12" y="24" width="228" height="196" rx="14" class="arch-box arch-stroke-ice" stroke-width="1.6"/>
-            <text x="126" y="52" text-anchor="middle" class="arch-title" font-size="14" font-weight="700" font-family="ui-sans-serif, sans-serif">Composable Client</text>
-            <text x="126" y="70" text-anchor="middle" class="arch-ice" font-size="11" font-family="ui-monospace, monospace">Official MCP Client SDK</text>
-            <rect x="28" y="84" width="196" height="28" rx="7" class="arch-sub"/>
-            <text x="126" y="102" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">discover · cache · lockfile</text>
-            <rect x="28" y="120" width="196" height="28" rx="7" class="arch-sub"/>
-            <text x="126" y="138" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">verified skills · resource_link</text>
-            <rect x="28" y="156" width="196" height="28" rx="7" class="arch-sub"/>
-            <text x="126" y="174" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">MRTR · tasks poll · trace</text>
-            <text x="126" y="206" text-anchor="middle" class="arch-ice" font-size="10" font-family="ui-monospace, monospace">TS · Rust · Go · Python</text>
-
-            <!-- Wire column -->
-            <rect x="290" y="54" width="184" height="136" rx="14" class="arch-dashed arch-stroke-amber" stroke-dasharray="5 4" stroke-width="1.6"/>
-            <text x="382" y="82" text-anchor="middle" class="arch-amber" font-size="12" font-weight="700" font-family="ui-monospace, monospace">MCP 2026-07-28</text>
-            <text x="382" y="102" text-anchor="middle" class="arch-title" font-size="11.5" font-family="ui-sans-serif, sans-serif">Stateless Wire</text>
-            <text x="382" y="124" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">Streamable HTTP / STDIO</text>
-            <text x="382" y="142" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">Mcp-Method · Mcp-Name</text>
-            <text x="382" y="160" text-anchor="middle" class="arch-muted" font-size="10.5" font-family="ui-monospace, monospace">SEP-414 W3C _meta</text>
-            <text x="382" y="178" text-anchor="middle" class="arch-green" font-size="10" font-family="ui-monospace, monospace">No Session Handshake</text>
-
-            <!-- Server column -->
-            <rect x="524" y="16" width="444" height="212" rx="14" class="arch-box arch-stroke-green" stroke-width="1.6"/>
-            <text x="746" y="42" text-anchor="middle" class="arch-title" font-size="14" font-weight="700" font-family="ui-sans-serif, sans-serif">Your Server on Official MCP SDK</text>
-            <text x="746" y="60" text-anchor="middle" class="arch-green" font-size="11" font-family="ui-monospace, monospace">@modelcontextprotocol/server · rmcp · go-sdk · mcp</text>
-
-            <!-- 8 server modules inside -->
-            <rect x="542" y="74" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="590" y="96" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">skills</text>
-            <rect x="646" y="74" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="694" y="96" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">resources</text>
-            <rect x="750" y="74" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="798" y="96" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">discovery</text>
-            <rect x="854" y="74" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="902" y="96" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">mrtr</text>
-
-            <rect x="542" y="118" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="590" y="140" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">tasks</text>
-            <rect x="646" y="118" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="694" y="140" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">security</text>
-            <rect x="750" y="118" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="798" y="140" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">observability</text>
-            <rect x="854" y="118" width="96" height="36" rx="7" class="arch-sub"/>
-            <text x="902" y="140" text-anchor="middle" class="arch-title" font-size="11" font-family="ui-monospace, monospace">ui</text>
-
-            <!-- Experimental opt-in strip -->
-            <rect x="542" y="166" width="408" height="46" rx="9" class="arch-prog" stroke-dasharray="4 3" stroke-width="1.3"/>
-            <text x="746" y="185" text-anchor="middle" class="arch-amber" font-size="11" font-weight="700" font-family="ui-monospace, monospace">Opt-In: experimental/2027-03-30</text>
-            <text x="746" y="202" text-anchor="middle" class="arch-prog-sub" font-size="10" font-family="ui-monospace, monospace">files · interceptors · events · variants · filesystems · CIMD draft-03</text>
-
-            <!-- Connectors -->
-            <line x1="242" y1="122" x2="286" y2="122" class="arch-line" stroke-width="1.8" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-            <line x1="476" y1="122" x2="520" y2="122" class="arch-line" stroke-width="1.8" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-          </svg>
-        </div>
-      </div>
+    <section class="wrap" id="install">
+      <h2>Install</h2>
+      <p>CodeAct is in the TypeScript package. The other modules are available in all four languages.</p>
+      <dl class="install">
+        <div><dt>TypeScript</dt><dd class="command"><pre id="i-ts">npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.0/blitz-mcp-2.0.0.tgz zod@4.6.7</pre><button type="button" data-copy="i-ts" hidden>Copy</button></dd></div>
+        <div><dt>Rust</dt><dd class="command"><pre id="i-rs">cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.0.0</pre><button type="button" data-copy="i-rs" hidden>Copy</button></dd></div>
+        <div><dt>Go</dt><dd class="command"><pre id="i-go">go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0</pre><button type="button" data-copy="i-go" hidden>Copy</button></dd></div>
+        <div><dt>Python</dt><dd class="command"><pre id="i-py">pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.0/blitz_mcp-2.0.0-py3-none-any.whl</pre><button type="button" data-copy="i-py" hidden>Copy</button></dd></div>
+      </dl>
+      <p class="note">Blitz is not on npm, crates.io or PyPI yet. Do not install a <code>blitz-mcp</code> package from there.</p>
     </section>
 
-    <!-- 9+1 Modules Explorer -->
-    <section id="modules">
-      <div class="container">
-        <div class="section-kicker">9 + 1 Orthogonal Modules</div>
-        <h2>Compose only what your MCP server or client needs</h2>
-        <p class="section-sub">
-          Nine independent stable modules for MCP 2026-07-28 plus one explicitly isolated preview module for draft 2027-03-30 — each verified against shared JSON Schemas and cross-language conformance vectors.
-        </p>
-
-        <div class="modules-layout">
-          <div id="module-list" class="module-list" role="tablist" aria-label="Blitz MCP v2 modules"></div>
-          <div id="module-detail" class="module-detail" role="tabpanel"></div>
-        </div>
-      </div>
+    <section class="wrap" id="modules">
+      <h2>Add only what your server needs</h2>
+      <p>Each module works alone and extends the official MCP SDK of its language, without a fork.</p>
+      <dl class="modules">
+        <div><dt>Large results</dt><dd><code>resources</code> stores a big result and returns a link the model can follow. <code>skills</code> serves verified instructions on demand.</dd></div>
+        <div><dt>Long work and people</dt><dd><code>tasks</code> survive a restart. <code>mrtr</code> asks the user for input without a session. <code>ui</code> shows them a page while the model gets a summary.</dd></div>
+        <div><dt>Safety and operations</dt><dd><code>security</code> checks OAuth audiences and pins catalogs by digest. <code>observability</code> exports traces without payloads. <code>discovery</code> keeps tool lists stable for prompt caches.</dd></div>
+        <div><dt>Clients</dt><dd><code>client</code> connects, caches, and follows links, tasks and subscriptions.</dd></div>
+      </dl>
     </section>
 
-    <!-- 4-Language Quickstart -->
-    <section id="quickstart">
-      <div class="container">
-        <div class="section-kicker">Quickstart</div>
-        <h2>Idiomatic composition across four languages</h2>
-        <p class="section-sub">
-          Every language layers directly on its official MCP SDK with pinned dependencies, strict typing, and full access to underlying SDK objects.
-        </p>
-
-        <div class="code-shell">
-          <div class="code-bar">
-            <div class="tab-group" role="tablist" aria-label="Quickstart language">
-              <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-lang="ts">TypeScript</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-lang="rust">Rust</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-lang="go">Go</button>
-              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-lang="python">Python</button>
-            </div>
-            <button id="copy-code-btn" class="copy-btn" type="button">Copy</button>
-          </div>
-          <div id="code-install" class="install-line"></div>
-          <pre id="code-body" class="code-body"></pre>
+    <section class="band">
+      <div class="wrap split">
+        <div>
+          <h2>Tested across languages</h2>
+          <p><!-- evidence:http -->16 of 16<!-- /evidence:http --> client and server pairs pass over HTTP and <!-- evidence:stdio -->13 of 16<!-- /evidence:stdio --> over stdio. The Go client can only start its own stdio server. Two HTTP pairs skip one check because of missing headers in the upstream SDKs.</p>
+          <p>All four languages also run the same <!-- evidence:vectors -->220<!-- /evidence:vectors --> conformance vectors. CI fails if this table differs from the test report.</p>
         </div>
-      </div>
-    </section>
-
-    <!-- 4x4 Interop Matrix & Conformance -->
-    <section id="interop">
-      <div class="container">
-        <div class="section-kicker">4×4 Cross-Language Interop &amp; Conformance</div>
-        <h2>Every client verified against every server</h2>
-        <p class="section-sub">
-          The automated interop harness (<code>tools/run_interop_matrix.py</code>) tests all 16 TypeScript, Rust, Go, and Python client × server pairings over live loopback HTTP and STDIO, alongside official <code>modelcontextprotocol/conformance</code> checks and 220 shared spec vectors.
-        </p>
-
-        <div class="matrix-shell">
-          <div class="matrix-header">
-            <div>
-              <strong>4×4 Client × Server Matrix</strong>
-              <span class="matrix-sub">Select any cell to inspect verified wire operations</span>
-            </div>
-            <span class="tag tag-good">16 / 16 Pairings · HTTP + STDIO</span>
-          </div>
-          <div class="matrix-wrap">
-            <table class="interop-table" aria-label="4 by 4 cross-language interoperability matrix">
-              <thead>
-                <tr>
-                  <th scope="col">Client \ Server</th>
-                  <th scope="col">TypeScript Server</th>
-                  <th scope="col">Rust Server</th>
-                  <th scope="col">Go Server</th>
-                  <th scope="col">Python Server</th>
-                </tr>
-              </thead>
-              <tbody id="interop-matrix-body"></tbody>
-            </table>
-          </div>
-          <div id="interop-detail" class="interop-detail" aria-live="polite"></div>
-        </div>
-
-        <div class="cards-grid interop-cards">
-          <div class="info-card">
-            <div class="info-meta">conformance/digests.json</div>
-            <h3>220 Shared Spec Vectors</h3>
-            <p>
-              9 suites validated offline against Draft 2020-12 JSON Schemas: 161 stable <code>2026-07-28</code> vectors (<code>skills</code> 35, <code>resources</code> 30, <code>discovery</code> 27, <code>tasks</code> 20, <code>security</code> 18, <code>mrtr</code> 15, <code>ui</code> 9, <code>observability</code> 7) plus 59 opt-in <code>experimental-2027-03-30</code> vectors.
-            </p>
-          </div>
-          <div class="info-card">
-            <div class="info-meta">tools/run_official_conformance.py</div>
-            <h3>Official MCP Conformance</h3>
-            <p>
-              Integrates upstream <code>modelcontextprotocol/conformance</code> alongside Blitz's cross-language interop CLI contract: <code>server/discover</code>, deterministic <code>tools/list</code>, verified <code>skills</code>, <code>overflow</code> links, MRTR, durable Tasks, and MCP Apps UI.
-            </p>
-          </div>
-          <div class="info-card">
-            <div class="info-meta">benchmarks/run.py</div>
-            <h3>0-Token Deterministic Benchmarks</h3>
-            <p>
-              Measures canonical UTF-8 JSON bytes and a reproducible 4-byte/token model across five presentation arms (Flat tools, Client tool search, Client PTC, Skills over MCP, Optional CodeAct) using synthetic fixtures with zero paid LLM calls.
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4 Runnable Reference Examples -->
-    <section id="examples">
-      <div class="container">
-        <div class="section-kicker">Reference Integrations</div>
-        <h2>Four runnable v2 examples</h2>
-        <p class="section-sub">
-          Standalone applications composing Blitz MCP v2 modules with official SDKs over stateless MCP 2026-07-28 HTTP. Every example ships pinned lockfiles, a Registry <code>server.json</code> template, strict lint/typecheck gates, and a zero-key local smoke test.
-        </p>
-
-        <div class="examples-grid">
-          <a class="doc-card example-card" href="https://github.com/dravengarden/blitz-mcp/tree/main/examples/ts-edge-skills-resources" target="_blank" rel="noreferrer">
-            <div>
-              <div class="example-head">
-                <span class="lang-badge lang-ts">TypeScript</span>
-                <span class="example-path">examples/ts-edge-skills-resources/</span>
-              </div>
-              <h3>Edge Skills &amp; Resources</h3>
-              <p>Regional service bulletins built on a stateless Web Fetch handler with immutable embedded Skills, RFC 6570 URI templates, SEP-2549 cache hints, Server Card, AI Catalog, and a Worker deployment template.</p>
-            </div>
-            <span class="doc-link">Browse example →</span>
-          </a>
-
-          <a class="doc-card example-card" href="https://github.com/dravengarden/blitz-mcp/tree/main/examples/rust-ops-mrtr-tasks" target="_blank" rel="noreferrer">
-            <div>
-              <div class="example-head">
-                <span class="lang-badge lang-rust">Rust</span>
-                <span class="example-path">examples/rust-ops-mrtr-tasks/</span>
-              </div>
-              <h3>Operations MRTR &amp; Durable Tasks</h3>
-              <p>Reviewed staging changes and data reports combining embedded Skills, Tower automatic overflow middleware to <code>resource_link</code>, MRTR Form Mode elicitation, restart-persistent SQLite Tasks, and W3C trace context.</p>
-            </div>
-            <span class="doc-link">Browse example →</span>
-          </a>
-
-          <a class="doc-card example-card" href="https://github.com/dravengarden/blitz-mcp/tree/main/examples/go-gateway-registry" target="_blank" rel="noreferrer">
-            <div>
-              <div class="example-head">
-                <span class="lang-badge lang-go">Go</span>
-                <span class="example-path">examples/go-gateway-registry/</span>
-              </div>
-              <h3>Gateway &amp; Registry</h3>
-              <p>Live synthetic inventory service using <code>embed.FS</code> Skills, verified <code>Mcp-Method</code>/<code>Mcp-Name</code> routing mirrors, bounded rate-limit lanes, correlated <code>subscriptions/listen</code> notifications, Server Card, and Registry manifest.</p>
-            </div>
-            <span class="doc-link">Browse example →</span>
-          </a>
-
-          <a class="doc-card example-card" href="https://github.com/dravengarden/blitz-mcp/tree/main/examples/python-apps-a2a" target="_blank" rel="noreferrer">
-            <div>
-              <div class="example-head">
-                <span class="lang-badge lang-py">Python</span>
-                <span class="example-path">examples/python-apps-a2a/</span>
-              </div>
-              <h3>MCP Apps &amp; A2A Delegation</h3>
-              <p>Human report and review delegation pairing dual-track MCP Apps HTML/CSP with compact model summaries, independent MCP and A2A task identities, and opt-in draft <code>2027-03-30</code> files and interceptors.</p>
-            </div>
-            <span class="doc-link">Browse example →</span>
-          </a>
-        </div>
-
-        <div class="cmd-strip">
-          <div class="cmd-label">Verify all four examples locally (zero API keys)</div>
-          <code class="cmd-code"><span class="tok-prompt">$ </span>nix develop --no-update-lock-file -c bash examples/verify.sh</code>
-        </div>
-      </div>
-    </section>
-
-    <!-- 8-Chapter Knowledge Base & 6 SEP-2640 Skills -->
-    <section id="knowledge">
-      <div class="container">
-        <div class="section-kicker">Knowledge Base &amp; Agent Skills</div>
-        <h2>8-chapter engineering spine &amp; 6 SEP-2640 skills</h2>
-        <p class="section-sub">
-          An evidence-disciplined, book-ready knowledge base (<code>knowledge/</code> + <code>book/OUTLINE.md</code>) paired with six self-hosted Agent Skills (<code>skills/</code>) compliant with SEP-2640 (<code>io.modelcontextprotocol/skills</code>).
-        </p>
-
-        <div class="chapters-grid">
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 01</div>
-            <h3>Stateless MCP 2026-07-28 &amp; Edge Scalability</h3>
-            <p>Eliminating sticky sessions, horizontal scaling across edge workers, and deterministic per-request negotiation.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 02</div>
-            <h3>Skills over MCP (SEP-2640)</h3>
-            <p>Progressive workflow disclosure, canonical raw-byte SHA-256 manifests, tenant filtering, and digest-bound approval invalidation.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 03</div>
-            <h3>Resources, Overflow &amp; Subscriptions</h3>
-            <p>RFC 6570 URI templates, automatic large-output spill to <code>resource_link</code>, SEP-2549 caching, and filtered <code>subscriptions/listen</code>.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 04</div>
-            <h3>Discovery, Registry &amp; Prompt-Cache Economics</h3>
-            <p>SEP-2127 Server Cards, <code>ai-catalog.json</code>, Registry <code>server.json</code>, lexicographic tool ordering, and schema byte budgets.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 05</div>
-            <h3>Stateless MRTR, Tasks &amp; MCP Apps</h3>
-            <p>Signed continuation tokens for human-in-the-loop elicitation, cooperative durable Tasks, and dual-track HTML/CSP UI resources.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 06</div>
-            <h3>Supply-Chain Security &amp; OAuth 2.1</h3>
-            <p>SHA-256 lockfile pinning over tools/cards/skills, RFC 8707 audience checks, RFC 9207 issuers, CIMD, DPoP, and CI auditors.</p>
-          </div>
-          <div class="chapter-card">
-            <div class="chapter-num">Chapter 07</div>
-            <h3>Observability, Conformance &amp; Tradeoffs</h3>
-            <p>SEP-414 W3C trace propagation, bounded-enum telemetry, 4×4 interop testing, and multi-paradigm presentation tradeoffs.</p>
-          </div>
-          <div class="chapter-card chapter-exp">
-            <div class="chapter-num">Chapter 08 · Frontier 2027-03-30</div>
-            <h3>Files, Interceptors, Events &amp; Variants</h3>
-            <p>Out-of-band <code>upload_required</code> transfers, SEP-2624 interceptors, SEP-3415 event streams, and SEP-2053 negotiated variants.</p>
-          </div>
-        </div>
-
-        <div class="skills-callout">
-          <div class="skills-copy">
-            <div class="section-kicker">Self-Hosted SEP-2640 Skills</div>
-            <h3>6 verified Agent Skills in <code>skills/</code></h3>
-            <p>
-              Blitz dogfoods its own SEP-2640 implementation: six self-hosted <code>SKILL.md</code> bundles validated offline via <code>tools/check_conformance.py --skills-dir skills/</code> for YAML frontmatter compliance, safe relative paths, and canonical raw-byte SHA-256 manifests.
-            </p>
-          </div>
-          <div class="skills-actions">
-            <a class="btn btn-secondary" href="https://github.com/dravengarden/blitz-mcp/blob/main/book/OUTLINE.md" target="_blank" rel="noreferrer">Book Outline ↗</a>
-            <a class="btn btn-secondary" href="https://github.com/dravengarden/blitz-mcp/tree/main/knowledge" target="_blank" rel="noreferrer">Knowledge Base ↗</a>
-            <a class="btn btn-secondary" href="https://github.com/dravengarden/blitz-mcp/tree/main/skills" target="_blank" rel="noreferrer">Browse 6 Skills ↗</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Official SDK Foundations & v0.1 Lineage -->
-    <section id="sdks">
-      <div class="container">
-        <div class="section-kicker">Packages &amp; Quality Gates</div>
-        <h2>Official SDK foundations across all four ecosystems</h2>
-        <p class="section-sub">
-          Every language pins exact upstream SDK versions with committed lockfiles and runs strict formatting, linting, typing, and conformance gates inside the repository's pinned Nix development shell.
-        </p>
-
-        <div class="threat-table-wrap">
+        <div class="scroll" tabindex="0" role="region" aria-label="Interoperability results">
           <table>
-            <thead>
-              <tr>
-                <th>Language</th>
-                <th>Package &amp; Path</th>
-                <th>Official SDK Foundation</th>
-                <th>Toolchain &amp; Quality Bar</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>TypeScript</strong></td>
-                <td><a class="table-link" href="https://github.com/dravengarden/blitz-mcp/tree/main/packages/ts" target="_blank" rel="noreferrer"><code>blitz-mcp</code></a> (<code>packages/ts</code>)</td>
-                <td><code>@modelcontextprotocol/server@2.4.0</code> + <code>client@2.4.0</code> + <code>zod@4.6.7</code></td>
-                <td>Node 24+, <code>tsgo</code> strict + <code>isolatedDeclarations</code>, zero <code>any</code>, tree-shakeable ESM subpaths, <code>oxlint</code>, <code>oxfmt</code></td>
-              </tr>
-              <tr>
-                <td><strong>Rust</strong></td>
-                <td><a class="table-link" href="https://github.com/dravengarden/blitz-mcp/tree/main/crates/blitz-mcp" target="_blank" rel="noreferrer"><code>blitz-mcp</code></a> (11 crates in <code>crates/</code>)</td>
-                <td><code>rmcp = "3.12.1"</code> + <code>schemars</code> (2020-12) + <code>tower</code></td>
-                <td>Rust 2024, <code>#![forbid(unsafe_code)]</code>, <code>#![deny(missing_docs)]</code>, <code>clippy::pedantic</code>, feature-gated facade</td>
-              </tr>
-              <tr>
-                <td><strong>Go</strong></td>
-                <td><a class="table-link" href="https://github.com/dravengarden/blitz-mcp/tree/main/sdk/go" target="_blank" rel="noreferrer"><code>.../blitz-mcp/sdk/go</code></a> (<code>sdk/go</code>)</td>
-                <td><code>github.com/modelcontextprotocol/go-sdk@v1.9.0</code></td>
-                <td>Go 1.25+, idiomatic generics, native <code>fs.FS</code>/<code>embed.FS</code>, <code>go vet</code>, <code>go test -race</code>, strict <code>golangci-lint</code></td>
-              </tr>
-              <tr>
-                <td><strong>Python</strong></td>
-                <td><a class="table-link" href="https://github.com/dravengarden/blitz-mcp/tree/main/packages/python" target="_blank" rel="noreferrer"><code>blitz-mcp</code></a> (<code>packages/python</code>)</td>
-                <td><code>mcp==2.3.0</code> + <code>pydantic==2.14.4</code> + <code>anyio==4.16.0</code></td>
-                <td>Python 3.12+, async-first, <code>py.typed</code>, zero public <code>Any</code>, strict <code>basedpyright</code>, <code>ruff</code>, <code>pytest</code></td>
-              </tr>
-            </tbody>
+            <thead><tr><th scope="col">Client ↓ Server →</th><th scope="col">TypeScript</th><th scope="col">Rust</th><th scope="col">Go</th><th scope="col">Python</th></tr></thead>
+            <tbody><!-- evidence:matrix -->
+<tr><th scope="row">TypeScript</th><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td class=partial>HTTP 8/9<br>stdio ✓</td></tr>
+<tr><th scope="row">Rust</th><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td class=partial>HTTP 8/9<br>stdio ✓</td></tr>
+<tr><th scope="row">Go</th><td class=partial>HTTP 9/9<br>stdio —</td><td class=partial>HTTP 9/9<br>stdio —</td><td>HTTP 9/9<br>stdio ✓</td><td class=partial>HTTP 9/9<br>stdio —</td></tr>
+<tr><th scope="row">Python</th><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td><td>HTTP 9/9<br>stdio ✓</td></tr>
+<!-- /evidence:matrix --></tbody>
           </table>
         </div>
-
-        <div class="archive-callout">
-          <div>
-            <strong>Looking for v0.1 Sandboxed CodeAct?</strong>
-            <p>
-              The historical v0.1 implementation (4-tool <code>status</code>/<code>read</code>/<code>execute</code>/<code>receipt</code> surface and sandboxed CodeAct runtime) is preserved unchanged on branch <code>release/v0.1</code> and tag <code>v0.1.1</code> for pinned consumers. Blitz MCP v2 moves forward as pure composable MCP <code>2026-07-28</code> libraries with zero proprietary tool surface.
-            </p>
-          </div>
-          <div class="archive-links">
-            <a class="btn btn-secondary" href="https://github.com/dravengarden/blitz-mcp/tree/release/v0.1" target="_blank" rel="noreferrer">Branch release/v0.1 ↗</a>
-            <a class="btn btn-secondary" href="https://github.com/dravengarden/blitz-mcp/releases/tag/v0.1.1" target="_blank" rel="noreferrer">Tag v0.1.1 ↗</a>
-          </div>
-        </div>
       </div>
+    </section>
+
+    <section class="wrap">
+      <h2>Know the limits</h2>
+      <ul class="limits">
+        <li><strong>Clients must support MCP 2026-07-28.</strong> There is no fallback to the older handshake.</li>
+        <li><strong>Programs only read.</strong> Expose a write as an ordinary tool with its own authorization.</li>
+        <li><strong>The default runner is not a sandbox for hostile code.</strong> On Linux, one option adds bubblewrap to remove network and host file access. It does not limit memory. <a href="https://github.com/dravengarden/blitz-mcp/blob/main/docs/adr/0008-opt-in-codeact-and-broker.md">Read the containment decision.</a></li>
+      </ul>
     </section>
   </main>
 
-  <footer>
-    <div class="container footer-inner">
-      <div class="brand">
-        <img class="brand-mark brand-mark-dark footer-mark" src="assets/logo-mark.svg" alt="" width="24" height="24" />
-        <img class="brand-mark brand-mark-light footer-mark" src="assets/logo-mark-light.svg" alt="" width="24" height="24" />
-        <span>Blitz MCP v2</span>
-        <span class="footer-license">· Apache License 2.0</span>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/dravengarden/blitz-mcp" target="_blank" rel="noreferrer">GitHub</a>
-        <a href="https://github.com/dravengarden/blitz-mcp/blob/main/docs/plan-v2-modern-mcp.md" target="_blank" rel="noreferrer">v2 Plan</a>
-        <a href="https://github.com/dravengarden/blitz-mcp/tree/main/conformance" target="_blank" rel="noreferrer">Conformance</a>
-        <a href="https://github.com/dravengarden/blitz-mcp/tree/main/examples" target="_blank" rel="noreferrer">Examples</a>
-        <a href="https://github.com/dravengarden/blitz-mcp/tree/release/v0.1" target="_blank" rel="noreferrer">v0.1 Archive</a>
-        <a href="https://github.com/dravengarden/blitz-mcp/blob/main/LICENSE" target="_blank" rel="noreferrer">License</a>
-      </div>
-    </div>
+  <footer class="wrap">
+    <span>Apache License 2.0</span>
+    <a href="https://github.com/dravengarden/blitz-mcp/tree/main/examples">Examples</a>
+    <a href="https://github.com/dravengarden/blitz-mcp/blob/main/knowledge/INDEX.md">Knowledge base</a>
+    <a href="https://github.com/dravengarden/blitz-mcp/tree/release/v0.1">v0.1 archive</a>
   </footer>
-
-  <script src="app.js"></script>
 </body>
 </html>

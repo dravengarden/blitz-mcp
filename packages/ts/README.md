@@ -1,6 +1,7 @@
 # blitz-mcp — TypeScript
 
-Composable server and client building blocks for **stateless MCP 2026-07-28**.
+Give agents a large API through one small MCP tool with [CodeAct](#codeact), and
+compose it with server and client modules for **stateless MCP 2026-07-28**.
 Blitz uses the official MCP Server and Client SDKs (both pinned to 2.4.0) and
 Zod v4. It does not define a mandatory application tool surface, perform a
 compatibility handshake, create MCP sessions, or fork the SDK. Node.js 24+
@@ -99,7 +100,9 @@ not proof of runtime capabilities.
 | `blitz-mcp/ui`                      | MCP Apps resource registration, explicit CSP and separate model summaries                                                                  |
 | `blitz-mcp/security`                | OAuth 2.1 resource server middleware, DPoP/CIMD/token-exchange checks, lockfile pinning and a static metadata/schema auditor               |
 | `blitz-mcp/client`                  | Pinned SDK client, discovery, cache-aware SDK requests, lazy resource links and subscription consumption                                   |
-| `blitz-mcp/codeact`                 | **Opt-in.** Typed read-only SDK registry, on-demand declarations, program validation, pluggable runner and bounded results                 |
+| `blitz-mcp/codeact`                 | CodeAct over MCP: one tool with a typed read-only SDK, on-demand declarations, overflow, a default runner and a bwrap sandbox              |
+| `blitz-mcp/codeact/core`            | The same engine without the MCP SDK, storage or a runner, for hosts that supply their own                                                  |
+| `blitz-mcp/stdio`                   | Strict stdio server and client for local use                                                                                               |
 | `blitz-mcp/broker`                  | **Opt-in.** Content-addressed static discovery, operator read/write classification, scoped visibility and idle process reaping             |
 | `blitz-mcp/experimental/2027-03-30` | **Explicitly opted-in draft projections**, not a released protocol implementation                                                          |
 
@@ -296,7 +299,7 @@ and `lintStrictSchema` return sorted, deterministic findings for CI
 consistency with declared behavior, hidden characters, instruction
 injection markers and secret-like values.
 
-### CodeAct (opt-in)
+### CodeAct
 
 One small tool gives a model a typed SDK and lets it fetch, filter and combine
 data in one program, instead of listing every function as a tool.
@@ -349,17 +352,31 @@ are reported without their message.
 Only read methods can be registered, so a program has no write binding to
 call. Blitz cannot prove that a handler is free of side effects; that remains
 the author's responsibility. The deadline, SDK call limit and result limit are
-enforced outside the runner. Use overflow mode `inline_bounded` behind a broker
+enforced outside the runner. One instance runs `maxConcurrent` programs (8) and
+queues `maxQueued` more (32); further requests fail with `busy`. Create it once,
+outside the server factory, or the limit does not apply. A queued request waits
+for at most its own `timeout_ms`.
+
+A result carries the data in `structuredContent` and again as JSON text, for
+clients that read only `content`. Set `textContent: false` if none do. Use overflow mode `inline_bounded` behind a broker
 that stores large results itself.
 
 `SubprocessRunner`, the default, starts a Node process per program with an
 empty environment, no file or process permission, no string code generation and
 a realm containing only ECMAScript built-ins and the SDK. **It is not a
 sandbox for hostile code**: Node's permission model does not make that claim and
-does not cover the network on Node 24. For untrusted programs use its `wrap`
-option to start the same child under an OS sandbox such as bwrap with seccomp
-and cgroup limits, or implement `CodeActRunner` over workerd. The static checks
-are for quick feedback only.
+does not cover the network on Node 24. On Linux, add bubblewrap:
+
+```ts
+const runner = new SubprocessRunner({ wrap: bwrapSandbox({ bwrapPath: "/usr/bin/bwrap" }) });
+```
+
+This removes network and host file access. It adds no seccomp filter and no memory
+or CPU limit, so start the server in a limited cgroup as well. For programs from an
+adversary, implement `CodeActRunner` over workerd or a VM.
+
+A host with its own transport and storage can use `CodeActEngine` from
+`blitz-mcp/codeact/core`. It needs only Zod and always takes an explicit runner.
 
 TypeScript stripping uses Node's `module.stripTypeScriptTypes`, which prints one
 `ExperimentalWarning` to stderr per process.

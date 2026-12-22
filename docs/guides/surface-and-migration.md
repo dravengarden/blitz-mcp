@@ -17,13 +17,13 @@ is a provider subset, not every valid MCP schema.
 
 | Workload | Candidate presentation |
 | --- | --- |
+| Large read API, or several calls with large intermediate data | [CodeAct](../../packages/ts/README.md#codeact): one tool, typed read-only SDK, program runs beside the data. Needs a runner suited to who writes the programs; see [ADR 0008](../adr/0008-opt-in-codeact-and-broker.md) |
 | Few predictable typed operations | Flat direct MCP tools |
 | Large catalog and a client with demonstrated loading | Native client tool search/deferred descriptors |
 | Fan-out and large intermediate data | Native client programmatic tool calling, if supported, with strict structured outputs and the same scope |
 | Repeated instruction workflows | Verified SEP-2640 Skills; lazy entrypoint/references |
 | Large optional data | Bounded resources, overflow links and slices |
 | Human interaction or long work | MRTR or negotiated Tasks and optional Apps |
-| Independently secured read-only CodeAct engine | Opt-in `blitz-mcp/codeact` subpath paired with an external OS/V8 sandbox (`bwrap`/`seccomp` or `workerd`; see [ADR 0008](../adr/0008-opt-in-codeact-and-broker.md)); not part of the default v2 core |
 
 There is no universal tool-count threshold. Compare equal operations,
 permissions, backend outcomes and presentation costs. The deterministic
@@ -46,7 +46,7 @@ semantics are not current v2 contracts.
 | Legacy or dual-era initialization/session binding | Stateless `server/discover`, per-request version/capabilities | No `initialize`, `Mcp-Session-Id`, persistent legacy HTTP+SSE or fallback |
 | Custom manifest, generated API and revisioned help | Ordered typed `tools/list`, Skills, resources and public discovery documents | Standard methods and content manifests; no proprietary help renderer |
 | Mandatory read/execute/status/receipt surface, direct shortcuts | Application-specific typed tools | No forced runner, dispatch names or historical presets |
-| Sandbox runtime, supervisor and thin SDK sidecars | Independent server/client libraries on official SDKs | No built-in program execution or sidecar contract |
+| Sandbox runtime, supervisor and thin SDK sidecars | Independent server/client libraries on official SDKs | Read-only programs are available from `blitz-mcp/codeact`; no sidecar contract |
 | Scoped writes with staged transaction/receipt semantics | Application-specific effects; MRTR for human input, Tasks for durable work | No implicit equivalent transaction or exactly-once guarantee |
 | SDK document or large inline payload | Verified skill references or bounded resource links | File approval and read/TTL scope verified independently |
 | Connection-oriented cache or notifications | SEP-2549 result caching and `subscriptions/listen` | Explicit full authorization context, acknowledgment, correlation and reconnect invalidation |

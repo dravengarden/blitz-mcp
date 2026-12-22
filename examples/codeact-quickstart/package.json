@@ -1,0 +1,16 @@
+{
+  "name": "blitz-codeact-quickstart",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node client.mjs"
+  },
+  "dependencies": {
+    "blitz-mcp": "file:../../packages/ts",
+    "zod": "4.6.7"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

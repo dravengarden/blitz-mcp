@@ -1,6 +1,6 @@
 # MCP v2 reference integrations
 
-These four standalone servers compose the public Blitz MCP libraries with the
+These standalone servers compose the public Blitz MCP libraries with the
 official language SDKs. Each exposes real MCP **2026-07-28** stateless HTTP and
 has a local client smoke test. There is no mandatory proprietary tool catalog,
 initialization handshake, persistent MCP session, live model call, or cloud
@@ -8,6 +8,7 @@ credential.
 
 | Example | Application | Composition highlights |
 | --- | --- | --- |
+| [CodeAct quickstart](codeact-quickstart/) | Order totals through one tool | Read-only SDK, on-demand help, program execution and self-correcting errors over stdio |
 | [TypeScript edge](ts-edge-skills-resources/) | Regional service bulletins | Web Fetch handler, immutable embedded Skills, RFC 6570 templates, SEP-2549 caches, Server Card, AI Catalog, Worker deployment template |
 | [Rust operations](rust-ops-mrtr-tasks/) | Reviewed staging changes and data reports | Embedded Skills, Tower overflow to `resource_link`, MRTR Form Mode, SQLite Tasks, W3C trace context |
 | [Go gateway](go-gateway-registry/) | Live synthetic inventory | `embed.FS` Skills, verified routing mirrors, bounded rate-limit lanes, correlated `subscriptions/listen` notifications, Server Card and Registry |
@@ -17,7 +18,7 @@ The examples use the local SDK source trees (npm file dependency, Cargo path
 dependency, Go module replacement, uv path source). Dependency pins and locks
 are committed. Build and test using the pinned repository Nix environment.
 
-## Verify all four
+## Verify all
 
 From the repository root:
 

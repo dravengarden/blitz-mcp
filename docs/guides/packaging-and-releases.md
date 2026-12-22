@@ -1,117 +1,47 @@
 # Packaging and releases
 
-Blitz MCP v2 is developed from one source tree with exact SDK/dependency
-pins and shared protocol/behavior contracts. The package coordinates
-below describe the source; registry publication is a separate release
-decision. Do not assume v2 has already been uploaded or use an unpinned
-registry install as a substitute for the v2 source.
+## Packages
 
-## Source packages and pins
+| Ecosystem | Source | Version | Available from |
+| --- | --- | --- | --- |
+| npm | [packages/ts](../../packages/ts/README.md) | 2.0.0 | Tarball on the GitHub Release |
+| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.0.0 | Git tag `v2.0.0` |
+| Python | [packages/python](../../packages/python/README.md) | 2.0.0 | Wheel on the GitHub Release |
+| Go | [sdk/go](../../sdk/go/README.md) | 0.2.0 | Go module proxy, tag `sdk/go/v0.2.0` |
 
-| Ecosystem | Package source | Supported toolchain / SDK |
-| --- | --- | --- |
-| Rust / crates.io | [crates/blitz-mcp](../../crates/blitz-mcp/README.md) facade, eleven workspace crates in lockstep at 2.0.0 | Rust 1.99.1 / edition 2024, rmcp 3.12.1; `Cargo.lock` |
-| npm | [packages/ts](../../packages/ts/README.md), `blitz-mcp` 2.0.0, ESM subpaths | Node 24+, official server/client 2.4.0, Zod 4.6.7; `package-lock.json` |
-| PyPI | [packages/python](../../packages/python/README.md), `blitz-mcp` 2.0.0 (`blitz_mcp`) | Python 3.12+, mcp 2.3.0, typed async modules; `uv.lock` |
-| Go modules | [sdk/go](../../sdk/go/README.md), `github.com/dravengarden/blitz-mcp/sdk/go` | Go 1.25+, go-sdk v1.9.0; `go.mod`, `go.sum` |
-| Nix | Repository development shell | Pinned `flake.lock`; no historical sandbox binary bundle |
+The [README](../../README.md#install) has the commands. No package is on npm,
+crates.io or PyPI yet.
 
-Use local source dependencies for development as the four
-[example projects](../../examples/README.md) do: npm file, Cargo
-path, Go module replacement and uv path source. When publishing,
-preserve appropriate exact package/SDK versions and update locks in a
-reviewed change. Rust independent crates can be consumed without
-all facade features. TypeScript subpaths and Python/Go domain packages
-allow selective composition, not a mandatory runtime.
+The Go module stays on major version 0. Version 2 would need a `/v2` module path,
+and the Go SDK does not promise that stability yet.
 
-The Go module currently declares a path without a `/v2` suffix.
-Before a stable major-version registry release, explicitly resolve
-Go's semantic import versioning/module-path and submodule tag scheme
-and test downstream resolution. Do not prescribe an untested
-`@v2.0.0` fetch for that path.
+Dependencies on the official MCP SDKs are exact. Releases target MCP 2026-07-28;
+draft 2027-03-30 code ships only behind its opt-in entrypoints.
 
-## Release and preview policy
+## Release
 
-Released builds target MCP 2026-07-28 only. The `v2` branch is the
-integration branch in the approved [plan](../plan-v2-modern-mcp.md);
-the intended default release follows final integrated verification.
-The draft rollout channel is `next` with explicit preview opt-in.
-The local v2 source includes gated experimental projections, but
-no default entrypoint depends on or advertises them. The SDK
-entrypoints and flags are listed in
-[Chapter 8](../../knowledge/frontier-2027-03-30.md).
-A release of projection code does not declare the proposal finalized.
+1. Set the same version in `packages/ts/package.json`, `Cargo.toml` and
+   `packages/python/pyproject.toml`, and refresh their lockfiles.
+2. Update the versions in the README, the website and the table above.
+3. Merge with CI green. Tag `vX.Y.Z`, and `sdk/go/v0.Y.Z` for Go. Push the tags.
 
-The immutable [v0.1.1 tag](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)
-and [release/v0.1 branch](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
-preserve existing consumers and their docs. Do not update or reuse
-historical tags for this incompatible architecture.
+The [release workflow](../../.github/workflows/release.yml) repeats CI on the tag,
+compares versions, and creates a GitHub Release with the npm tarball, the Python
+distributions and `SHA256SUMS`. Never move or reuse a tag.
 
-## Local pre-release checks
+## Publish to a registry
 
-From the repository root:
+This cannot be undone, so it is a manual run of the same workflow on the tag:
 
 ```sh
-nix develop --no-update-lock-file -c python3 tools/check_conformance.py --skills-dir skills/
-nix develop --no-update-lock-file -c python3 tools/check_knowledge.py
-nix develop --no-update-lock-file -c python3 -m unittest discover -s conformance -v
-nix develop --no-update-lock-file -c python3 -m unittest discover -s benchmarks -v
-nix develop --no-update-lock-file -c python3 -m unittest discover -s tools -p 'test_*.py' -v
-nix develop --no-update-lock-file -c python3 -m unittest discover -s eval -v
-nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py
-nix develop --no-update-lock-file -c python3 tools/run_interop_matrix.py --preview
-nix develop --no-update-lock-file -c bash examples/verify.sh
-nix flake check --no-build --no-update-lock-file
+gh workflow run release.yml --ref v2.0.0 -f registry=npm
 ```
 
-Follow the native SDK README gates as well:
+| Registry | Needs |
+| --- | --- |
+| `npm` | Secret `NPM_TOKEN` in the `npm` environment |
+| `crates.io` | Secret `CARGO_REGISTRY_TOKEN` in the `crates-io` environment |
+| `pypi` | A trusted publisher for this repository, `release.yml` and the `pypi` environment |
 
-- [Rust](../../crates/blitz-mcp/README.md): format, pedantic Clippy,
-  workspace all-feature tests and the facade without default features.
-- [TypeScript](../../packages/ts/README.md): npm ci, build, tsgo
-  strict typecheck, Oxlint/Oxfmt, unit/live tests and npm pack dry run.
-- [Go](../../sdk/go/README.md): formatting, module verification,
-  vet, race tests, lint.
-- [Python](../../packages/python/README.md): uv sync locked,
-  Ruff checks/format, strict basedpyright and pytest.
-
-Check package contents: public API declarations/types, readmes/license,
-intended schemas/assets and no private data, credentials, local logs
-or unintended build artifacts. Resolve and test the intended published
-artifact with the target consumer and a matching pinned SDK. Distinguish
-the reference checker, actual language behavior and live interop.
-Use the [official referee wrapper](../../tools/README.md#official-conformance-referee)
-for selected upstream scenarios; a dry run or a green local subset
-alone is not official certification.
-
-## Publication readiness
-
-The current development CI is [.github/workflows/ci.yml](../../.github/workflows/ci.yml).
-The historical tag-triggered
-[release workflow](../../.github/workflows/release.yml) still references
-v0.1 tools/crates and legacy toolchain assumptions in the v2 integration
-source. It is **not** a verified v2 publication pipeline. Update and
-test that automation separately before issuing v2 tags; do not run a
-legacy publisher against this tree.
-
-A coordinated release requires, in addition to the above checks:
-
-1. Confirm the final pinned protocol, SDKs, version metadata, native
-   package contents and preview isolation. Record exact verification
-   results and supported/unsupported coverage.
-2. Validate Rust publication in dependency order (protocol, independent
-   domains, client, facade), npm ESM declarations/subpath packaging,
-   Python wheel/sdist with `py.typed`, and the resolved Go major
-   version/path/tags. Check lockfiles and registry package names.
-3. Align release automation with the v2 toolchain and package topology.
-   Review reproducibility, provenance and registry authorization
-   configuration. Do not publish example deployment placeholders or
-   historical static sandbox binaries.
-4. Obtain the release maintainer's explicit merge/push/publish decision
-   after the integrated gate. Publication credentials and registry
-   settings belong outside public docs/source; no login or publishing
-   is needed for local verification.
-
-No paid live-model comparison is a v2 release gate. Any future empirical
-performance claim must satisfy the separate evidence policy in
-[knowledge](../../knowledge/INDEX.md).
+The run fails without them. Give each environment a required reviewer. After the first
+publication, change the install commands and remove the warning in the README.

@@ -1,6 +1,6 @@
 # ADR 0007: Released default, isolated preview and evidence gates
 
-Status: accepted for v2 ([plan D2, D5 and final gate](../plan-v2-modern-mcp.md)).
+Status: accepted for v2 ([plan D2, D5 and final gate](../archive/plan-v2-modern-mcp.md)).
 Refines [ADR 0003](0003-version-policy.md).
 
 ## Context

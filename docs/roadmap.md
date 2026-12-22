@@ -19,26 +19,18 @@
   gate changes. No paid live inference or raw production data belongs
   in this release cycle.
 
-## Implementation and gates
+## Now
 
-This is the scope of the [approved v2 integration plan](plan-v2-modern-mcp.md).
-Source/fixture availability is not a substitute for a test report on
-the exact integrated revision.
+1. Publish 2.0.0 to npm and crates.io; see
+   [packaging and releases](guides/packaging-and-releases.md).
+2. A stronger CodeAct runner than `bwrapSandbox`, with seccomp and cgroup limits.
+3. CodeAct in Rust, after its error shape, help and catalog digest have shared
+   conformance vectors.
 
-| Plan wave | Source deliverable | Verification / next gate |
-| --- | --- | --- |
-| 1 — Foundations | Pinned four-language Nix shell, stable/draft schemas, conformance vectors | Local checker, digest and isolation tests; nix flake check |
-| 2 — Core libraries | Independent skills, resources, discovery, MRTR, tasks, security integration, observability, UI and client adapters | Strict native builds, lint/typecheck and tests in each language |
-| 3 — Security, verification and examples | Auth/lockfile/static audit modules, deterministic byte/replay harness, 4×4 interop, official referee wrapper, four reference integrations | Native security suites, matrix and examples; retain supported-coverage notes |
-| 4 — Knowledge, Skills, docs and site | Eight book chapters, six self-hosted workflows and modern guides; separate website refresh | Knowledge/Skills validators, source/link hygiene, website checks |
-| 5 — Integrated gate | Combined source on the v2 integration branch | Run all native gates, shared checks, interop and smokes on the merged revision before requesting a release decision |
+TypeScript and Rust are the primary SDKs. Go and Python follow the shared
+conformance corpus. New 2027-03-30 draft work is paused until the draft is final.
 
-## Release readiness and future work
-
-The current [packaging guide](guides/packaging-and-releases.md) identifies
-publication readiness work separately from library behavior. Do not
-publish example Registry placeholders or infer registry availability
-from package metadata. Existing v0.1 tags and clients remain untouched.
+## Later
 
 Keep explicit limits visible: current interop has documented stdio
 and named-method coverage, some alternate-result adapters compensate
@@ -53,7 +45,3 @@ reviewed client capability evidence. Promote only scoped claims under
 the [knowledge evidence policy](../knowledge/INDEX.md); an authored
 byte benchmark or a dry-run referee is not powered empirical evidence.
 Any actual live study requires a separate preregistration and approval.
-
-The final integrated verification and an explicit release-maintainer
-decision precede merge/push/publication; this roadmap schedules no
-live model studies, credentials or publishing actions.

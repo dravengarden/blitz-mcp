@@ -1,14 +1,12 @@
-# Blitz MCP v2 documentation
+# Blitz MCP documentation
 
-Composable server and client libraries for released **MCP 2026-07-28**
-with separately opted-in **2027-03-30** projections. The documentation
-describes the current source and its tested profile, not a claim that
-every upstream protocol feature or client is supported.
+Give agents a large API through one small MCP tool, on composable libraries for
+stateless **MCP 2026-07-28**.
 
 ## Start here
 
-1. [Quickstart](guides/quickstart.md) — Pinned Nix shell, SDK build and
-   local integration in TypeScript, Rust, Go or Python.
+1. [Quickstart](guides/quickstart.md) — a CodeAct server first, then
+   integration in TypeScript, Rust, Go or Python.
 2. [Architecture](guides/architecture.md) — Stateless discovery, official
    SDK boundaries, orthogonal modules and explicit state ownership.
 3. [Surface design and v0.1 migration](guides/surface-and-migration.md) —
@@ -65,20 +63,8 @@ limitations. There is no mandatory Rust sidecar for other languages.
 
 ## Decisions and roadmap
 
-- [Architecture decision records](adr/README.md) — including
-  [ADR 0008](adr/0008-opt-in-codeact-and-broker.md) for the opt-in
-  `blitz-mcp/codeact` and `blitz-mcp/broker` TypeScript modules.
+- [Architecture decision records](adr/README.md). Start with
+  [0009: CodeAct first](adr/0009-codeact-first.md) and
+  [0008: containment and the broker](adr/0008-opt-in-codeact-and-broker.md).
 - [Roadmap and version policy](roadmap.md).
-- [Approved v2 execution plan](plan-v2-modern-mcp.md) — the architectural
-  intent and wave ownership; not a substitute for the actual SDK
-  coverage and test reports.
-
-## Historical v0.1 archive
-
-The previous CodeAct sandbox/sidecar, custom manifest, writes/receipts and
-mixed-era MCP protocol are **not** part of v2. See the complete
-[v0.1 docs on release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1/docs)
-and the archived [v0.1.1 tag](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1).
-Old documentation locations in this tree are archive pointers where
-appropriate; do not use historical paths or native experiment commands
-for v2.
+- [Archive](archive/README.md) — earlier plans and v0.1 pointers.

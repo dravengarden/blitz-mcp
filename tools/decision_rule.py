@@ -1,4 +1,4 @@
-"""Reference P0 go/no-go decision rule (docs/spike/p0-preregistration.md).
+"""Reference P0 go/no-go decision rule (docs/archive/p0-preregistration.md).
 
 Inputs are already-computed confidence intervals; this module only encodes the
 preregistered ordering so it can be tested against decision vectors before

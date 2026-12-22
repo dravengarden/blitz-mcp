@@ -18,6 +18,7 @@ export type CodeActErrorCode =
   | "result_too_large"
   | "overflow_unavailable"
   | "aborted"
+  | "busy"
   | "runner_error";
 
 /**

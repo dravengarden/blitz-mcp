@@ -1,6 +1,6 @@
 # ADR 0006: Explicit state, integrity and application authority
 
-Status: accepted for v2 ([plan D4](../plan-v2-modern-mcp.md)).
+Status: accepted for v2 ([plan D4](../archive/plan-v2-modern-mcp.md)).
 Supersedes [ADR 0001](0001-read-path-first.md) for the v2 wire surface.
 
 ## Context

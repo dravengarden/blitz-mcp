@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 
 python3 validate_registry.py
 
+printf '\n=== CodeAct quickstart ===\n'
+./codeact-quickstart/smoke.sh
+
 printf '\n=== TypeScript edge ===\n'
 (
   cd ts-edge-skills-resources
@@ -46,4 +49,4 @@ printf '\n=== Python Apps and A2A ===\n'
   ./smoke.sh
 )
 
-printf '\nAll four example gates passed.\n'
+printf '\nAll example gates passed.\n'

@@ -1,6 +1,7 @@
 /**
- * Opt-in CodeAct: a typed read-only SDK, on-demand declarations and a pluggable
- * program runner. Nothing here is loaded by the default `blitz-mcp` entrypoint.
+ * CodeAct over MCP: one small tool that gives a model a typed read-only SDK.
+ * Adds tool registration, overflow and a default runner to `blitz-mcp/codeact/core`.
+ * Opt-in: the default `blitz-mcp` entrypoint does not load it.
  */
 import { z } from "zod";
 import type {
@@ -10,63 +11,25 @@ import type {
   ServerContext,
 } from "@modelcontextprotocol/server";
 import { spillToolResult, type OverflowStore } from "../resources.js";
-import { canonicalJson, utf8Length, type JsonValue, type Sha256Digest } from "../types.js";
+import { canonicalJson } from "../types.js";
+import {
+  CodeActEngine,
+  type CodeActCall,
+  type CodeActLimits,
+  type CodeActRequest,
+  type CodeActRunner,
+  type NamespaceRegistry,
+} from "./core.js";
 import { failure, type CodeActFailure } from "./errors.js";
-import { help, type HelpResult } from "./help.js";
-import { prepareProgram } from "./program.js";
-import type { InvokeResult, NamespaceRegistry } from "./registry.js";
-import type { CodeActRunner, RunnerResult } from "./runner.js";
 import { SubprocessRunner } from "./subprocess.js";
 
-export {
-  CodeActError,
-  codeActFailureSchema,
-  type CodeActErrorCode,
-  type CodeActFailure,
-} from "./errors.js";
-export { help, type HelpDocument, type HelpResult } from "./help.js";
-export { PROGRAM_FILENAME, wrapProgram } from "./wrap.js";
-export {
-  prepareProgram,
-  type PreparedProgram,
-  type ProgramLanguage,
-  type ProgramSource,
-  type ProgramSymbols,
-} from "./program.js";
-export {
-  NamespaceRegistry,
-  readMethod,
-  type CallContext,
-  type InvokeResult,
-  type NamespaceDefinition,
-  type ReadMethod,
-  type ReadMethodDefinition,
-  type RegistryOptions,
-} from "./registry.js";
-export type { CodeActRunner, RunnerRequest, RunnerResult } from "./runner.js";
+export * from "./core.js";
+export { bwrapSandbox, type BwrapOptions } from "./bwrap.js";
 export {
   SubprocessRunner,
   type RunnerCommand,
   type SubprocessRunnerOptions,
 } from "./subprocess.js";
-
-export interface CodeActLimits {
-  /** Used when a request omits `timeout_ms`. */
-  readonly defaultTimeoutMs: number;
-  readonly maxTimeoutMs: number;
-  readonly maxCodeBytes: number;
-  /** Maximum SDK calls per program; exceeding it ends the program. */
-  readonly maxCalls: number;
-  /** Hard limit on the returned JSON in either overflow mode. */
-  readonly maxResultBytes: number;
-}
-export const DEFAULT_CODEACT_LIMITS: CodeActLimits = Object.freeze({
-  defaultTimeoutMs: 10_000,
-  maxTimeoutMs: 60_000,
-  maxCodeBytes: 64 * 1024,
-  maxCalls: 16,
-  maxResultBytes: 1024 * 1024,
-});
 
 export type CodeActOverflow =
   | {
@@ -82,25 +45,16 @@ export type CodeActOverflow =
 export interface CodeActOptions<C> {
   readonly registry: NamespaceRegistry<C>;
   readonly overflow: CodeActOverflow;
+  /** Default: {@link SubprocessRunner}, which does not contain hostile code. */
   readonly runner?: CodeActRunner;
   readonly limits?: Partial<CodeActLimits>;
+  /**
+   * Repeat a successful structured result as JSON text, as MCP recommends, for
+   * clients that read only `content`. Default true. Disable it only when every
+   * client reads `structuredContent`, to avoid sending the data twice.
+   */
+  readonly textContent?: boolean;
 }
-export interface CodeActRequest {
-  readonly help?: string | undefined;
-  readonly code?: string | undefined;
-  readonly language?: "ts" | "js" | undefined;
-  readonly timeout_ms?: number | undefined;
-}
-export interface CodeActCall<C> {
-  readonly context: C;
-  /** Authorization context that owns a spilled result. */
-  readonly principal: string;
-  readonly signal?: AbortSignal | undefined;
-}
-export type CodeActOutcome =
-  | { readonly ok: true; readonly value: JsonValue }
-  | { readonly ok: false; readonly error: CodeActFailure };
-
 /** Deliberately small tool input; SDK documentation is fetched on demand via `help`. */
 export const codeActInputSchema: z.ZodObject<{
   help: z.ZodOptional<z.ZodString>;
@@ -114,16 +68,6 @@ export const codeActInputSchema: z.ZodObject<{
   timeout_ms: z.number().optional(),
 });
 
-function checkLimits(limits: CodeActLimits): CodeActLimits {
-  if (
-    Object.values(limits).some((value) => !Number.isSafeInteger(value) || value < 1) ||
-    limits.maxTimeoutMs > 2 ** 31 - 1 ||
-    limits.defaultTimeoutMs > limits.maxTimeoutMs
-  )
-    throw new RangeError("Invalid CodeAct limits");
-  return Object.freeze(limits);
-}
-
 export function failureResult(error: CodeActFailure): CallToolResult {
   return {
     content: [{ type: "text", text: canonicalJson(error) }],
@@ -132,18 +76,19 @@ export function failureResult(error: CodeActFailure): CallToolResult {
   };
 }
 
-/** Transport-independent CodeAct service. Share one instance across stateless requests. */
-export class CodeAct<C = undefined> {
-  readonly registry: NamespaceRegistry<C>;
-  readonly limits: CodeActLimits;
-  readonly #runner: CodeActRunner;
+/** The complete tool. Share one instance across stateless requests. */
+export class CodeAct<C = undefined> extends CodeActEngine<C> {
   readonly #overflow: CodeActOverflow;
+  readonly #textContent: boolean;
 
   constructor(options: CodeActOptions<C>) {
-    this.registry = options.registry;
-    this.limits = checkLimits({ ...DEFAULT_CODEACT_LIMITS, ...options.limits });
-    this.#runner = options.runner ?? new SubprocessRunner();
+    super({
+      registry: options.registry,
+      runner: options.runner ?? new SubprocessRunner(),
+      ...(options.limits !== undefined ? { limits: options.limits } : {}),
+    });
     this.#overflow = options.overflow;
+    this.#textContent = options.textContent ?? true;
     if (
       options.overflow.mode === "resource_link" &&
       (!Number.isSafeInteger(options.overflow.inlineBytes) ||
@@ -152,153 +97,6 @@ export class CodeAct<C = undefined> {
         options.overflow.ttlMs < 1)
     )
       throw new RangeError("Invalid CodeAct overflow policy");
-  }
-
-  get catalogDigest(): Sha256Digest {
-    return this.registry.catalogDigest;
-  }
-  help(query?: string): HelpResult {
-    return help(this.registry, query);
-  }
-
-  /** Validate and run one program, without result projection. */
-  async run(
-    request: Pick<CodeActRequest, "code" | "language" | "timeout_ms">,
-    call: Pick<CodeActCall<C>, "context" | "signal">,
-  ): Promise<CodeActOutcome> {
-    const limits = this.limits;
-    const fail = (error: CodeActFailure): CodeActOutcome => ({ ok: false, error });
-    const code = request.code ?? "";
-    if (!code.trim())
-      return fail(failure("invalid_request", "code is empty", { invalid_field: "code" }));
-    if (utf8Length(code) > limits.maxCodeBytes)
-      return fail(
-        failure("invalid_request", `code exceeds ${limits.maxCodeBytes} bytes`, {
-          invalid_field: "code",
-        }),
-      );
-    const timeoutMs = request.timeout_ms ?? limits.defaultTimeoutMs;
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > limits.maxTimeoutMs)
-      return fail(
-        failure("invalid_request", `timeout_ms must be an integer in 1..${limits.maxTimeoutMs}`, {
-          invalid_field: "timeout_ms",
-        }),
-      );
-    const program = prepareProgram({ code, language: request.language ?? "ts" }, this.registry);
-    if (!program.ok) return program;
-    const outcome = await this.#supervise(program.source, timeoutMs, call);
-    if (!outcome.ok) return outcome;
-    try {
-      if (utf8Length(canonicalJson(outcome.value)) <= limits.maxResultBytes) return outcome;
-    } catch {
-      return fail(failure("runtime_error", "The program did not return JSON data"));
-    }
-    return fail(this.#tooLarge());
-  }
-
-  /**
-   * Limits are enforced here rather than in the runner, so that they hold for
-   * every implementation, including one that ignores its abort signal.
-   */
-  #supervise(
-    source: string,
-    timeoutMs: number,
-    call: Pick<CodeActCall<C>, "context" | "signal">,
-  ): Promise<CodeActOutcome> {
-    const { maxCalls, maxResultBytes } = this.limits;
-    const controller = new AbortController();
-    const { signal } = controller;
-    return new Promise((resolve) => {
-      let calls = 0;
-      let settled = false;
-      const settle = (outcome: CodeActOutcome): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        call.signal?.removeEventListener("abort", cancelled);
-        resolve(outcome);
-        controller.abort();
-      };
-      const stop = (error: CodeActFailure): void => settle({ ok: false, error });
-      const cancelled = (): void => stop(failure("aborted", "The request was cancelled"));
-      const timer = setTimeout(
-        () =>
-          stop(
-            failure("timeout", `The program exceeded ${timeoutMs} ms`, {
-              invalid_field: "timeout_ms",
-              hint: "Narrow the query or issue independent calls with Promise.all.",
-            }),
-          ),
-        timeoutMs,
-      );
-      if (call.signal?.aborted === true) return cancelled();
-      call.signal?.addEventListener("abort", cancelled, { once: true });
-      const invoke = async (symbol: string, args: unknown): Promise<InvokeResult> => {
-        if (settled) return { ok: false, error: failure("aborted", "The program has ended") };
-        if (++calls > maxCalls) {
-          const error = failure("call_limit", `The program exceeded ${maxCalls} SDK calls`, {
-            symbol,
-            hint: "Use a broader query instead of one call per item.",
-          });
-          stop(error);
-          return { ok: false, error };
-        }
-        return this.registry.invoke(symbol, args, { signal, context: call.context });
-      };
-      const { root, bindings } = this.registry;
-      Promise.resolve()
-        .then(() =>
-          this.#runner.run({
-            source,
-            root,
-            bindings,
-            timeoutMs,
-            maxCalls,
-            maxResultBytes,
-            signal,
-            invoke,
-          }),
-        )
-        .then(
-          (result) => settle(this.#outcome(result)),
-          () => stop(failure("runner_error", "The program runner failed")),
-        );
-    });
-  }
-
-  #outcome(result: RunnerResult): CodeActOutcome {
-    if (result.ok) return result;
-    switch (result.reason) {
-      case "sdk_error":
-        return { ok: false, error: result.error };
-      case "result_too_large":
-        return { ok: false, error: this.#tooLarge() };
-      case "crashed":
-        return {
-          ok: false,
-          error: failure("runner_error", "The program ended without a result", {
-            hint: "It may have exhausted memory; process less data.",
-          }),
-        };
-      case "runtime_error": {
-        // Reached through computed access, which the static check cannot see.
-        const missing = /([A-Za-z_$][\w$]*\.\w+\.\w+) is not a function/u.exec(result.message)?.[1];
-        return {
-          ok: false,
-          error: missing?.startsWith(this.registry.root + ".")
-            ? this.registry.unknownSymbol(missing)
-            : failure("runtime_error", result.message, {
-                hint: "Check for null or missing fields and await every SDK call.",
-              }),
-        };
-      }
-    }
-  }
-
-  #tooLarge(): CodeActFailure {
-    return failure("result_too_large", `The result exceeds ${this.limits.maxResultBytes} bytes`, {
-      hint: "Return only the needed fields, filter, or aggregate in the program.",
-    });
   }
 
   /** Complete tool handler: exactly one of `help` or `code`. */
@@ -314,19 +112,22 @@ export class CodeAct<C = undefined> {
       const document = this.help(request.help);
       if (!document.ok) return failureResult(document.error);
       const { ok: _ok, ...structuredContent } = document;
-      return { content: [], structuredContent };
+      return this.#project(structuredContent);
     }
     const outcome = await this.run(request, call);
     if (!outcome.ok) return failureResult(outcome.error);
-    const result: CallToolResult = { content: [], structuredContent: { result: outcome.value } };
-    if (this.#overflow.mode === "inline_bounded") return result;
+    const structuredContent = { result: outcome.value };
+    if (this.#overflow.mode === "inline_bounded") return this.#project(structuredContent);
     const { store, inlineBytes, ttlMs } = this.#overflow;
     try {
-      return await spillToolResult(result, store, call.principal, {
-        thresholdBytes: inlineBytes,
-        ttlMs,
-        cacheScope: "private",
-      });
+      // The threshold covers the data once; the text copy is added only when it stays inline.
+      const result = await spillToolResult(
+        { content: [], structuredContent },
+        store,
+        call.principal,
+        { thresholdBytes: inlineBytes, ttlMs, cacheScope: "private" },
+      );
+      return result.content.length ? result : this.#project(structuredContent);
     } catch {
       return failureResult(
         failure("overflow_unavailable", "The large result could not be stored", {
@@ -334,6 +135,13 @@ export class CodeAct<C = undefined> {
         }),
       );
     }
+  }
+
+  #project(structuredContent: Record<string, unknown>): CallToolResult {
+    return {
+      content: this.#textContent ? [{ type: "text", text: canonicalJson(structuredContent) }] : [],
+      structuredContent,
+    };
   }
 }
 

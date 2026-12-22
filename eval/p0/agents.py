@@ -1,7 +1,7 @@
 """Agent adapters for the P0 harness.
 
 Live adapters (real clients that spend model tokens) are intentionally not
-implemented: P0 live trials are deferred (see docs/spike/p0-preregistration.md).
+implemented: P0 live trials are deferred (see docs/archive/p0-preregistration.md).
 The simulated adapter exercises fixtures, graders, accounting and statistics
 with zero model calls.
 """

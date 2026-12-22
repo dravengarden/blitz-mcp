@@ -1,7 +1,7 @@
 # Architecture decision records
 
 The v2 architecture follows the approved
-[modern MCP plan](../plan-v2-modern-mcp.md). These records explain the
+[modern MCP plan](../archive/plan-v2-modern-mcp.md). These records explain the
 decisions and their consequences for contributors and integrators.
 
 ## Current (v2)
@@ -10,6 +10,7 @@ decisions and their consequences for contributors and integrators.
 - [0006: Explicit state, integrity and application authority](0006-explicit-state-and-integrity.md)
 - [0007: Released default, isolated preview and evidence gates](0007-evidence-and-preview-gates.md)
 - [0008: Opt-in CodeAct and broker modules outside the v2 core](0008-opt-in-codeact-and-broker.md)
+- [0009: CodeAct first, on a composable base](0009-codeact-first.md)
 
 ## Historical (superseded for v2)
 

@@ -6,8 +6,8 @@ The earlier v0.1 design snapshot is preserved on
 It contains dated SDK/client and sandbox assumptions; do not use them
 as statements about the v2 implementation or present client support.
 
-For this tree use the [pinned profile and sources](../spec/README.md),
-the [four SDK guides](INDEX.md#language-sdks), and the explicit
-[2027-03-30 preview chapter](../knowledge/frontier-2027-03-30.md).
+For this tree use the [pinned profile and sources](../../spec/README.md),
+the [four SDK guides](../INDEX.md#language-sdks), and the explicit
+[2027-03-30 preview chapter](../../knowledge/frontier-2027-03-30.md).
 The current deterministic client matrix is illustrative, with unknown
 product capabilities absent direct evidence.

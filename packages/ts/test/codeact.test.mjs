@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { createServer } from "node:net";
 import { test } from "node:test";
 import { z } from "zod";
 import * as core from "blitz-mcp";
 import { connectHttp } from "blitz-mcp/client";
 import {
+  bwrapSandbox,
   CodeAct,
   CodeActError,
   codeActFailureSchema,
@@ -16,6 +17,8 @@ import {
   registerCodeActTool,
   SubprocessRunner,
 } from "blitz-mcp/codeact";
+import { connectStdio } from "blitz-mcp/stdio";
+import * as engine from "blitz-mcp/codeact/core";
 import { attachOverflowStore, MemoryOverflowStore } from "blitz-mcp/resources";
 
 const search = (handler = ({ query }) => ({ items: [query] })) =>
@@ -536,7 +539,14 @@ test("handler failures do not leak internals", async () => {
 test("inline_bounded returns complete JSON up to the hard limit", async () => {
   const service = make({ limits: { maxResultBytes: 1002 } });
   const result = await service.handle({ code: 'return "x".repeat(1000)' }, call);
-  assert.deepEqual(result, { content: [], structuredContent: { result: "x".repeat(1000) } });
+  const structuredContent = { result: "x".repeat(1000) };
+  const text = JSON.stringify(structuredContent);
+  assert.deepEqual(result, { content: [{ type: "text", text }], structuredContent });
+  const single = make({ textContent: false });
+  assert.deepEqual(await single.handle({ code: "return 1" }, call), {
+    content: [],
+    structuredContent: { result: 1 },
+  });
   const over = await service.handle({ code: 'return "x".repeat(1001)' }, call);
   assert.equal(over.isError, true);
   assert.equal(over.structuredContent.error.code, "result_too_large");
@@ -551,6 +561,10 @@ test("resource_link spills privately with a lifetime", async () => {
   const service = make({ overflow });
   const small = await service.handle({ code: "return 1" }, call);
   assert.deepEqual(small.structuredContent, { result: 1 });
+  assert.deepEqual(small.content, [{ type: "text", text: '{"result":1}' }]);
+  // The text copy does not count towards the threshold.
+  const near = await service.handle({ code: 'return "x".repeat(120)' }, call);
+  assert.equal(near.content[0].type, "text");
   const large = await service.handle({ code: 'return "x".repeat(1000)' }, call);
   assert.deepEqual(large.structuredContent.overflow, true);
   const [link] = large.content;
@@ -605,6 +619,7 @@ test("registered tool serves help, programs and spilled results over MCP", async
     const tool = (args) => client.callTool({ name: "notes_read", arguments: args });
     const index = await tool({ help: "index" });
     assert.equal(index.structuredContent.catalog_digest, registry.catalogDigest);
+    assert.deepEqual(JSON.parse(index.content[0].text), index.structuredContent);
     const value = await tool({ code: "return (await sdk.stats.count()).total" });
     assert.deepEqual(value.structuredContent, { result: 3 });
     const spilled = await tool({ code: 'return "x".repeat(1000)' });
@@ -621,31 +636,152 @@ test("registered tool serves help, programs and spilled results over MCP", async
   }
 });
 
-const system = ["/nix/store", "/usr", "/lib", "/lib64"].filter((path) => existsSync(path));
-const bwrapArgs = [
-  "--unshare-all",
-  "--die-with-parent",
-  "--new-session",
-  "--clearenv",
-  ...system.flatMap((path) => ["--ro-bind", path, path]),
-  "--proc",
-  "/proc",
-];
-const bwrapAvailable =
-  spawnSync("bwrap", [...bwrapArgs, process.execPath, "-e", "0"], { stdio: "ignore" }).status === 0;
+test("concurrent programs are bounded and queued in order", async () => {
+  const started = [];
+  const finish = [];
+  const runner = {
+    run: ({ source }) => {
+      started.push(source.trim());
+      return new Promise((resolve) => finish.push(() => resolve({ ok: true, value: null })));
+    },
+  };
+  const service = make({ runner, limits: { maxConcurrent: 1, maxQueued: 2 } });
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  const cancel = new AbortController();
+  const first = run("return 1", {}, service);
+  const cancelled = service.run({ code: "return 2" }, { ...call, signal: cancel.signal });
+  const third = run("return 3", {}, service);
+  await settled();
+  assert.deepEqual(started, ["return 1"]);
+  assert.equal((await fails("return 4", "busy", {}, service)).hint, "Retry shortly.");
+  cancel.abort();
+  assert.equal((await cancelled).error.code, "aborted");
+  // The cancelled request gave its place in the queue back, but not a slot.
+  await fails("return 5", "busy", { timeout_ms: 20 }, service);
+  finish.shift()();
+  assert.equal((await first).ok, true);
+  await settled();
+  assert.deepEqual(started, ["return 1", "return 3"]);
+  finish.shift()();
+  assert.equal((await third).ok, true);
+  const last = run("return 6", {}, service);
+  await settled();
+  finish.shift()();
+  assert.equal((await last).ok, true);
+  assert.throws(() => make({ limits: { maxConcurrent: 0 } }), RangeError);
+  make({ limits: { maxQueued: 0 } });
+});
 
-test("default runner composes with bwrap", { skip: !bwrapAvailable }, async () => {
-  // The runner clears PATH, so the operator supplies an absolute sandbox path.
-  const bwrap = process.env.PATH.split(":")
-    .map((directory) => directory + "/bwrap")
-    .find((path) => existsSync(path));
-  const runner = new SubprocessRunner({
-    wrap: ({ command, args, codeDirectory }) => ({
-      command: bwrap,
-      args: [...bwrapArgs, "--ro-bind", codeDirectory, codeDirectory, command, ...args],
+test("a timed-out program holds its slot until the runner settles", async () => {
+  let settle;
+  const runner = { run: () => new Promise((resolve) => (settle = resolve)) };
+  const service = make({ runner, limits: { maxConcurrent: 1, maxQueued: 0 } });
+  await fails("return 1", "timeout", { timeout_ms: 10 }, service);
+  await fails("return 1", "busy", {}, service);
+  settle({ ok: false, reason: "crashed" });
+  await new Promise((resolve) => setImmediate(resolve));
+  await fails("return 1", "timeout", { timeout_ms: 10 }, service);
+});
+
+test("core entrypoint needs a runner and does not load the MCP SDK", async () => {
+  assert.equal(Object.hasOwn(engine, "SubprocessRunner"), false);
+  const seen = new Set();
+  const visit = (url) => {
+    if (seen.has(url.href)) return;
+    seen.add(url.href);
+    for (const [, name] of readFileSync(url, "utf8").matchAll(/(?:from|import) "([^"]+)"/gu))
+      if (name.startsWith(".")) visit(new URL(name, url));
+      else assert.ok(name === "zod" || name.startsWith("node:"), name);
+  };
+  visit(new URL(import.meta.resolve("blitz-mcp/codeact/core")));
+  const service = new engine.CodeActEngine({ registry, runner: new SubprocessRunner() });
+  assert.equal(await ok("return (await sdk.stats.count()).total", {}, service), 3);
+});
+
+const bwrapPath = process.env.PATH.split(":")
+  .map((directory) => directory + "/bwrap")
+  .find((path) => existsSync(path));
+const wrap = bwrapPath && bwrapSandbox({ bwrapPath });
+// Run a script with full Node privileges, so that only bwrap can stop it.
+const contained = (script) =>
+  direct(
+    "",
+    new SubprocessRunner({
+      wrap: ({ command, codeDirectory }) => wrap({ command, args: ["-e", script], codeDirectory }),
     }),
-  });
-  const service = make({ runner });
+  );
+const report = "console.log(JSON.stringify({ type: 'done', value }))";
+const bwrapAvailable = wrap && (await contained(`const value = 1; ${report}`)).ok;
+if (process.env.BLITZ_REQUIRE_BWRAP === "1") assert.ok(bwrapAvailable, "bwrap must be usable");
+
+test("bwrap sandbox runs programs and stops them", { skip: !bwrapAvailable }, async () => {
+  const service = make({ runner: new SubprocessRunner({ wrap }) });
   assert.equal(await ok("return (await sdk.stats.count()).total", {}, service), 3);
   await fails("while (true) {}", "timeout", { timeout_ms: 500 }, service);
+});
+
+test(
+  "bwrap sandbox contains a process that escaped the realm",
+  { skip: !bwrapAvailable },
+  async () => {
+    const listener = createServer((socket) => socket.destroy());
+    await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    try {
+      const result = await contained(`
+      const fs = require("node:fs");
+      const net = require("node:net");
+      const denied = (f) => { try { f(); return false; } catch { return true; } };
+      const connect = () => new Promise((resolve) => {
+        const socket = net.connect(${listener.address().port}, "127.0.0.1");
+        socket.on("connect", () => resolve("connected")).on("error", () => resolve("refused"));
+      });
+      connect().then((network) => {
+        const value = {
+          network,
+          environment: Object.keys(process.env).filter((name) => name !== "PWD"),
+          interfaces: Object.keys(require("node:os").networkInterfaces()).filter((n) => n !== "lo"),
+          passwd: denied(() => fs.readFileSync("/etc/passwd")),
+          sources: denied(() => fs.readFileSync(${JSON.stringify(import.meta.filename)})),
+          write: ["/x", "/tmp/x", "/usr/x"].every((path) => denied(() => fs.writeFileSync(path, ""))),
+          hostProcess: fs.existsSync("/proc/${process.pid}/environ") && ${process.pid} > 100,
+        };
+        ${report};
+      });`);
+      assert.deepEqual(result, {
+        ok: true,
+        value: {
+          network: "refused",
+          environment: [],
+          interfaces: [],
+          passwd: true,
+          sources: true,
+          write: true,
+          hostProcess: false,
+        },
+      });
+    } finally {
+      listener.close();
+    }
+  },
+);
+
+test("bwrap sandbox requires absolute paths", () => {
+  assert.throws(() => bwrapSandbox({ bwrapPath: "bwrap" }), TypeError);
+  const relative = bwrapSandbox({ bwrapPath: "/usr/bin/bwrap", readOnlyPaths: [] });
+  assert.throws(() => relative({ command: "node", args: [], codeDirectory: "/x" }), TypeError);
+});
+
+test("stdio entry serves only the released protocol", async () => {
+  const interop = new URL("../bin/interop.mjs", import.meta.url).pathname;
+  const client = await connectStdio(
+    { command: process.execPath, args: [interop, "server", "--stdio"] },
+    { name: "example.test/client", version: "2.0.0" },
+  );
+  try {
+    assert.equal(client.getNegotiatedProtocolVersion(), "2026-07-28");
+    const result = await client.callTool({ name: "echo", arguments: { text: "x" } });
+    assert.deepEqual(result.structuredContent, { text: "x" });
+  } finally {
+    await client.close();
+  }
 });

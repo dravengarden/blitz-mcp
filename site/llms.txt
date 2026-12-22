@@ -1,0 +1,18 @@
+# Blitz MCP
+
+> Give agents a large API through one small MCP tool. The server registers typed, read-only functions; the model fetches declarations on demand and sends a TypeScript program that returns only the answer. Extends the official MCP SDKs. Clients must support MCP 2026-07-28.
+
+Blitz is installed from GitHub Releases. It is not on npm, crates.io or PyPI yet.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/README.md): install commands, example and limits
+- [Quickstart](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/docs/guides/quickstart.md)
+- [TypeScript API](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/packages/ts/README.md): CodeAct and every module
+- [Example server](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/examples/codeact-quickstart/server.mjs)
+- [Containment decision](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/docs/adr/0008-opt-in-codeact-and-broker.md)
+
+## Optional
+
+- [Documentation index](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/docs/INDEX.md)
+- [Knowledge base](https://raw.githubusercontent.com/dravengarden/blitz-mcp/main/knowledge/INDEX.md)

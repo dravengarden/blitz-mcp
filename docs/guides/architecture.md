@@ -128,4 +128,5 @@ For prior architecture decisions see the [ADR index](../adr/README.md).
 The historical sandbox and transactional CodeAct design remain on
 [release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1)
 (tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1));
-they are not security or runtime components of v2.
+they are not components of v2. The current read-only engine is described in
+[ADR 0009](../adr/0009-codeact-first.md).

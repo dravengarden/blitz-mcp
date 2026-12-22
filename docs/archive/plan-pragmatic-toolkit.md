@@ -7,7 +7,7 @@ CodeAct runtime and native experiments. Its original text is on
 
 The governing plan for this source tree is
 [Blitz MCP v2 — Modern Composable MCP Library Plan](plan-v2-modern-mcp.md).
-See the [roadmap](roadmap.md) and
-[multi-paradigm evidence chapter](../knowledge/observation-and-ab-flywheel.md)
+See the [roadmap](../roadmap.md) and
+[multi-paradigm evidence chapter](../../knowledge/observation-and-ab-flywheel.md)
 for the current verification and presentation decisions. Do not reuse
 v0.1 measured results or commands as v2 evidence.

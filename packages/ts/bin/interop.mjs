@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
@@ -53,6 +52,7 @@ import {
   uiToolMeta,
   UI_EXTENSION,
 } from "blitz-mcp/ui";
+import { serveStdio } from "blitz-mcp/stdio";
 import { serveHttp } from "./http.mjs";
 
 const info = { name: "example.test/blitz-interop", version: "2.0.0" };
@@ -185,7 +185,7 @@ const catalog = aiCatalog([
 
 async function serve(transport, port) {
   if (transport === "stdio") {
-    serveStdio(factory, { legacy: "reject" });
+    serveStdio(factory);
     return;
   }
   if (transport !== "http" || !Number.isSafeInteger(port) || port < 0 || port > 65535)

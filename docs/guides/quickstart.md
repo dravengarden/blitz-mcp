@@ -1,35 +1,33 @@
-# Quickstart: stateless Blitz MCP v2
+# Quickstart
 
-Build from a v2 checkout using the official SDK adapters. No model account or
-cloud credential is needed for any of the local commands below. The examples
-are authored synthetic services; their unauthenticated local hosts must
-remain on loopback. For real services, configure trusted authorization and
-deployment policy before exposure.
+All commands are local and need no account, API key or model. The examples have
+no authentication; keep them on loopback.
 
-## 1. Prepare the pinned toolchain
+## 1. Run a CodeAct server
 
-At the repository root, use Nix with flakes enabled:
+From a checkout, with Nix flakes enabled:
 
 ```sh
-nix develop --no-update-lock-file
-python3 tools/check_knowledge.py
-python3 tools/check_conformance.py --skills-dir skills/
+nix develop -c examples/codeact-quickstart/smoke.sh
 ```
 
-The checked-in flake and lockfiles select Node 24 (`tsgo`, Oxlint/Oxfmt),
-Rust 1.99.1, Go 1.25+, Python 3.12 (uv, Ruff, basedpyright) and local
-schema/checker dependencies. The Nix shell prevents Go and uv from
-silently downloading a different toolchain. If dependencies have not
-been cached, locked builds may need package/flake downloads; the smoke
-*traffic* itself is local. Do not update lockfiles to make a smoke pass.
+This builds the TypeScript package, starts
+[server.mjs](../../examples/codeact-quickstart/server.mjs) over stdio and lets
+[client.mjs](../../examples/codeact-quickstart/client.mjs) play the model: it reads the help,
+runs a program and makes a typo. To build your own, change three things in the server:
 
-This guide uses the source packages; v2 publication and module tags
-have their own [release gate](packaging-and-releases.md). Do not install
-an unpinned registry package that might be the historical v0.1 API.
+1. **The registry.** Declare each read as a `readMethod` with Zod input and output.
+2. **`resolve`.** Return the verified caller as `principal`, and your request context.
+3. **The runner.** The default trusts the program's author. Otherwise pass
+   `new SubprocessRunner({ wrap: bwrapSandbox({ bwrapPath }) })`, or your own `CodeActRunner`.
 
-## 2. Choose an end-to-end example
+The [TypeScript README](../../packages/ts/README.md#codeact) covers limits, large
+results and errors. The rest of this guide covers the other modules and languages.
 
-Run one of these commands from the root (inside or outside the shell):
+## 2. Run an integration in your language
+
+The pinned shell holds Node 24, Rust 1.99.1, Go and Python 3.12. Run one of these
+commands from the root:
 
 ```sh
 nix develop --no-update-lock-file -c examples/ts-edge-skills-resources/smoke.sh
@@ -45,7 +43,7 @@ smoke uses a temporary SQLite database. The Python smoke runs released and
 separately opted-in preview processes. The
 [reference integrations index](../../examples/README.md) gives full details.
 
-All four examples can be verified together:
+All examples can be verified together:
 
 ```sh
 nix develop --no-update-lock-file -c bash examples/verify.sh
@@ -240,7 +238,3 @@ and repeat the default release checks with preview disabled. See
 For production, supply actual host auth/signature/replay hooks,
 least-privilege operation authorization, scoped stores and caches,
 resource limits, UI sandbox/consent and durable job policy as applicable.
-The historical CodeAct guides live on
-[release/v0.1](https://github.com/dravengarden/blitz-mcp/tree/release/v0.1/docs)
-(tag [v0.1.1](https://github.com/dravengarden/blitz-mcp/tree/v0.1.1)).
-Do not mix them with this quickstart.

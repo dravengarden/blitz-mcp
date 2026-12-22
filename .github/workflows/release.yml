@@ -1,137 +1,117 @@
 name: release
 
+# A tag builds a GitHub Release with installable artifacts. Publishing to a
+# registry cannot be undone, so it is a separate manual run on that tag.
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: "Run packaging checks without publishing"
+      registry:
+        description: "Registry to publish the selected tag to"
         required: true
-        default: "true"
         type: choice
-        options:
-          - "true"
-          - "false"
+        options: [npm, crates.io, pypi]
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.22"
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Run full cross-language verification
-        run: |
-          python3 tools/check_spec.py
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-          node --test packages/ts/test/*.test.mjs
-          PYTHONPATH=packages/python/src python3 -m unittest discover -s packages/python/tests -v
-          (cd sdk/go && go test -race ./...)
+    uses: ./.github/workflows/ci.yml
 
-  publish-crates:
+  build:
     needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Publish Rust crates in topological order (when token configured)
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Check that every package has the version of the tag
         run: |
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "CARGO_REGISTRY_TOKEN is not set; skipping crates.io publish."
-            exit 0
-          fi
-          for crate in blitz-core blitz-manifest blitz-sandbox blitz-server blitz-mcp; do
-            cargo publish -p "$crate" --locked
-            sleep 20
-          done
+          version="${GITHUB_REF_NAME#v}"
+          test "$(jq -r .version packages/ts/package.json)" = "$version"
+          grep -qx "version = \"$version\"" Cargo.toml
+          grep -qx "version = \"$version\"" packages/python/pyproject.toml
+      - name: Build the npm and Python packages
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            mkdir -p dist
+            (cd packages/ts && npm ci && npm pack --pack-destination ../../dist)
+            (cd packages/python && uv build --no-create-gitignore --out-dir ../../dist)
+            cd dist && sha256sum * > SHA256SUMS
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Blitz MCP $GITHUB_REF_NAME" --generate-notes --verify-tag
 
   publish-npm:
-    needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    if: inputs.registry == 'npm'
     runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-      - name: Publish blitz-mcp to npm with provenance (when token configured)
-        working-directory: packages/ts
+          name: dist
+          path: dist
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Publish with provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN is not set; skipping npm publish."
-            exit 0
-          fi
-          npm publish --access public --provenance
+        run: npm publish ./dist/blitz-mcp-*.tgz --access public --provenance
+
+  publish-crates:
+    needs: build
+    if: inputs.registry == 'crates.io'
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Publish the workspace in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: nix develop --no-update-lock-file -c cargo publish --workspace --locked
 
   publish-pypi:
-    needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.BLITZ_PYPI_OIDC == 'true'
+    needs: build
+    if: inputs.registry == 'pypi'
     runs-on: ubuntu-24.04
-    environment:
-      name: pypi
-      url: https://pypi.org/p/blitz-mcp
+    environment: pypi
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          python-version: "3.12"
-      - name: Build sdist and wheel
-        working-directory: packages/python
-        run: |
-          python3 -m pip install --upgrade build
-          python3 -m build
-      - name: Publish to PyPI via OIDC Trusted Publisher
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: packages/python/dist/
-
-  release-binaries:
-    needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust toolchain + musl target
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Build static blitz-supervisor and blitz-gen
-        run: |
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p blitz-sandbox --bin blitz-supervisor
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p blitz-manifest --bin blitz-gen
-          mkdir -p dist
-          cp target/x86_64-unknown-linux-musl/release/blitz-supervisor dist/blitz-supervisor-linux-x86_64
-          cp target/x86_64-unknown-linux-musl/release/blitz-gen dist/blitz-gen-linux-x86_64
-          (cd dist && sha256sum * > SHA256SUMS.txt)
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "Blitz MCP ${GITHUB_REF_NAME}" \
-            --generate-notes
+          name: dist
+          path: dist
+      - name: Keep only the Python distributions
+        run: rm dist/SHA256SUMS dist/blitz-mcp-*.tgz
+      - uses: pypa/gh-action-pypi-publish@76f52bc884231f62b9a034ebfe128415bbaabdfc # v1.12.4

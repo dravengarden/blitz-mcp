@@ -1,11 +1,13 @@
 {
   "name": "blitz-mcp",
   "version": "2.0.0",
-  "description": "Composable TypeScript server and client modules for stateless MCP 2026-07-28.",
+  "description": "Give agents a large API through one small MCP tool. CodeAct plus composable TypeScript modules for stateless MCP.",
   "keywords": [
     "agent",
     "ai",
     "blitz-mcp",
+    "code-execution",
+    "codeact",
     "mcp",
     "model-context-protocol"
   ],
@@ -72,9 +74,17 @@
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js"
     },
+    "./stdio": {
+      "types": "./dist/stdio.d.ts",
+      "import": "./dist/stdio.js"
+    },
     "./codeact": {
       "types": "./dist/codeact/index.d.ts",
       "import": "./dist/codeact/index.js"
+    },
+    "./codeact/core": {
+      "types": "./dist/codeact/core.d.ts",
+      "import": "./dist/codeact/core.js"
     },
     "./broker": {
       "types": "./dist/broker/index.d.ts",

@@ -32,7 +32,7 @@
               nodejs_24 typescript_7 tsgo oxlint oxfmt
               python uv ruff basedpyright
               jq git
-            ];
+            ] ++ lib.optionals stdenv.hostPlatform.isLinux [ bubblewrap ];
             # Do not silently download a different toolchain.
             GOTOOLCHAIN = "local";
             UV_PYTHON_DOWNLOADS = "never";
