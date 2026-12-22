@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { createServer } from "node:net";
 import { test } from "node:test";
@@ -733,13 +733,13 @@ test(
       const denied = (f) => { try { f(); return false; } catch { return true; } };
       const connect = () => new Promise((resolve) => {
         const socket = net.connect(${listener.address().port}, "127.0.0.1");
-        socket.on("connect", () => resolve("connected")).on("error", () => resolve("refused"));
+        socket.on("connect", () => resolve("connected")).on("error", (error) => resolve(error.code));
       });
       connect().then((network) => {
         const value = {
           network,
           environment: Object.keys(process.env).filter((name) => name !== "PWD"),
-          interfaces: Object.keys(require("node:os").networkInterfaces()).filter((n) => n !== "lo"),
+          interfaces: denied(() => require("node:os").networkInterfaces()),
           passwd: denied(() => fs.readFileSync("/etc/passwd")),
           sources: denied(() => fs.readFileSync(${JSON.stringify(import.meta.filename)})),
           write: ["/x", "/tmp/x", "/usr/x"].every((path) => denied(() => fs.writeFileSync(path, ""))),
@@ -750,9 +750,9 @@ test(
       assert.deepEqual(result, {
         ok: true,
         value: {
-          network: "refused",
+          network: "EPERM",
           environment: [],
-          interfaces: [],
+          interfaces: true,
           passwd: true,
           sources: true,
           write: true,
@@ -764,6 +764,160 @@ test(
     }
   },
 );
+
+const pythonPath = process.env.PATH.split(":")
+  .map((directory) => directory + "/python3")
+  .filter((path) => existsSync(path))
+  .map((path) => realpathSync(path))[0];
+
+test("bwrap sandbox filters system calls", { skip: !bwrapAvailable || !pythonPath }, async () => {
+  const x64 = process.arch === "x64";
+  // Each succeeds, or fails differently, in the same sandbox without the filter.
+  const calls = {
+    socket: [x64 ? 41 : 198, 1, 1, 0],
+    clone: [x64 ? 56 : 220, 0x10000000, 0, 0, 0, 0],
+    unshare: [x64 ? 272 : 97, 0x1000_0000],
+    ptrace: [x64 ? 101 : 117, 0, 0, 0, 0],
+    keyctl: [x64 ? 250 : 219, 0, -3, 0],
+    userfaultfd: [x64 ? 323 : 282, 1],
+    io_uring_setup: [425, 0, 0],
+    clone3: [435, 0, 0],
+  };
+  const script = `
+import ctypes, json, os
+libc = ctypes.CDLL(None, use_errno=True)
+value = {}
+for name, call in json.loads('${JSON.stringify(calls)}').items():
+    ctypes.set_errno(0)
+    result = libc.syscall(*map(ctypes.c_long, call))
+    if name == "clone" and result == 0:
+        os._exit(0)
+    value[name] = ctypes.get_errno()
+value["mode"] = [l.split()[1] for l in open("/proc/self/status") if l.startswith("Seccomp:")][0]
+print(json.dumps({"type": "done", "value": value}), flush=True)`;
+  const probe = (filtered) =>
+    direct(
+      "",
+      new SubprocessRunner({
+        wrap: ({ codeDirectory }) => {
+          const wrapped = wrap({ command: pythonPath, args: ["-c", script], codeDirectory });
+          if (filtered) return wrapped;
+          const at = wrapped.args.indexOf("--seccomp");
+          return { command: wrapped.command, args: wrapped.args.toSpliced(at, 2) };
+        },
+      }),
+    );
+  const EPERM = 1;
+  const ENOSYS = 38;
+  const refused = {
+    socket: EPERM,
+    unshare: EPERM,
+    clone: EPERM,
+    ptrace: EPERM,
+    keyctl: EPERM,
+    userfaultfd: EPERM,
+    io_uring_setup: ENOSYS,
+    clone3: ENOSYS,
+  };
+  assert.deepEqual(await probe(true), { ok: true, value: { ...refused, mode: "2" } });
+  const control = await probe(false);
+  assert.equal(control.ok, true);
+  assert.equal(control.value.mode, "0");
+  for (const name of ["socket", "unshare", "clone", "ptrace", "clone3"])
+    assert.notEqual(control.value[name], refused[name], name);
+});
+
+test("seccomp filter decides by architecture, number and clone flags", async () => {
+  const { seccompFilter } = await import(new URL("../dist/codeact/seccomp.js", import.meta.url));
+  const run = (arch, audit, number, argument = 0) => {
+    const filter = seccompFilter(arch);
+    const code = new DataView(filter.buffer);
+    const data = { 0: number, 4: audit, 16: argument };
+    let accumulator = 0;
+    for (let at = 0; ; at++) {
+      const value = code.getUint32(at * 8 + 4, true);
+      const branch = (taken) => (at += code.getUint8(at * 8 + (taken ? 2 : 3)));
+      switch (code.getUint16(at * 8, true)) {
+        case 0x20:
+          accumulator = data[value];
+          break;
+        case 0x15:
+          branch(accumulator === value);
+          break;
+        case 0x35:
+          branch(accumulator >= value);
+          break;
+        case 0x45:
+          branch((accumulator & value) !== 0);
+          break;
+        case 0x06:
+          return value;
+        default:
+          assert.fail("unknown instruction");
+      }
+    }
+  };
+  const [ALLOW, KILL, EPERM, ENOSYS] = [0x7fff_0000, 0x8000_0000, 0x5_0001, 0x5_0026];
+  const machines = [
+    { arch: "x64", audit: 0xc000_003e, read: 0, socket: 41, clone: 56 },
+    { arch: "arm64", audit: 0xc000_00b7, read: 63, socket: 198, clone: 220 },
+  ];
+  for (const { arch, audit, read, socket, clone } of machines) {
+    assert.equal(run(arch, audit, read), ALLOW);
+    assert.equal(run(arch, audit, socket), EPERM);
+    assert.equal(run(arch, audit, 435), ENOSYS);
+    assert.equal(run(arch, audit, clone, 0x3d_0f00), ALLOW, "a thread");
+    assert.equal(run(arch, audit, clone, 0x1000_0011), EPERM, "a user namespace");
+    assert.equal(run(arch, 0x4000_0003, read), KILL, "a 32-bit call");
+  }
+  assert.equal(run("x64", 0xc000_003e, 0x4000_0029), ENOSYS, "an x32 call");
+  assert.throws(() => seccompFilter("riscv64"), TypeError);
+});
+
+// Run the tests in a delegated systemd unit and name its cgroup here.
+const parent = process.env.BLITZ_TEST_CGROUP;
+const limits = { parent, memoryBytes: 192 * 1024 * 1024, maxProcesses: 32 };
+const limited = parent && bwrapPath && bwrapSandbox({ bwrapPath, limits });
+
+test("bwrap sandbox limits memory and processes", { skip: !limited }, async () => {
+  const groups = () => readdirSync(parent).filter((name) => name.startsWith("blitz-"));
+  const service = make({ runner: new SubprocessRunner({ wrap: limited }) });
+  assert.equal(await ok("return (await sdk.stats.count()).total", {}, service), 3);
+  // Buffers are outside the V8 heap, so the heap limit does not stop this.
+  await fails(
+    "const kept = []; while (true) kept.push(new Uint8Array(1 << 24).fill(1))",
+    "runner_error",
+    { timeout_ms: 20_000 },
+    service,
+  );
+  await fails("while (true) {}", "timeout", { timeout_ms: 500 }, service);
+  const inside = (script) =>
+    direct(
+      "",
+      new SubprocessRunner({
+        wrap: ({ command, codeDirectory }) =>
+          limited({ command, args: ["-e", script], codeDirectory }),
+      }),
+    );
+  const forked = await inside(`
+    const { spawn } = require("node:child_process");
+    const children = Array.from({ length: 40 }, () =>
+      spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }));
+    let value = 0;
+    for (const child of children) child.on("error", () => value++);
+    setTimeout(() => ${report}, 500);`);
+  assert.ok(!forked.ok || forked.value > 0, "the process limit must refuse some children");
+  assert.deepEqual(groups(), [], "every group is removed");
+});
+
+test("bwrap sandbox refuses limits it cannot enforce", { skip: !bwrapPath }, () => {
+  const sandbox = (value) => () =>
+    bwrapSandbox({ bwrapPath, limits: { ...limits, parent: "/nonexistent", ...value } });
+  assert.throws(sandbox({ memoryBytes: 1 }), RangeError);
+  assert.throws(sandbox({ maxProcesses: 1 }), RangeError);
+  assert.throws(sandbox({ parent: "relative" }), TypeError);
+  assert.throws(sandbox({}), /delegated cgroup/u);
+});
 
 test("bwrap sandbox requires absolute paths", () => {
   assert.throws(() => bwrapSandbox({ bwrapPath: "bwrap" }), TypeError);

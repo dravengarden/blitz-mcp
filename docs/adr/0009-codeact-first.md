@@ -26,6 +26,12 @@ MCP SDK, the overflow store and the default runner, and copied its source instea
 - **Containment recipe.** `bwrapSandbox` runs the default child without network or
   host file access. Tests start a fully privileged Node process inside it to show
   that the sandbox, not the language realm, denies access. CI requires them.
+- **System calls and memory.** The recipe always loads a seccomp filter. It is a
+  denylist: an allowlist would break whenever Node or libc adopts another call.
+  Memory and process limits are optional, because they need a cgroup that the
+  operator delegates and names. The library does not guess that path, since it
+  would change the controllers of a cgroup that belongs to someone else. If the
+  limits cannot be set, construction fails.
 - **Tiers.** New modules start in TypeScript or Rust. Go and Python follow the
   shared conformance corpus. New draft-protocol work is paused.
 

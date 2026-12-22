@@ -123,10 +123,10 @@ nix develop -c examples/codeact-quickstart/smoke.sh</pre>
       <h2>Install</h2>
       <p>CodeAct is in the TypeScript package. The other modules are available in all four languages.</p>
       <dl class="install">
-        <div><dt>TypeScript</dt><dd class="command"><pre id="i-ts">npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz-mcp-2.0.1.tgz zod@4.6.7</pre><button type="button" data-copy="i-ts" hidden>Copy</button></dd></div>
-        <div><dt>Rust</dt><dd class="command"><pre id="i-rs">cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.0.1</pre><button type="button" data-copy="i-rs" hidden>Copy</button></dd></div>
+        <div><dt>TypeScript</dt><dd class="command"><pre id="i-ts">npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.0/blitz-mcp-2.1.0.tgz zod@4.6.7</pre><button type="button" data-copy="i-ts" hidden>Copy</button></dd></div>
+        <div><dt>Rust</dt><dd class="command"><pre id="i-rs">cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.1.0</pre><button type="button" data-copy="i-rs" hidden>Copy</button></dd></div>
         <div><dt>Go</dt><dd class="command"><pre id="i-go">go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0</pre><button type="button" data-copy="i-go" hidden>Copy</button></dd></div>
-        <div><dt>Python</dt><dd class="command"><pre id="i-py">pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz_mcp-2.0.1-py3-none-any.whl</pre><button type="button" data-copy="i-py" hidden>Copy</button></dd></div>
+        <div><dt>Python</dt><dd class="command"><pre id="i-py">pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.0/blitz_mcp-2.1.0-py3-none-any.whl</pre><button type="button" data-copy="i-py" hidden>Copy</button></dd></div>
       </dl>
       <p class="note">Blitz is not on npm, crates.io or PyPI yet. Do not install a <code>blitz-mcp</code> package from there.</p>
     </section>
@@ -168,7 +168,7 @@ nix develop -c examples/codeact-quickstart/smoke.sh</pre>
       <ul class="limits">
         <li><strong>Clients must support MCP 2026-07-28.</strong> There is no fallback to the older handshake.</li>
         <li><strong>Programs only read.</strong> Expose a write as an ordinary tool with its own authorization.</li>
-        <li><strong>The default runner is not a sandbox for hostile code.</strong> On Linux, one option adds bubblewrap to remove network and host file access. It does not limit memory. <a href="https://github.com/dravengarden/blitz-mcp/blob/main/docs/adr/0008-opt-in-codeact-and-broker.md">Read the containment decision.</a></li>
+        <li><strong>The default runner is not a sandbox for hostile code.</strong> On Linux, one option adds bubblewrap to remove network and host file access. It also filters system calls and can limit memory, but shares the host kernel. <a href="https://github.com/dravengarden/blitz-mcp/blob/main/docs/adr/0008-opt-in-codeact-and-broker.md">Read the containment decision.</a></li>
       </ul>
     </section>
   </main>

@@ -10,7 +10,7 @@ publish = false
 resolver = "3"
 
 [dependencies]
-blitz-mcp = { version = "=2.0.1", path = "../../crates/blitz-mcp", default-features = false, features = ["skills", "resources", "discovery", "mrtr", "tasks", "observability", "client"] }
+blitz-mcp = { version = "=2.1.0", path = "../../crates/blitz-mcp", default-features = false, features = ["skills", "resources", "discovery", "mrtr", "tasks", "observability", "client"] }
 rmcp = { version = "=3.12.1", default-features = false, features = ["server", "client", "base64", "schemars", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 axum = "=0.8.9"
 getrandom = "=0.4.3"

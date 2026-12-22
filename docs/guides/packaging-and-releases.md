@@ -4,9 +4,9 @@
 
 | Ecosystem | Source | Version | Available from |
 | --- | --- | --- | --- |
-| npm | [packages/ts](../../packages/ts/README.md) | 2.0.1 | Tarball on the GitHub Release |
-| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.0.1 | Git tag `v2.0.1` |
-| Python | [packages/python](../../packages/python/README.md) | 2.0.1 | Wheel on the GitHub Release |
+| npm | [packages/ts](../../packages/ts/README.md) | 2.1.0 | Tarball on the GitHub Release |
+| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.1.0 | Git tag `v2.1.0` |
+| Python | [packages/python](../../packages/python/README.md) | 2.1.0 | Wheel on the GitHub Release |
 | Go | [sdk/go](../../sdk/go/README.md) | 0.2.0 | Go module proxy, tag `sdk/go/v0.2.0` |
 
 The [README](../../README.md#install) has the commands. No package is on npm,
@@ -34,7 +34,7 @@ distributions and `SHA256SUMS`. Never move or reuse a tag.
 This cannot be undone, so it is a manual run of the same workflow on the tag:
 
 ```sh
-gh workflow run release.yml --ref v2.0.1 -f registry=npm
+gh workflow run release.yml --ref v2.1.0 -f registry=npm
 ```
 
 | Registry | Needs |

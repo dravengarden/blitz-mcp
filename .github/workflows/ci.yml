@@ -55,6 +55,11 @@ jobs:
             npm test
             npm pack --dry-run
           '
+      - name: Test the sandbox limits in a delegated cgroup
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            sudo "$(command -v env)" PATH="$PATH:/usr/bin" packages/ts/test/cgroup.sh --uid="$(id -un)"
+          '
 
   rust:
     runs-on: ubuntu-24.04

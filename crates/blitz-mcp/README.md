@@ -23,7 +23,7 @@ the modules needed, or depend directly on independent crates:
 
 ```toml
 [dependencies]
-blitz-mcp = { version = "=2.0.1", default-features = false, features = ["skills", "resources"] }
+blitz-mcp = { version = "=2.1.0", default-features = false, features = ["skills", "resources"] }
 ```
 
 ## Composition

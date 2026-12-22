@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -13,6 +14,12 @@ export interface RunnerCommand {
   /** Directory holding the runner's own code; the only project path it must read. */
   readonly codeDirectory: string;
 }
+export interface WrappedCommand extends Pick<RunnerCommand, "command" | "args"> {
+  /** Bytes the wrapper reads from file descriptor 3 until its end. */
+  readonly input?: Uint8Array;
+  /** Called once after the process has exited; the result waits for it. */
+  readonly release?: () => Promise<void>;
+}
 export interface SubprocessRunnerOptions {
   /** Node 24+ executable. Default: the current process's executable. */
   readonly nodePath?: string;
@@ -22,7 +29,7 @@ export interface SubprocessRunnerOptions {
    * Run the same child under an external sandbox such as bwrap. The wrapper
    * must forward stdin/stdout and terminate its child when it is killed.
    */
-  readonly wrap?: (command: RunnerCommand) => Pick<RunnerCommand, "command" | "args">;
+  readonly wrap?: (command: RunnerCommand) => WrappedCommand;
 }
 
 const id = z.number().int().positive();
@@ -61,7 +68,7 @@ export class SubprocessRunner implements CodeActRunner {
     this.#options = options;
   }
 
-  #command(): Pick<RunnerCommand, "command" | "args"> {
+  #command(): WrappedCommand {
     const entry = fileURLToPath(new URL("./child.js", import.meta.url));
     const codeDirectory = dirname(entry);
     const command = {
@@ -79,19 +86,21 @@ export class SubprocessRunner implements CodeActRunner {
     return this.#options.wrap?.(command) ?? command;
   }
 
-  run(request: RunnerRequest): Promise<RunnerResult> {
-    const { command, args } = this.#command();
+  async run(request: RunnerRequest): Promise<RunnerResult> {
+    if (request.signal.aborted) return { ok: false, reason: "crashed" };
+    const { command, args, input, release } = this.#command();
     return new Promise((resolve) => {
-      if (request.signal.aborted) {
-        resolve({ ok: false, reason: "crashed" });
-        return;
-      }
       const child = spawn(command, args, {
         cwd: parse(process.execPath).root,
         env: {},
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "ignore", input === undefined ? "ignore" : "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
+      }) as ChildProcessByStdio<Writable, Readable, null>;
+      const exited = new Promise<void>((done) => {
+        child.once("close", done);
+        // A process that could not start does not close.
+        child.once("error", () => child.pid === undefined && done());
       });
       const failures = new Map<number, CodeActFailure>();
       const seen = new Set<number>();
@@ -101,9 +110,12 @@ export class SubprocessRunner implements CodeActRunner {
         settled = true;
         request.signal.removeEventListener("abort", abort);
         kill(child);
-        child.stdout.destroy();
-        child.stdin.destroy();
-        resolve(result);
+        for (const stream of child.stdio) stream?.destroy();
+        // Hold the result, and so the slot, until the process is gone.
+        void exited.then(release).then(
+          () => resolve(result),
+          () => resolve(result),
+        );
       };
       const abort = (): void => finish({ ok: false, reason: "crashed" });
       const write = (message: unknown): void => {
@@ -146,8 +158,8 @@ export class SubprocessRunner implements CodeActRunner {
       request.signal.addEventListener("abort", abort, { once: true });
       child.once("error", abort);
       child.once("close", abort);
-      child.stdin.on("error", () => undefined);
-      child.stdout.on("error", () => undefined);
+      for (const stream of child.stdio) stream?.on("error", () => undefined);
+      if (input !== undefined) (child.stdio[3] as Writable).end(input);
       const limit = request.maxResultBytes + FRAME_OVERHEAD;
       let chunks: Buffer[] = [];
       let buffered = 0;

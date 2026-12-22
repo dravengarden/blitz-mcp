@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.1"
+version = "2.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/dravengarden/blitz-mcp"
@@ -26,16 +26,16 @@ keywords = ["mcp", "ai", "agent"]
 categories = ["development-tools", "network-programming", "web-programming"]
 
 [workspace.dependencies]
-blitz-protocol = { version = "=2.0.1", path = "crates/blitz-protocol" }
-blitz-skills = { version = "=2.0.1", path = "crates/blitz-skills" }
-blitz-resources = { version = "=2.0.1", path = "crates/blitz-resources" }
-blitz-discovery = { version = "=2.0.1", path = "crates/blitz-discovery" }
-blitz-mrtr = { version = "=2.0.1", path = "crates/blitz-mrtr" }
-blitz-tasks = { version = "=2.0.1", path = "crates/blitz-tasks" }
-blitz-security = { version = "=2.0.1", path = "crates/blitz-security" }
-blitz-observability = { version = "=2.0.1", path = "crates/blitz-observability" }
-blitz-ui = { version = "=2.0.1", path = "crates/blitz-ui" }
-blitz-client = { version = "=2.0.1", path = "crates/blitz-client" }
+blitz-protocol = { version = "=2.1.0", path = "crates/blitz-protocol" }
+blitz-skills = { version = "=2.1.0", path = "crates/blitz-skills" }
+blitz-resources = { version = "=2.1.0", path = "crates/blitz-resources" }
+blitz-discovery = { version = "=2.1.0", path = "crates/blitz-discovery" }
+blitz-mrtr = { version = "=2.1.0", path = "crates/blitz-mrtr" }
+blitz-tasks = { version = "=2.1.0", path = "crates/blitz-tasks" }
+blitz-security = { version = "=2.1.0", path = "crates/blitz-security" }
+blitz-observability = { version = "=2.1.0", path = "crates/blitz-observability" }
+blitz-ui = { version = "=2.1.0", path = "crates/blitz-ui" }
+blitz-client = { version = "=2.1.0", path = "crates/blitz-client" }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "base64", "schemars"] }
 schemars = "1.2.2"
 serde = { version = "1.0.228", features = ["derive"] }

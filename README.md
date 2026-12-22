@@ -79,10 +79,10 @@ valid fields, the expected signature and ``Did you mean `region`?``.
 
 | Language | Command |
 | --- | --- |
-| TypeScript, Node 24+ | `npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz-mcp-2.0.1.tgz zod@4.6.7` |
-| Rust 1.95+ | `cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.0.1` |
+| TypeScript, Node 24+ | `npm install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.0/blitz-mcp-2.1.0.tgz zod@4.6.7` |
+| Rust 1.95+ | `cargo add blitz-mcp --git https://github.com/dravengarden/blitz-mcp --tag v2.1.0` |
 | Go 1.25+ | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0` |
-| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.0.1/blitz_mcp-2.0.1-py3-none-any.whl` |
+| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.0/blitz_mcp-2.1.0-py3-none-any.whl` |
 
 Blitz is not on npm, crates.io or PyPI yet. Do not install a `blitz-mcp` package from there.
 
@@ -125,7 +125,8 @@ do not reach them first. Drafts of MCP 2027-03-30 are behind
 - **Clients must support MCP 2026-07-28.** There is no `initialize` handshake or session fallback.
 - **CodeAct programs only read.** Expose a write as an ordinary tool with its own authorization.
 - **The default runner is not a sandbox for hostile code.** On Linux, `bwrapSandbox` removes network
-  and host file access. It does not limit memory or filter system calls.
+  and host file access, filters system calls and can limit memory per program. It still shares the
+  host kernel; for programs from an adversary use a VM.
   See [ADR 0008](docs/adr/0008-opt-in-codeact-and-broker.md).
 - **Authentication, storage and consent stay with your host.** Read
   [supply-chain and auth](knowledge/supply-chain-and-auth.md) before exposing a server.

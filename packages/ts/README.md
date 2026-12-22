@@ -368,12 +368,38 @@ sandbox for hostile code**: Node's permission model does not make that claim and
 does not cover the network on Node 24. On Linux, add bubblewrap:
 
 ```ts
-const runner = new SubprocessRunner({ wrap: bwrapSandbox({ bwrapPath: "/usr/bin/bwrap" }) });
+const runner = new SubprocessRunner({
+  wrap: bwrapSandbox({
+    bwrapPath: "/usr/bin/bwrap",
+    limits: {
+      parent: "/sys/fs/cgroup/system.slice/my-server.service",
+      memoryBytes: 256 * 1024 * 1024,
+    },
+  }),
+});
 ```
 
-This removes network and host file access. It adds no seccomp filter and no memory
-or CPU limit, so start the server in a limited cgroup as well. For programs from an
-adversary, implement `CodeActRunner` over workerd or a VM.
+This removes network and host file access. A seccomp filter for x64 and arm64
+refuses sockets, new namespaces, tracing, mounting, io_uring, BPF, keyrings and
+similar calls. The filter lists what is refused; it is not an allowlist.
+
+`limits` is optional, and without it a program can exhaust the host's memory. It
+gives each program a cgroup with a memory limit, no swap and at most
+`maxProcesses` (64) processes and threads. The server must run below a delegated
+cgroup, for example in a systemd service:
+
+```ini
+[Service]
+Delegate=yes
+DelegateSubgroup=server
+MemoryMax=4G
+CPUQuota=200%
+```
+
+`bwrapSandbox` throws when it cannot set these limits. There is no CPU limit per
+program, only `timeout_ms`; use the service's `CPUQuota` for the total. The
+sandbox shares the host kernel. For programs from an adversary, implement
+`CodeActRunner` over workerd or a VM.
 
 A host with its own transport and storage can use `CodeActEngine` from
 `blitz-mcp/codeact/core`. It needs only Zod and always takes an explicit runner.

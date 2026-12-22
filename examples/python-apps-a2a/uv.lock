@@ -87,7 +87,7 @@ dev = [{ name = "pytest", specifier = "==9.2.0" }]
 
 [[package]]
 name = "blitz-mcp"
-version = "2.0.1"
+version = "2.1.0"
 source = { editable = "../../packages/python" }
 dependencies = [
     { name = "anyio" },

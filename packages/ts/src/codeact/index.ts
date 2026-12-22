@@ -25,10 +25,12 @@ import { SubprocessRunner } from "./subprocess.js";
 
 export * from "./core.js";
 export { bwrapSandbox, type BwrapOptions } from "./bwrap.js";
+export type { CgroupLimits } from "./cgroup.js";
 export {
   SubprocessRunner,
   type RunnerCommand,
   type SubprocessRunnerOptions,
+  type WrappedCommand,
 } from "./subprocess.js";
 
 export type CodeActOverflow =
