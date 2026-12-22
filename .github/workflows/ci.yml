@@ -74,6 +74,12 @@ jobs:
             cargo test --workspace --all-features --locked
             cargo test -p blitz-mcp --no-default-features --locked
           '
+      - name: Test the containment of a real sandbox
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          nix develop --no-update-lock-file -c cargo test -p blitz-sandbox --locked -- --ignored
 
   # An application resolves its own versions, so the lockfile cannot prove that
   # the published requirements still build.

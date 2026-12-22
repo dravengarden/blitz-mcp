@@ -12,6 +12,7 @@ members = [
     "crates/blitz-ui",
     "crates/blitz-client",
     "crates/blitz-mcp",
+    "crates/blitz-sandbox",
 ]
 
 [workspace.package]
