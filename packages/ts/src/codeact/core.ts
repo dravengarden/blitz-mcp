@@ -6,7 +6,7 @@
 import { canonicalJson, utf8Length, type JsonValue, type Sha256Digest } from "../types.js";
 import { failure, type CodeActFailure } from "./errors.js";
 import { help, type HelpResult } from "./help.js";
-import { prepareProgram } from "./program.js";
+import { programChecker } from "./checker.js";
 import type { InvokeResult, NamespaceRegistry } from "./registry.js";
 import type { CodeActRunner, RunnerResult } from "./runner.js";
 import { Slots } from "./slots.js";
@@ -122,6 +122,7 @@ export class CodeActEngine<C = undefined> {
   /**
    * Validate and run one program, without result projection. A request waits for
    * a slot for at most its own `timeout_ms`, and then runs for at most as long.
+   * Checking the program in between has a separate, fixed limit.
    */
   async run(
     request: Pick<CodeActRequest, "code" | "language" | "timeout_ms">,
@@ -145,10 +146,22 @@ export class CodeActEngine<C = undefined> {
           invalid_field: "timeout_ms",
         }),
       );
-    const program = prepareProgram({ code, language: request.language ?? "ts" }, this.registry);
-    if (!program.ok) return program;
     const refused = await this.#slots.acquire(timeoutMs, call.signal);
     if (refused !== null) return fail(refused);
+    // Inside the slot, so that the queue also bounds the programs waiting for a check.
+    const { root, bindings } = this.registry;
+    const program = await programChecker.check({
+      code,
+      language: request.language ?? "ts",
+      root,
+      bindings,
+    });
+    if (!program.ok) {
+      this.#slots.release();
+      return fail(
+        "unknown" in program ? this.registry.unknownSymbol(program.unknown) : program.error,
+      );
+    }
     const outcome = await this.#supervise(program.source, timeoutMs, call);
     if (!outcome.ok) return outcome;
     try {

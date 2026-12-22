@@ -12,6 +12,9 @@ export type PreparedProgram =
   | { readonly ok: true; readonly source: string }
   | { readonly ok: false; readonly error: CodeActFailure };
 
+/** A checked program, or the name of an SDK symbol that does not exist. */
+export type CheckedProgram = PreparedProgram | { readonly ok: false; readonly unknown: string };
+
 /** The part of a registry needed to check symbols before execution. */
 export interface ProgramSymbols {
   readonly root: string;
@@ -22,6 +25,8 @@ export interface ProgramSymbols {
 const regexKeywords = new Set(
   "return typeof case in of delete void throw new do else await yield instanceof".split(" "),
 );
+
+const lineEnd = /[\n\r\u2028\u2029]/gu;
 
 /** Blank literal and comment contents, preserving offsets and line breaks. */
 export function maskLiterals(source: string): string {
@@ -57,7 +62,8 @@ export function maskLiterals(source: string): string {
     const next = text[i + 1];
     if (/\s/u.test(char)) i++;
     else if (char === "/" && (next === "/" || next === "*")) {
-      const end = next === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2);
+      lineEnd.lastIndex = i;
+      const end = next === "/" ? (lineEnd.exec(text)?.index ?? -1) : text.indexOf("*/", i + 2);
       const stop = end < 0 ? text.length : next === "/" ? end : end + 2;
       blank(i, stop);
       i = stop;
@@ -145,7 +151,8 @@ function parseFailure(source: string): CodeActFailure | null {
     try {
       new Script(wrapped, { filename: PROGRAM_FILENAME, lineOffset: -1 });
     } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
+      // V8 reports exhausted stack space with another error class.
+      if (!(error instanceof SyntaxError)) return tooComplex();
       const line = /^program\.js:(\d+)/u.exec(error.stack ?? "")?.[1];
       return failure("syntax_error", error.message + (line ? ` (line ${line})` : ""), {
         hint: "Send a function body: statements with top-level await and a final return.",
@@ -155,6 +162,28 @@ function parseFailure(source: string): CodeActFailure | null {
   return null;
 }
 
+const maxNesting = 256;
+/** A program that a parser cannot handle in reasonable space or time. */
+export function tooComplex(): CodeActFailure {
+  return failure("syntax_error", "The program is too deeply nested or too complex to parse", {
+    hint: "Split it into simpler statements with intermediate variables.",
+  });
+}
+function nestedTooDeeply(masked: string): boolean {
+  let depth = 0;
+  for (const [bracket] of masked.matchAll(/[()[\]{}]/gu)) {
+    if (!"([{".includes(bracket)) depth--;
+    else if (++depth > maxNesting) return true;
+  }
+  return false;
+}
+
+let broken = false;
+/** After an internal crash, Node's stripper refuses every program in this thread. */
+export function stripperIsBroken(): boolean {
+  return broken;
+}
+
 function strip(code: string): { ok: true; source: string } | { ok: false; error: CodeActFailure } {
   const opening = "async function program() {\n";
   try {
@@ -162,11 +191,18 @@ function strip(code: string): { ok: true; source: string } | { ok: false; error:
     return { ok: true, source: stripped.slice(opening.length, -2) };
   } catch (error) {
     const codeName = error instanceof Error && "code" in error ? error.code : undefined;
+    if (
+      codeName !== "ERR_INVALID_TYPESCRIPT_SYNTAX" &&
+      codeName !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX"
+    ) {
+      broken = true;
+      return { ok: false, error: tooComplex() };
+    }
     const unsupported = codeName === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX";
     const kind: CodeActErrorCode = unsupported ? "unsupported_syntax" : "syntax_error";
     return {
       ok: false,
-      error: failure(kind, error instanceof Error ? error.message : "Invalid TypeScript", {
+      error: failure(kind, (error as Error).message, {
         hint: unsupported
           ? "Only erasable TypeScript is supported; avoid enum, namespace and parameter properties."
           : "Send a function body: statements with top-level await and a final return.",
@@ -179,9 +215,24 @@ function strip(code: string): { ok: true; source: string } | { ok: false; error:
  * Strip annotations and reject predictable mistakes before starting a runner.
  * This gives fast, precise feedback. It is NOT a security boundary: the runner's
  * missing bindings and its containment are.
+ *
+ * It parses in the calling thread, where a hostile program can take exponential
+ * time. `CodeActEngine.run` checks programs in a thread that it can replace.
  */
 export function prepareProgram(program: ProgramSource, symbols: ProgramSymbols): PreparedProgram {
+  const checked = checkProgram(program, symbols.root, symbols.bindings);
+  return "unknown" in checked
+    ? { ok: false, error: symbols.unknownSymbol(checked.unknown) }
+    : checked;
+}
+
+export function checkProgram(
+  program: ProgramSource,
+  root: string,
+  bindings: ProgramSymbols["bindings"],
+): CheckedProgram {
   let source = program.code;
+  if (nestedTooDeeply(maskLiterals(source))) return { ok: false, error: tooComplex() };
   if (program.language === "ts") {
     const stripped = strip(source);
     if (!stripped.ok)
@@ -193,7 +244,9 @@ export function prepareProgram(program: ProgramSource, symbols: ProgramSymbols):
   if (denied) return { ok: false, error: denied };
   const invalid = parseFailure(source);
   if (invalid) {
-    const isTypeScript = program.language === "js" && strip(source).ok;
+    const stripped = program.language === "js" ? strip(source) : undefined;
+    // Stripping alone accepts a program that closes its wrapper.
+    const isTypeScript = stripped?.ok === true && parseFailure(stripped.source) === null;
     return {
       ok: false,
       error: isTypeScript
@@ -202,20 +255,17 @@ export function prepareProgram(program: ProgramSource, symbols: ProgramSymbols):
     };
   }
   const id = "([A-Za-z_$][\\w$]*)";
+  // Not a property of another object, but possibly spread.
   const access = new RegExp(
-    `(?<![\\w$.])${symbols.root}\\s*\\??\\.\\s*${id}(?:\\s*\\??\\.\\s*${id})?`,
+    `(?<![\\w$]|(?<!\\.\\.)\\.)${root}\\s*\\??\\.\\s*${id}(?:\\s*\\??\\.\\s*${id})?`,
     "gu",
   );
   for (const [, namespace = "", method] of masked.matchAll(access)) {
-    const methods = Object.hasOwn(symbols.bindings, namespace)
-      ? symbols.bindings[namespace]
-      : undefined;
+    const methods = Object.hasOwn(bindings, namespace) ? bindings[namespace] : undefined;
     if (methods === undefined || (method !== undefined && !methods.includes(method)))
       return {
         ok: false,
-        error: symbols.unknownSymbol(
-          [symbols.root, namespace, ...(method === undefined ? [] : [method])].join("."),
-        ),
+        unknown: [root, namespace, ...(method === undefined ? [] : [method])].join("."),
       };
   }
   return { ok: true, source };

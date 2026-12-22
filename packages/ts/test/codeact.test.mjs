@@ -646,12 +646,15 @@ test("concurrent programs are bounded and queued in order", async () => {
     },
   };
   const service = make({ runner, limits: { maxConcurrent: 1, maxQueued: 2 } });
-  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  // The program check runs on another thread before the runner starts.
+  const until = async (count) => {
+    while (started.length < count) await new Promise((resolve) => setTimeout(resolve, 1));
+  };
   const cancel = new AbortController();
   const first = run("return 1", {}, service);
   const cancelled = service.run({ code: "return 2" }, { ...call, signal: cancel.signal });
   const third = run("return 3", {}, service);
-  await settled();
+  await until(1);
   assert.deepEqual(started, ["return 1"]);
   assert.equal((await fails("return 4", "busy", {}, service)).hint, "Retry shortly.");
   cancel.abort();
@@ -660,12 +663,12 @@ test("concurrent programs are bounded and queued in order", async () => {
   await fails("return 5", "busy", { timeout_ms: 20 }, service);
   finish.shift()();
   assert.equal((await first).ok, true);
-  await settled();
+  await until(2);
   assert.deepEqual(started, ["return 1", "return 3"]);
   finish.shift()();
   assert.equal((await third).ok, true);
   const last = run("return 6", {}, service);
-  await settled();
+  await until(3);
   finish.shift()();
   assert.equal((await last).ok, true);
   assert.throws(() => make({ limits: { maxConcurrent: 0 } }), RangeError);
@@ -681,6 +684,24 @@ test("a timed-out program holds its slot until the runner settles", async () => 
   settle({ ok: false, reason: "crashed" });
   await new Promise((resolve) => setImmediate(resolve));
   await fails("return 1", "timeout", { timeout_ms: 10 }, service);
+});
+
+test("a program that defeats the parser harms neither the host nor later programs", async () => {
+  const ticks = [];
+  const timer = setInterval(() => ticks.push(performance.now()), 20);
+  // Each level doubles the parse time.
+  const slow = fails("return " + "<a>(".repeat(40), "syntax_error");
+  const next = ok("const value: number = 1; return value;");
+  assert.match((await slow).hint, /simpler statements/u);
+  assert.equal(await next, 1);
+  clearInterval(timer);
+  assert.ok(ticks.length > 20, "the event loop kept running");
+  // Without brackets, nesting exhausts the stack of the stripper or of V8 instead.
+  for (const language of ["ts", "js"]) {
+    const error = await fails("return " + "!".repeat(60_000) + "1", "syntax_error", { language });
+    assert.match(error.hint, /simpler statements/u);
+    assert.equal(await ok("const value: number = 2; return value;"), 2);
+  }
 });
 
 test("core entrypoint needs a runner and does not load the MCP SDK", async () => {

@@ -357,6 +357,11 @@ queues `maxQueued` more (32); further requests fail with `busy`. Create it once,
 outside the server factory, or the limit does not apply. A queued request waits
 for at most its own `timeout_ms`.
 
+A program is checked in a shared worker thread before it runs, because parsing a
+hostile one could block the host. A check that takes three seconds is refused and
+the thread replaced. Under Node's permission model, start the host with
+`--allow-worker`.
+
 A result carries the data in `structuredContent` and again as JSON text, for
 clients that read only `content`. Set `textContent: false` if none do. Use overflow mode `inline_bounded` behind a broker
 that stores large results itself.

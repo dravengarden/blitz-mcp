@@ -1,5 +1,5 @@
 import type { Sha256Digest } from "../types.js";
-import { didYouMean, failure, type CodeActFailure } from "./errors.js";
+import { didYouMean, failure, firstCodePoints, type CodeActFailure } from "./errors.js";
 import type { NamespaceRegistry } from "./registry.js";
 
 export interface HelpDocument {
@@ -17,8 +17,7 @@ export type HelpResult =
  * or a comma-separated batch. One unknown topic fails the batch.
  */
 export function help<C>(registry: NamespaceRegistry<C>, query: string = "index"): HelpResult {
-  const requested = query
-    .slice(0, 4096)
+  const requested = firstCodePoints(query, 4096)
     .split(",")
     .map((topic) => topic.trim())
     .filter(Boolean);
@@ -48,7 +47,7 @@ export function help<C>(registry: NamespaceRegistry<C>, query: string = "index")
         ok: false,
         error: failure("unknown_topic", "Unknown help topic", {
           invalid_field: "help",
-          symbol: topic.slice(0, 128),
+          symbol: firstCodePoints(topic, 128),
           valid_options: options,
           hint: didYouMean(local, options) ?? "Use index to list all namespaces.",
         }),

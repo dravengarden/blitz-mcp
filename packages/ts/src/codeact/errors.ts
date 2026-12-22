@@ -48,10 +48,20 @@ export const codeActFailureSchema: z.ZodType<CodeActFailure> = z.strictObject({
 const MAX_TEXT = 500;
 const MAX_OPTIONS = 64;
 
+/** The first `length` code points, so that every language cuts text at the same place. */
+export function firstCodePoints(value: string, length: number): string {
+  // A code point is at most two UTF-16 units, which bounds the work on long input.
+  return Array.from(value.slice(0, length * 2))
+    .slice(0, length)
+    .join("");
+}
+
 /** First line only, well-formed and length bounded: stack traces never pass through. */
 export function boundedText(value: string): string {
   const line = value.toWellFormed().split(/[\r\n]/u, 1)[0] ?? "";
-  return line.length <= MAX_TEXT ? line : line.slice(0, MAX_TEXT - 1).toWellFormed() + "…";
+  return firstCodePoints(line, MAX_TEXT) === line
+    ? line
+    : firstCodePoints(line, MAX_TEXT - 1) + "…";
 }
 
 export function failure(
@@ -87,7 +97,9 @@ export class CodeActError extends Error {
   }
 }
 
-function distance(a: string, b: string): number {
+function distance(left: string, right: string): number {
+  const a = Array.from(left);
+  const b = Array.from(right);
   let row = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
@@ -107,12 +119,12 @@ function distance(a: string, b: string): number {
 
 /** Deterministic nearest-name suggestion, or null when nothing is plausibly a typo. */
 export function didYouMean(received: string, options: readonly string[]): string | null {
-  const wanted = received.slice(0, 128).toLowerCase();
+  const wanted = firstCodePoints(received, 128).toLowerCase();
   const ranked = options
     .map((option) => ({ option, score: distance(wanted, option.toLowerCase()) }))
     .sort((a, b) => a.score - b.score || compareStrings(a.option, b.option));
   const best = ranked[0];
-  return best !== undefined && best.score <= Math.max(2, Math.floor(wanted.length / 3))
+  return best !== undefined && best.score <= Math.max(2, Math.floor(Array.from(wanted).length / 3))
     ? `Did you mean \`${best.option}\`?`
     : null;
 }

@@ -1,4 +1,4 @@
-import { compareStrings, isRecord } from "../types.js";
+import { canonicalJson, compareStrings, isRecord } from "../types.js";
 
 /** Compact TypeScript for the JSON Schema subset that Zod emits. */
 const identifier = /^[A-Za-z_$][\w$]*$/u;
@@ -17,7 +17,7 @@ function comment(schema: Record<string, unknown>): string {
   range(schema.minLength, schema.maxLength, " chars");
   range(schema.minItems, schema.maxItems, " items");
   if (typeof schema.format === "string") notes.push(schema.format);
-  if (schema.default !== undefined) notes.push("default " + JSON.stringify(schema.default));
+  if (schema.default !== undefined) notes.push("default " + canonicalJson(schema.default));
   return notes.length ? ` /* ${oneLine(notes.join(", "))} */` : "";
 }
 
@@ -66,8 +66,8 @@ function objectType(schema: Record<string, unknown>): string {
 /** Unsupported or recursive constructs degrade to `unknown`, never to a wrong type. */
 export function typeOf(schema: unknown): string {
   if (!isRecord(schema)) return "unknown";
-  if (Object.hasOwn(schema, "const")) return JSON.stringify(schema.const);
-  if (Array.isArray(schema.enum)) return union(schema.enum.map((value) => JSON.stringify(value)));
+  if (Object.hasOwn(schema, "const")) return canonicalJson(schema.const);
+  if (Array.isArray(schema.enum)) return union(schema.enum.map(canonicalJson));
   const alternatives = schema.anyOf ?? schema.oneOf;
   if (Array.isArray(alternatives)) return union(alternatives.map(typeOf));
   if (Array.isArray(schema.allOf))
