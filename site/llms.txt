@@ -2,7 +2,7 @@
 
 > Give agents a large API through one small MCP tool. The server registers typed, read-only functions; the model fetches declarations on demand and sends a TypeScript program that returns only the answer. Extends the official MCP SDKs. Clients must support MCP 2026-07-28.
 
-Blitz is installed from GitHub Releases. It is not on npm, crates.io or PyPI yet.
+Install Blitz with `npm install blitz-mcp zod@4.6.7` or `cargo add blitz-mcp`. The Python package is on GitHub Releases, not on PyPI yet.
 
 ## Docs
 

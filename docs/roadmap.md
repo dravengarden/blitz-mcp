@@ -21,9 +21,7 @@
 
 ## Now
 
-1. Publish 2.1.0 to npm and crates.io; see
-   [packaging and releases](guides/packaging-and-releases.md).
-2. CodeAct in Rust, after its error shape, help and catalog digest have shared
+1. CodeAct in Rust, after its error shape, help and catalog digest have shared
    conformance vectors.
 
 TypeScript and Rust are the primary SDKs. Go and Python follow the shared
