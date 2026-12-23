@@ -23,6 +23,7 @@ security = ["dep:blitz-security"]
 observability = ["dep:blitz-observability"]
 ui = ["dep:blitz-ui"]
 client = ["dep:blitz-client"]
+codeact = ["dep:blitz-codeact"]
 experimental-2027-03-30 = [
     "blitz-protocol/experimental-2027-03-30",
     "blitz-client?/experimental-2027-03-30",
@@ -40,6 +41,7 @@ blitz-security = { workspace = true, optional = true }
 blitz-observability = { workspace = true, optional = true }
 blitz-ui = { workspace = true, optional = true }
 blitz-client = { workspace = true, optional = true }
+blitz-codeact = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde.workspace = true

@@ -54,12 +54,13 @@ jobs:
             oxfmt --check
             npm test
             npm pack --dry-run
-            python3 ../../tools/embed_child.py --check
+            python3 ../../tools/embed_codeact.py --check
           '
       - name: Test the sandbox limits in a delegated cgroup
         run: |
           nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
-            sudo "$(command -v env)" PATH="$PATH:/usr/bin" packages/ts/test/cgroup.sh --uid="$(id -un)"
+            sudo "$(command -v env)" PATH="$PATH:/usr/bin" \
+              tools/in_cgroup.sh --uid="$(id -un)" -- node --test packages/ts/test/codeact.test.mjs
           '
 
   rust:
@@ -67,13 +68,25 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Allow unprivileged user namespaces for the sandbox tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Format, lint, test all features, and test the default facade without features
+        env:
+          BLITZ_REQUIRE_BWRAP: "1"
         run: |
           nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
             cargo test --workspace --all-features --locked
             cargo test -p blitz-mcp --no-default-features --locked
+          '
+      - name: Test the CodeAct sandbox limits in a delegated cgroup
+        run: |
+          nix develop --no-update-lock-file -c bash -eu -o pipefail -c '
+            test=$(cargo test -p blitz-codeact --lib --no-run --locked --message-format=json |
+              jq -r "select(.executable != null).executable")
+            sudo "$(command -v env)" PATH="$PATH:/usr/bin" \
+              tools/in_cgroup.sh --uid="$(id -un)" -- "$test" sandbox
           '
 
   # An application resolves its own versions, so the lockfile cannot prove that

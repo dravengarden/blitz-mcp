@@ -1,4 +1,6 @@
-use crate::{CodeActFailure, Runner, RunnerError, RunnerFuture, RunnerRequest, SdkResult};
+use crate::{
+    BwrapSandbox, CodeActFailure, Runner, RunnerError, RunnerFuture, RunnerRequest, SdkResult,
+};
 use blitz_protocol::Error;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
@@ -6,6 +8,8 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    io,
     path::PathBuf,
     process::Stdio,
 };
@@ -17,7 +21,7 @@ use tokio::{
 };
 
 /// The child of the TypeScript package, so that both languages behave alike.
-const CHILD: &str = include_str!("child.mjs");
+const CHILD: &str = include_str!("embedded/child.mjs");
 const FRAME_OVERHEAD: usize = 64 * 1024;
 
 /// Runs each program in a fresh Node.js process, version 24 or later.
@@ -27,11 +31,13 @@ const FRAME_OVERHEAD: usize = 64 * 1024;
 /// realm that contains only ECMAScript built-ins and the SDK.
 ///
 /// Node.js does not claim to contain hostile code, and its permission model does
-/// not cover the network here. Use another [`Runner`] for untrusted programs.
+/// not cover the network here. Add a [`sandbox`](Self::sandbox), or use another
+/// [`Runner`], for untrusted programs.
 #[derive(Clone, Debug)]
 pub struct NodeRunner {
     node: PathBuf,
     max_heap_mib: u32,
+    sandbox: Option<BwrapSandbox>,
 }
 
 impl NodeRunner {
@@ -47,6 +53,7 @@ impl NodeRunner {
         Ok(Self {
             node,
             max_heap_mib: 128,
+            sandbox: None,
         })
     }
 
@@ -63,34 +70,72 @@ impl NodeRunner {
         Ok(self)
     }
 
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.node);
-        command
-            .args([
-                "--permission",
-                "--disallow-code-generation-from-strings",
-                "--no-warnings",
-                &format!("--max-old-space-size={}", self.max_heap_mib),
-                "--input-type=module",
-                "--eval",
-                CHILD,
-            ])
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            // Its own group, so that descendants are killed with it.
-            .process_group(0);
-        command
+    /// Run every process in a sandbox.
+    #[must_use]
+    pub fn sandbox(mut self, sandbox: BwrapSandbox) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        [
+            "--permission",
+            "--disallow-code-generation-from-strings",
+            "--no-warnings",
+            &format!("--max-old-space-size={}", self.max_heap_mib),
+            "--input-type=module",
+            "--eval",
+            CHILD,
+        ]
+        .map(Into::into)
+        .into()
+    }
+
+    async fn execute(
+        self,
+        args: Vec<OsString>,
+        request: RunnerRequest,
+    ) -> Result<Value, RunnerError> {
+        if request.stopped.is_cancelled() {
+            return Err(RunnerError::Crashed);
+        }
+        let (command, cgroup) = if let Some(sandbox) = &self.sandbox {
+            sandbox
+                .command(&self.node, args)
+                .map_err(|_| RunnerError::Crashed)?
+        } else {
+            let mut command = Command::new(&self.node);
+            command.args(args);
+            (command, None)
+        };
+        let result = match spawn(command) {
+            Ok(process) => supervise(process, &request).await,
+            Err(_) => Err(RunnerError::Crashed),
+        };
+        if let Some(cgroup) = cgroup {
+            cgroup.remove().await;
+        }
+        result
     }
 }
 
 impl Runner for NodeRunner {
     fn run(&self, request: RunnerRequest) -> RunnerFuture {
-        let command = self.command();
-        Box::pin(async move { execute(command, request).await })
+        Box::pin(self.clone().execute(self.args(), request))
     }
+}
+
+fn spawn(mut command: Command) -> io::Result<Process> {
+    command
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // Its own group, so that descendants are killed with it.
+        .process_group(0)
+        .spawn()
+        .map(Process)
 }
 
 /// Kills the process group on drop, unless the leader was already waited for.
@@ -112,11 +157,7 @@ impl Drop for Process {
     }
 }
 
-async fn execute(mut command: Command, request: RunnerRequest) -> Result<Value, RunnerError> {
-    if request.stopped.is_cancelled() {
-        return Err(RunnerError::Crashed);
-    }
-    let mut process = Process(command.spawn().map_err(|_| RunnerError::Crashed)?);
+async fn supervise(mut process: Process, request: &RunnerRequest) -> Result<Value, RunnerError> {
     let (Some(stdin), Some(stdout)) = (process.0.stdin.take(), process.0.stdout.take()) else {
         return Err(RunnerError::Crashed);
     };
@@ -124,7 +165,7 @@ async fn execute(mut command: Command, request: RunnerRequest) -> Result<Value, 
     let result = tokio::select! {
         biased;
         () = request.stopped.cancelled() => Err(RunnerError::Crashed),
-        result = converse(&request, stdout, &outbox) => result,
+        result = converse(request, stdout, &outbox) => result,
         // Separate from reading, since the child does not read while it writes.
         () = write(stdin, messages) => Err(RunnerError::Crashed),
     };
@@ -304,7 +345,162 @@ fn well_formed(json: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::well_formed;
+    use super::{NodeRunner, well_formed};
+    use crate::{BwrapSandbox, CgroupLimits, RunnerError, RunnerRequest, Sdk, SdkResult};
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+    use tokio_util::sync::CancellationToken;
+
+    fn on_path(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|directory| directory.join(name))
+            .find(|file| file.is_file())
+    }
+
+    /// Run a script with full Node.js privileges, so that only a sandbox can stop it.
+    async fn privileged(sandbox: BwrapSandbox, script: &str) -> Result<Value, RunnerError> {
+        let runner = NodeRunner::new(on_path("node").unwrap()).unwrap();
+        let request = RunnerRequest {
+            source: String::new(),
+            root: "sdk".into(),
+            bindings: BTreeMap::new(),
+            timeout: Duration::from_secs(20),
+            max_calls: 1,
+            max_result_bytes: 4096,
+            stopped: CancellationToken::new(),
+            sdk: Sdk::new(|_, _| async { SdkResult::Ok(Value::Null) }),
+        };
+        let script = format!(
+            "const done = (value) => console.log(JSON.stringify({{ type: 'done', value }}));{script}"
+        );
+        let args = vec!["-e".into(), script.into()];
+        let running = runner.sandbox(sandbox).execute(args, request);
+        tokio::time::timeout(Duration::from_secs(30), running)
+            .await
+            .unwrap()
+    }
+
+    /// `None` where bubblewrap cannot run, unless the environment requires it.
+    async fn sandbox() -> Option<BwrapSandbox> {
+        let sandbox = on_path("bwrap").and_then(|bwrap| BwrapSandbox::new(bwrap).ok());
+        if let Some(sandbox) = sandbox
+            && privileged(sandbox.clone(), "done(1)").await == Ok(json!(1))
+        {
+            return Some(sandbox);
+        }
+        assert!(
+            std::env::var_os("BLITZ_REQUIRE_BWRAP").is_none(),
+            "bwrap must be usable"
+        );
+        None
+    }
+
+    #[tokio::test]
+    async fn the_sandbox_contains_a_privileged_process() {
+        let Some(sandbox) = sandbox().await else {
+            return;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let script = r#"
+            const fs = require("node:fs");
+            const denied = (f) => { try { f(); return false; } catch { return true; } };
+            const socket = require("node:net").connect(PORT, "127.0.0.1");
+            const report = (network) => done({
+              network,
+              environment: Object.keys(process.env).filter((name) => name !== "PWD"),
+              passwd: denied(() => fs.readFileSync("/etc/passwd")),
+              sources: denied(() => fs.readFileSync(SOURCE)),
+              write: ["/x", "/tmp/x", "/usr/x"].every((path) => denied(() => fs.writeFileSync(path, ""))),
+              processes: fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).length,
+              capabilities: /^CapEff:\s*0+$/m.test(fs.readFileSync("/proc/self/status", "utf8")),
+              seccomp: /^Seccomp:\s*(\d)/m.exec(fs.readFileSync("/proc/self/status", "utf8"))[1],
+            });
+            socket.on("connect", () => report("connected")).on("error", (error) => report(error.code));"#
+            .replace("PORT", &listener.local_addr().unwrap().port().to_string())
+            .replace("SOURCE", &json!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).to_string());
+        let seen = privileged(sandbox, &script).await.unwrap();
+        assert!(seen["processes"].as_u64().unwrap() <= 2, "{seen}");
+        let mut seen = seen;
+        seen.as_object_mut().unwrap().remove("processes");
+        assert_eq!(
+            seen,
+            json!({
+                "network": "EPERM",
+                "environment": [],
+                "passwd": true,
+                "sources": true,
+                "write": true,
+                "capabilities": true,
+                "seccomp": "2",
+            })
+        );
+    }
+
+    /// Run this in a delegated cgroup with `tools/in_cgroup.sh`.
+    #[tokio::test]
+    async fn the_sandbox_limits_memory_and_processes() {
+        let Some(parent) = std::env::var_os("BLITZ_TEST_CGROUP").map(PathBuf::from) else {
+            return;
+        };
+        let limits = CgroupLimits {
+            parent: parent.clone(),
+            memory_bytes: 192 * 1024 * 1024,
+            max_processes: 32,
+        };
+        let sandbox = sandbox().await.unwrap().limits(limits).unwrap();
+        assert_eq!(privileged(sandbox.clone(), "done(1)").await, Ok(json!(1)));
+        // Buffers are outside the V8 heap.
+        let memory = "const kept = []; while (true) kept.push(Buffer.alloc(1 << 24, 1));";
+        assert_eq!(
+            privileged(sandbox.clone(), memory).await,
+            Err(RunnerError::Crashed)
+        );
+        let processes = r#"
+            let refused = 0;
+            for (let i = 0; i < 40; i++)
+              require("node:child_process")
+                .spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" })
+                .on("error", () => refused++);
+            setTimeout(() => done(refused), 500);"#;
+        let refused = privileged(sandbox, processes).await;
+        assert!(refused != Ok(json!(0)), "{refused:?}");
+        let left = std::fs::read_dir(parent).unwrap().flatten();
+        let left = left.filter(|entry| entry.file_name().to_string_lossy().starts_with("blitz-"));
+        assert_eq!(left.count(), 0);
+    }
+
+    #[test]
+    fn a_sandbox_that_cannot_be_enforced_is_refused() {
+        const MEMORY: u64 = 64 * 1024 * 1024;
+
+        assert!(BwrapSandbox::new("bwrap").is_err());
+        let Ok(sandbox) = BwrapSandbox::new("/usr/bin/bwrap") else {
+            return;
+        };
+        let limits = |parent: &str, memory_bytes, max_processes| {
+            sandbox.clone().limits(CgroupLimits {
+                parent: parent.into(),
+                memory_bytes,
+                max_processes,
+            })
+        };
+        let code =
+            |parent, memory, processes| limits(parent, memory, processes).unwrap_err().to_string();
+        assert_ne!(
+            code("/nonexistent", MEMORY - 1, 16),
+            code("/nonexistent", MEMORY, 16)
+        );
+        assert_ne!(
+            code("/nonexistent", MEMORY, 15),
+            code("/nonexistent", MEMORY, 16)
+        );
+        assert_ne!(
+            code("nonexistent", MEMORY, 16),
+            code("/nonexistent", MEMORY, 16)
+        );
+        assert!(sandbox.read_only_paths(["usr".into()]).is_err());
+    }
 
     #[test]
     fn only_lone_surrogates_are_replaced() {

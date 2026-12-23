@@ -16,15 +16,40 @@ application tool surface.
 | observability | blitz-observability | W3C carriers, bounded telemetry and OpenTelemetry/Tower adapters |
 | ui | blitz-ui | App HTML resources, restrictive resource CSP and compact model output |
 | client | blitz-client | Composed SDK client |
+| codeact (from 2.2.0) | blitz-codeact | One small tool for a large read API: typed SDK registry, compact help, Node.js runner and bubblewrap sandbox |
 | experimental-2027-03-30 | blitz-protocol, blitz-client, blitz-security | Explicit draft opt-in; not advertised by stable entrypoints |
 
-All stable modules are available with the default features. Select only
+All stable modules except codeact are available with the default features. Select only
 the modules needed, or depend directly on independent crates:
 
 ```toml
 [dependencies]
 blitz-mcp = { version = "=2.1.1", default-features = false, features = ["skills", "resources"] }
 ```
+
+## CodeAct
+
+The `codeact` feature gives agents a large read API through one tool. The model
+fetches the declarations it needs and sends a program that calls your typed
+functions. The crate documentation of `blitz-codeact` has an example. Programs
+run in Node.js 24 or later, which the host must have installed.
+
+`NodeRunner` alone is not a sandbox for hostile code. On Linux, add bubblewrap:
+
+```rust,ignore
+let runner = NodeRunner::new("/usr/bin/node")?.sandbox(
+    BwrapSandbox::new("/usr/bin/bwrap")?.limits(CgroupLimits {
+        parent: "/sys/fs/cgroup/system.slice/my-server.service".into(),
+        memory_bytes: 256 * 1024 * 1024,
+        max_processes: 64,
+    })?,
+);
+```
+
+The containment and the systemd settings for `limits` are the same as in the
+[TypeScript package](../../packages/ts/README.md). Without `limits` a program can
+exhaust the memory of the host. For programs from an adversary, implement
+`Runner` over a virtual machine.
 
 ## Composition
 

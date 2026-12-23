@@ -2,7 +2,8 @@
 //!
 //! - [`Registry`] holds the SDK, its compact help and the program checks.
 //! - [`CodeActEngine`] admits and supervises programs.
-//! - [`Runner`] is the execution boundary; [`NodeRunner`] is the default one.
+//! - [`Runner`] is the execution boundary; [`NodeRunner`] is the default one
+//!   and [`BwrapSandbox`] contains it on Linux.
 //! - [`CodeAct`] is the MCP tool, with large results stored as resources.
 //!
 //! The crate follows the same `conformance/codeact` vectors as the TypeScript
@@ -45,6 +46,8 @@
 //! security boundary; the runner must contain the program.
 
 mod budget;
+#[cfg(unix)]
+mod bwrap;
 mod declarations;
 mod engine;
 mod error;
@@ -56,6 +59,8 @@ mod registry;
 mod runner;
 mod tool;
 
+#[cfg(unix)]
+pub use bwrap::{BwrapSandbox, CgroupLimits};
 pub use engine::{CodeActEngine, CodeActLimits};
 pub use error::{CodeActError, CodeActFailure, FailureFields};
 pub use help::HelpDocument;

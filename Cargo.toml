@@ -36,6 +36,7 @@ blitz-tasks = { version = "=2.1.1", path = "crates/blitz-tasks" }
 blitz-security = { version = "=2.1.1", path = "crates/blitz-security" }
 blitz-observability = { version = "=2.1.1", path = "crates/blitz-observability" }
 blitz-ui = { version = "=2.1.1", path = "crates/blitz-ui" }
+blitz-codeact = { version = "=2.1.1", path = "crates/blitz-codeact" }
 blitz-client = { version = "=2.1.1", path = "crates/blitz-client" }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "base64", "schemars"] }
 schemars = "1.2.2"
@@ -66,6 +67,7 @@ opentelemetry = { version = "0.32.0", default-features = false, features = ["tra
 tower = { version = "0.5.3", features = ["util"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "io-util", "time", "net", "process"] }
 tokio-util = "0.7.20"
+command-fds = { version = "0.3.4", features = ["tokio"] }
 rustix = { version = "1.1.6", features = ["process"] }
 tempfile = "3.27.0"
 axum = "0.8.9"

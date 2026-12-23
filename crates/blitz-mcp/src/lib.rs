@@ -2,6 +2,8 @@
 
 #[cfg(feature = "client")]
 pub use blitz_client as client;
+#[cfg(feature = "codeact")]
+pub use blitz_codeact as codeact;
 #[cfg(feature = "discovery")]
 pub use blitz_discovery as discovery;
 #[cfg(feature = "mrtr")]
