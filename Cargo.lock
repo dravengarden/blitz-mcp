@@ -237,7 +237,9 @@ name = "blitz-codeact"
 version = "2.1.1"
 dependencies = [
  "blitz-protocol",
+ "blitz-resources",
  "jsonschema",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
@@ -246,6 +248,7 @@ dependencies = [
  "swc_ecma_parser",
  "swc_ts_fast_strip",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

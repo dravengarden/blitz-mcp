@@ -37,7 +37,7 @@ const childMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call"), id, symbol: z.string(), args: z.unknown() }),
   z.object({ type: z.literal("done"), value: z.unknown() }),
   z.object({ type: z.literal("failed_call"), id }),
-  z.object({ type: z.literal("error"), message: z.string() }),
+  z.object({ type: z.enum(["error", "syntax_error"]), message: z.string() }),
 ]);
 const FRAME_OVERHEAD = 64 * 1024;
 
@@ -151,6 +151,7 @@ export class SubprocessRunner implements CodeActRunner {
               error: failures.get(message.id) ?? failure("handler_error", "An SDK call failed"),
             });
           case "error":
+          case "syntax_error":
             return finish({ ok: false, reason: "runtime_error", message: message.message });
         }
       };

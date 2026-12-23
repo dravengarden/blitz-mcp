@@ -23,7 +23,8 @@ const USE_SDK: &str =
     "Programs can only call the SDK; they have no module, host, network or file access.";
 const NO_EVAL: &str = "Dynamic code generation is disabled.";
 const NO_TIMERS: &str = "Timers are not available; await SDK calls directly.";
-const BODY: &str = "Send a function body: statements with top-level await and a final return.";
+pub(crate) const BODY: &str =
+    "Send a function body: statements with top-level await and a final return.";
 
 /// Language of a submitted program.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -400,7 +401,7 @@ fn syntax_failure(message: &str) -> Box<CodeActFailure> {
 }
 
 /// A program that a parser cannot handle in reasonable space or time.
-fn too_complex() -> Box<CodeActFailure> {
+pub(crate) fn too_complex() -> Box<CodeActFailure> {
     refuse(
         "syntax_error",
         "The program is too deeply nested or too complex to parse",

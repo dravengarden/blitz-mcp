@@ -102,9 +102,18 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
     manifest: string,
   ) => Realm;
   realm = bootstrap(send, JSON.stringify({ root, bindings }));
-  const program: unknown = new Script(wrapProgram(source), {
-    filename: PROGRAM_FILENAME,
-    lineOffset: -1,
-  }).runInContext(context);
+  let program: unknown;
+  try {
+    program = new Script(wrapProgram(source), {
+      filename: PROGRAM_FILENAME,
+      lineOffset: -1,
+    }).runInContext(context);
+  } catch (error) {
+    // For a host whose own check does not use V8, which alone finds some errors.
+    const { message, stack } = error as Error;
+    const at = /^program\.js:(\d+)/u.exec(stack ?? "")?.[1];
+    send(JSON.stringify({ type: "syntax_error", message: message + (at ? ` (line ${at})` : "") }));
+    return;
+  }
   void realm.run(program);
 });

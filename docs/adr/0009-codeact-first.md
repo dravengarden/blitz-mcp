@@ -37,6 +37,10 @@ MCP SDK, the overflow store and the default runner, and copied its source instea
   type stripper. TypeScript checks programs in a worker thread that it replaces
   after three seconds or a crash. Rust cannot stop a thread, so its parser reads a
   limited number of tokens. Both refuse more than 256 nested brackets.
+- **One child.** The Rust runner starts the same child as the TypeScript one, so
+  that programs behave alike, and passes its code on the command line, so that no
+  file has to be installed. `tools/embed_child.py` copies it and CI compares it.
+  Rust therefore needs Node.js at run time, but no JavaScript engine in the host.
 - **Tiers.** New modules start in TypeScript or Rust. Go and Python follow the
   shared conformance corpus. New draft-protocol work is paused.
 

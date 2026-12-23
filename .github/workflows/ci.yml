@@ -54,6 +54,7 @@ jobs:
             oxfmt --check
             npm test
             npm pack --dry-run
+            python3 ../../tools/embed_child.py --check
           '
       - name: Test the sandbox limits in a delegated cgroup
         run: |

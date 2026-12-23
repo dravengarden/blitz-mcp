@@ -1,16 +1,17 @@
 [package]
 name = "blitz-codeact"
-description = "Typed read-only SDK registry, help and program checks for CodeAct"
+description = "CodeAct for MCP servers: programs that call a typed read-only SDK"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-# Not released until it can also run programs; see docs/roadmap.md.
+# Not released until it has a sandbox recipe; see docs/roadmap.md.
 publish = false
 
 [dependencies]
 blitz-protocol.workspace = true
+blitz-resources.workspace = true
 jsonschema.workspace = true
 schemars.workspace = true
 serde.workspace = true
@@ -19,9 +20,11 @@ swc_common.workspace = true
 swc_ecma_ast.workspace = true
 swc_ecma_parser.workspace = true
 swc_ts_fast_strip.workspace = true
-
-[dev-dependencies]
 tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true
