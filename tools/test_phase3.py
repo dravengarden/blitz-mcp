@@ -117,8 +117,9 @@ class TestPhase3ObservationAndAB(unittest.TestCase):
             self.assertTrue(p_client.exists())
 
         # 4. Persisted enrollment with shared HMAC IDs & custom share stays consistent across reconnects & reporting.
+        # The secret decides the arms; a random one would leave an arm too small at times.
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
-            os.environ, {"BLITZ_SESSION_SECRET": os.urandom(32).hex()}
+            os.environ, {"BLITZ_SESSION_SECRET": "5a" * 32}
         ):
             enroll_file = Path(tmp) / "enrollment.jsonl"
             enrollments = []
