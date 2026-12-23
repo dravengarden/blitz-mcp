@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-client"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-discovery",
  "blitz-mrtr",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-codeact"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-protocol",
  "jsonschema",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-discovery"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "blitz-protocol",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-mcp"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "blitz-client",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-mrtr"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "blitz-protocol",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-observability"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-protocol",
  "opentelemetry",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-protocol"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "fluent-uri",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-resources"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-protocol",
  "fluent-uri",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-security"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "blitz-protocol",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-skills"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "blitz-protocol",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-tasks"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-mrtr",
  "blitz-protocol",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-ui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "blitz-protocol",
  "rmcp",

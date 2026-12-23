@@ -82,7 +82,7 @@ valid fields, the expected signature and ``Did you mean `region`?``.
 | TypeScript, Node 24+ | `npm install blitz-mcp zod@4.6.7` |
 | Rust 1.95+ | `cargo add blitz-mcp` |
 | Go 1.25+ | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0` |
-| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.0/blitz_mcp-2.1.0-py3-none-any.whl` |
+| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.1/blitz_mcp-2.1.1-py3-none-any.whl` |
 
 Blitz is not on PyPI yet. Do not install a `blitz-mcp` package from there.
 

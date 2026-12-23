@@ -4,9 +4,9 @@
 
 | Ecosystem | Source | Version | Available from |
 | --- | --- | --- | --- |
-| npm | [packages/ts](../../packages/ts/README.md) | 2.1.0 | [npm](https://www.npmjs.com/package/blitz-mcp) |
-| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.1.0 | [crates.io](https://crates.io/crates/blitz-mcp) |
-| Python | [packages/python](../../packages/python/README.md) | 2.1.0 | Wheel on the GitHub Release |
+| npm | [packages/ts](../../packages/ts/README.md) | 2.1.1 | [npm](https://www.npmjs.com/package/blitz-mcp) |
+| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.1.1 | [crates.io](https://crates.io/crates/blitz-mcp) |
+| Python | [packages/python](../../packages/python/README.md) | 2.1.1 | Wheel on the GitHub Release |
 | Go | [sdk/go](../../sdk/go/README.md) | 0.2.0 | Go module proxy, tag `sdk/go/v0.2.0` |
 
 The [README](../../README.md#install) has the commands. The Python package
