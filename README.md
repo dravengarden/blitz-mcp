@@ -80,9 +80,9 @@ valid fields, the expected signature and ``Did you mean `region`?``.
 | Language | Command |
 | --- | --- |
 | TypeScript, Node 24+ | `npm install blitz-mcp zod@4.6.7` |
-| Rust 1.95+ | `cargo add blitz-mcp` |
+| Rust 1.95+ | `cargo add blitz-mcp --features codeact` |
 | Go 1.25+ | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0` |
-| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.1.1/blitz_mcp-2.1.1-py3-none-any.whl` |
+| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.2.0/blitz_mcp-2.2.0-py3-none-any.whl` |
 
 Blitz is not on PyPI yet. Do not install a `blitz-mcp` package from there.
 
@@ -110,7 +110,7 @@ Use CodeAct alone or with any of these. They extend the official MCP SDKs withou
 
 | You need | Module |
 | --- | --- |
-| A large read API | `codeact` (TypeScript) |
+| A large read API | `codeact` (TypeScript, Rust) |
 | Large results and reference data | `resources`, `skills` |
 | Long work and human input | `tasks`, `mrtr`, `ui` |
 | Safety and operations | `security`, `observability`, `discovery` |
@@ -124,7 +124,7 @@ do not reach them first. Drafts of MCP 2027-03-30 are behind
 
 - **Clients must support MCP 2026-07-28.** There is no `initialize` handshake or session fallback.
 - **CodeAct programs only read.** Expose a write as an ordinary tool with its own authorization.
-- **The default runner is not a sandbox for hostile code.** On Linux, `bwrapSandbox` removes network
+- **The default runner is not a sandbox for hostile code.** On Linux, the bubblewrap option removes network
   and host file access, filters system calls and can limit memory per program. It still shares the
   host kernel; for programs from an adversary use a VM.
   See [ADR 0008](docs/adr/0008-opt-in-codeact-and-broker.md).

@@ -21,9 +21,7 @@
 
 ## Now
 
-1. Release CodeAct in Rust as 2.2.0. `crates/blitz-codeact` is complete and
-   passes the shared `conformance/codeact` vectors. As a new crate, its first
-   version must be published with a token.
+CodeAct is available in TypeScript and Rust and tested with the same vectors.
 
 TypeScript and Rust are the primary SDKs. Go and Python follow the shared
 conformance corpus. New 2027-03-30 draft work is paused until the draft is final.

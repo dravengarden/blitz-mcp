@@ -16,7 +16,7 @@ application tool surface.
 | observability | blitz-observability | W3C carriers, bounded telemetry and OpenTelemetry/Tower adapters |
 | ui | blitz-ui | App HTML resources, restrictive resource CSP and compact model output |
 | client | blitz-client | Composed SDK client |
-| codeact (from 2.2.0) | blitz-codeact | One small tool for a large read API: typed SDK registry, compact help, Node.js runner and bubblewrap sandbox |
+| codeact | blitz-codeact | One small tool for a large read API: typed SDK registry, compact help, Node.js runner and bubblewrap sandbox |
 | experimental-2027-03-30 | blitz-protocol, blitz-client, blitz-security | Explicit draft opt-in; not advertised by stable entrypoints |
 
 All stable modules except codeact are available with the default features. Select only
@@ -24,7 +24,7 @@ the modules needed, or depend directly on independent crates:
 
 ```toml
 [dependencies]
-blitz-mcp = { version = "=2.1.1", default-features = false, features = ["skills", "resources"] }
+blitz-mcp = { version = "=2.2.0", default-features = false, features = ["skills", "resources"] }
 ```
 
 ## CodeAct

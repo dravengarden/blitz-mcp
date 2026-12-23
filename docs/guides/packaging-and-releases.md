@@ -4,9 +4,9 @@
 
 | Ecosystem | Source | Version | Available from |
 | --- | --- | --- | --- |
-| npm | [packages/ts](../../packages/ts/README.md) | 2.1.1 | [npm](https://www.npmjs.com/package/blitz-mcp) |
-| Rust | [crates](../../crates/blitz-mcp/README.md), eleven crates in lockstep | 2.1.1 | [crates.io](https://crates.io/crates/blitz-mcp) |
-| Python | [packages/python](../../packages/python/README.md) | 2.1.1 | Wheel on the GitHub Release |
+| npm | [packages/ts](../../packages/ts/README.md) | 2.2.0 | [npm](https://www.npmjs.com/package/blitz-mcp) |
+| Rust | [crates](../../crates/blitz-mcp/README.md), twelve crates in lockstep | 2.2.0 | [crates.io](https://crates.io/crates/blitz-mcp) |
+| Python | [packages/python](../../packages/python/README.md) | 2.2.0 | Wheel on the GitHub Release |
 | Go | [sdk/go](../../sdk/go/README.md) | 0.2.0 | Go module proxy, tag `sdk/go/v0.2.0` |
 
 The [README](../../README.md#install) has the commands. The Python package
@@ -43,7 +43,7 @@ The workflow stores no registry token. Each registry must list this repository,
 | Registry | Environment | Set up |
 | --- | --- | --- |
 | `npm` | `npm` | `npm trust github blitz-mcp --file release.yml --repo dravengarden/blitz-mcp --env npm --allow-publish` |
-| `crates.io` | `crates-io` | In the settings of each of the eleven crates |
+| `crates.io` | `crates-io` | In the settings of each of the twelve crates |
 | `pypi` | `pypi` | As a pending publisher, before the first publication |
 
 npm drops a new configuration that has no successful publication within two days,
