@@ -11,7 +11,7 @@ import {
 import { oneLine, parameterList, typeOf } from "./declarations.js";
 import { CodeActError, didYouMean, failure, type CodeActFailure } from "./errors.js";
 import { toJson } from "./json.js";
-import { prepareProgram } from "./program.js";
+import { scanProgram, type ProgramSymbols } from "./scan.js";
 
 export interface CallContext<C> {
   /** Aborted when the program finishes, fails or exceeds its deadline. */
@@ -132,6 +132,11 @@ export interface RegistryOptions<C> {
   /** Global identifier used by programs, e.g. `sdk` in `sdk.notes.search(...)`. */
   readonly root: string;
   readonly namespaces: Readonly<Record<string, NamespaceDefinition<C>>>;
+  /** Whether an example is a valid program. Default: a check of its text without a parser. */
+  readonly checkExample?: (code: string, symbols: ProgramSymbols) => boolean;
+}
+function scanExample(code: string, { root, bindings }: ProgramSymbols): boolean {
+  return scanProgram({ code, language: "js" }, root, bindings).ok;
 }
 
 interface SymbolEntry<C> {
@@ -190,11 +195,12 @@ export class NamespaceRegistry<C = undefined> {
         [...this.#namespaces].map(([name, { methods }]) => [name, Object.freeze([...methods])]),
       ),
     );
+    const checkExample = options.checkExample ?? scanExample;
     for (const [symbol, { method }] of this.#symbols) {
       if (
         /[\r\n\u2028\u2029]/u.test(method.example) ||
         !method.example.includes(symbol + "(") ||
-        !prepareProgram({ code: method.example, language: "ts" }, this).ok
+        !checkExample(method.example, this)
       )
         throw new TypeError(`Invalid canonical example for ${symbol}`);
     }

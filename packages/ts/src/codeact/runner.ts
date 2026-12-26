@@ -24,6 +24,10 @@ export type RunnerResult =
   | { readonly ok: false; readonly reason: "sdk_error"; readonly error: CodeActFailure }
   /** An exception in the program itself; only its message may be supplied. */
   | { readonly ok: false; readonly reason: "runtime_error"; readonly message: string }
+  /** The program does not parse, and the check before the run did not find out. */
+  | { readonly ok: false; readonly reason: "syntax_error"; readonly message: string }
+  /** For a runner that shares the thread of the engine, whose own timer cannot fire then. */
+  | { readonly ok: false; readonly reason: "timeout" | "step_limit" }
   | { readonly ok: false; readonly reason: "result_too_large" | "crashed" };
 
 /**

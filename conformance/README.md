@@ -17,7 +17,7 @@ runtime-specific serialization.
 | `observability/` | W3C trace metadata and bounded-enum, data-minimized telemetry |
 | `ui/` | App HTML resources, resource CSP, URI binding and separate compact model summaries |
 | `security/` | OAuth metadata, resource audience and issuer binding, step-up scopes, stable CIMD, decoded DPoP structure and hash pinning |
-| `codeact/` | Error shape and text limits, catalog digest, signatures, help topics, argument refusals and program checks. TypeScript and Rust only |
+| `codeact/` | Error shape and text limits, catalog digest, signatures, help topics, argument refusals, program checks and runs of programs. TypeScript and Rust only |
 | `experimental-2027-03-30/` | Explicit opt-in negotiation, draft-03 CIMD and restored metadata, files, interceptors, events, variants and resource operations |
 
 ## Vector format and runners

@@ -64,7 +64,8 @@ limitations. There is no mandatory Rust sidecar for other languages.
 ## Decisions and roadmap
 
 - [Architecture decision records](adr/README.md). Start with
-  [0009: CodeAct first](adr/0009-codeact-first.md) and
+  [0009: CodeAct first](adr/0009-codeact-first.md),
+  [0010: the portable engine](adr/0010-portable-codeact.md) and
   [0008: containment and the broker](adr/0008-opt-in-codeact-and-broker.md).
 - [Roadmap and version policy](roadmap.md).
 - [Archive](archive/README.md) — earlier plans and v0.1 pointers.

@@ -82,7 +82,7 @@ valid fields, the expected signature and ``Did you mean `region`?``.
 | TypeScript, Node 24+ | `npm install blitz-mcp zod@4.6.7` |
 | Rust 1.95+ | `cargo add blitz-mcp --features codeact` |
 | Go 1.25+ | `go get github.com/dravengarden/blitz-mcp/sdk/go@v0.2.0` |
-| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.2.0/blitz_mcp-2.2.0-py3-none-any.whl` |
+| Python 3.12+ | `pip install https://github.com/dravengarden/blitz-mcp/releases/download/v2.3.0/blitz_mcp-2.3.0-py3-none-any.whl` |
 
 Blitz is not on PyPI yet. Do not install a `blitz-mcp` package from there.
 
@@ -110,7 +110,7 @@ Use CodeAct alone or with any of these. They extend the official MCP SDKs withou
 
 | You need | Module |
 | --- | --- |
-| A large read API | `codeact` (TypeScript, Rust) |
+| A large read API | `codeact` (TypeScript, Rust), also on [Cloudflare Workers](examples/codeact-workerd/) |
 | Large results and reference data | `resources`, `skills` |
 | Long work and human input | `tasks`, `mrtr`, `ui` |
 | Safety and operations | `security`, `observability`, `discovery` |

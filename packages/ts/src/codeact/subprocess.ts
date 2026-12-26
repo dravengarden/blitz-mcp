@@ -151,8 +151,9 @@ export class SubprocessRunner implements CodeActRunner {
               error: failures.get(message.id) ?? failure("handler_error", "An SDK call failed"),
             });
           case "error":
-          case "syntax_error":
             return finish({ ok: false, reason: "runtime_error", message: message.message });
+          case "syntax_error":
+            return finish({ ok: false, reason: "syntax_error", message: message.message });
         }
       };
 

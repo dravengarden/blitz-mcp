@@ -9,7 +9,8 @@ Guidance for coding agents working on Blitz MCP v2.
   implement a compatibility handshake or session-based fallback. The historical
   v0.1 implementation is preserved on `release/v0.1`.
 - Lead with CodeAct (`packages/ts/src/codeact`, ADR 0009). Its programs are
-  read-only. `codeact/core` must not import the MCP SDK or a runner.
+  read-only. `codeact/core` must not import the MCP SDK or a runner, and
+  `codeact/portable` and `codeact/quickjs` no Node module except `node:crypto`.
   `crates/blitz-codeact` follows the same `conformance/codeact` vectors; change
   both languages together, and run `tools/embed_codeact.py` after changing the
   child or the seccomp filter. Never parse a submitted program without a limit.

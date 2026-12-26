@@ -50,7 +50,15 @@ SUITES = (
 )
 # Outcomes of these suites are checked by the SDKs that implement them, not here.
 CODEACT = "codeact"
-CODEACT_OPERATIONS = {"failure", "catalog", "help", "symbol", "arguments", "program"}
+CODEACT_OPERATIONS = {
+    "failure",
+    "catalog",
+    "help",
+    "symbol",
+    "arguments",
+    "program",
+    "run",
+}
 FAILURE_KEYS = {
     "code",
     "symbol",
@@ -1152,6 +1160,13 @@ def check_codeact(case: JsonObject, vectors: list[JsonObject]) -> None:
             isinstance(registry, dict) != (operation == "failure"), "missing registry"
         )
     expected = case["expected"]
+    if operation == "run":
+        require(
+            set(expected)
+            == ({"ok", "value"} if expected["ok"] else {"ok", "code", "line", "symbol"}),
+            "incomplete CodeAct outcome",
+        )
+        return
     if operation in {"failure", "symbol"}:
         error = expected
     elif expected["ok"] or operation == "catalog":

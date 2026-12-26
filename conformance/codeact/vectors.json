@@ -3723,6 +3723,545 @@
       "expected": {
         "ok": true
       }
+    },
+    {
+      "id": "run-value",
+      "description": "The returned value is JSON data.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return { a: [1, null, true], b: 'é😀' };",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": {
+          "a": [
+            1,
+            null,
+            true
+          ],
+          "b": "é😀"
+        }
+      }
+    },
+    {
+      "id": "run-no-value",
+      "description": "A program without a return value answers null.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "await sdk.notes.search({ query: 'a' });",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": null
+      }
+    },
+    {
+      "id": "run-undefined-fields",
+      "description": "Undefined fields disappear as in JSON.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return { a: undefined, b: 1 };",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": {
+          "b": 1
+        }
+      }
+    },
+    {
+      "id": "run-call",
+      "description": "A call answers with the data of the handler.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return (await sdk.notes.search({ query: 'a' })).items.length;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": 2
+      }
+    },
+    {
+      "id": "run-parallel",
+      "description": "Independent calls may run together.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const all = await Promise.all([1, 2, 3].map(() => sdk.notes.search({ query: 'a' })));\nreturn all.flatMap(({ items }) => items).length;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": 6
+      }
+    },
+    {
+      "id": "run-unfinished-call",
+      "description": "A call that nobody awaits does not change the result.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "sdk.notes.get({ id: 'n1' });\nreturn 1;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": 1
+      }
+    },
+    {
+      "id": "run-throw",
+      "description": "An exception names its line.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const a = 1;\nconst b = null;\nreturn b.x + a;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "runtime_error",
+        "line": 3,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-throw-value",
+      "description": "A thrown value that is not an error has no line.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "throw 'a';",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "runtime_error",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-syntax",
+      "description": "A syntax error in JavaScript is reported before or during the run.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return (1;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "syntax_error",
+        "line": 1,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-closes-wrapper",
+      "description": "A program cannot close the function that holds it.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return 1;\n});\n(async () => {",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "syntax_error",
+        "line": 2,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-failed-call",
+      "description": "A failed call ends the program with the error of that call.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return await sdk.notes.get({ id: 'n1' });",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "handler_error",
+        "line": null,
+        "symbol": "sdk.notes.get"
+      }
+    },
+    {
+      "id": "run-invalid-argument",
+      "description": "The program can read the reason of a failed call.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "try {\n  await sdk.notes.search({ q: 'a' });\n} catch (error) {\n  return [error.code, error.invalid_field];\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": [
+          "invalid_argument",
+          "q"
+        ]
+      }
+    },
+    {
+      "id": "run-rethrown",
+      "description": "An error of a call that the program throws again keeps its details.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "try {\n  await sdk.notes.search({ q: 'a' });\n} catch (error) {\n  throw error;\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "invalid_argument",
+        "line": null,
+        "symbol": "sdk.notes.search"
+      }
+    },
+    {
+      "id": "run-sync-loop",
+      "description": "A loop that never waits ends.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "while (true) {}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "timeout_ms": 300
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "timeout",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-caught-loop",
+      "description": "A program cannot catch the end of its time.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "for (;;) {\n  try {\n    for (;;) {}\n  } catch {}\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "timeout_ms": 300
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "timeout",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-promise-loop",
+      "description": "An endless chain of settled promises ends.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "while (true) await 0;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "timeout_ms": 300
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "timeout",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-call-limit",
+      "description": "More calls than allowed end the program, even if it catches errors.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "for (;;) {\n  try {\n    await sdk.notes.search({ query: 'a' });\n  } catch {}\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "max_calls": 3
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "call_limit",
+        "line": null,
+        "symbol": "sdk.notes.search"
+      }
+    },
+    {
+      "id": "run-large-result",
+      "description": "A result above the limit is refused.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return 'a'.repeat(5000);",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "max_result_bytes": 1000
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "result_too_large",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-large-result-utf8",
+      "description": "The limit counts bytes, not characters.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "return 'é'.repeat(600);",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        "limits": {
+          "max_result_bytes": 1000
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "result_too_large",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-cyclic",
+      "description": "A value that JSON cannot express is an error of the program.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const a = {};\na.a = a;\nreturn a;",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": false,
+        "code": "runtime_error",
+        "line": null,
+        "symbol": null
+      }
+    },
+    {
+      "id": "run-deep-recursion",
+      "description": "A program can catch the end of its stack.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const a = () => a();\ntry {\n  return a();\n} catch (error) {\n  return error.name;\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": "RangeError"
+      }
+    },
+    {
+      "id": "run-no-host",
+      "description": "Host and platform names do not exist, also when the text check cannot see them.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const at = (name) => typeof (function () { return this; }).call(undefined) + typeof Reflect.get(Object, name);\nreturn at('assign');",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": "undefinedfunction"
+      }
+    },
+    {
+      "id": "run-no-code-generation",
+      "description": "Functions cannot be built from text.",
+      "operation": "codeact.run",
+      "input": {
+        "registry": "catalog-basic",
+        "code": "const name = 'construct' + 'or';\ntry {\n  return (() => 1)[name]('return 1')();\n} catch {\n  return 'refused';\n}",
+        "answers": {
+          "sdk.notes.search": {
+            "items": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "ok": true,
+        "value": "refused"
+      }
     }
   ]
 }

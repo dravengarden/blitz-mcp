@@ -9,6 +9,7 @@ credential.
 | Example | Application | Composition highlights |
 | --- | --- | --- |
 | [CodeAct quickstart](codeact-quickstart/) | Order totals through one tool | Read-only SDK, on-demand help, program execution and self-correcting errors over stdio |
+| [CodeAct in workerd](codeact-workerd/) | Word counts through one endpoint | Portable engine, QuickJS runner and step limit in the runtime of Cloudflare Workers |
 | [TypeScript edge](ts-edge-skills-resources/) | Regional service bulletins | Web Fetch handler, immutable embedded Skills, RFC 6570 templates, SEP-2549 caches, Server Card, AI Catalog, Worker deployment template |
 | [Rust operations](rust-ops-mrtr-tasks/) | Reviewed staging changes and data reports | Embedded Skills, Tower overflow to `resource_link`, MRTR Form Mode, SQLite Tasks, W3C trace context |
 | [Go gateway](go-gateway-registry/) | Live synthetic inventory | `embed.FS` Skills, verified routing mirrors, bounded rate-limit lanes, correlated `subscriptions/listen` notifications, Server Card and Registry |

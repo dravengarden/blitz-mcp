@@ -6,7 +6,7 @@
  */
 import { createInterface } from "node:readline";
 import { constants, createContext, Script } from "node:vm";
-/** Dependency-free: also loaded by the permission-restricted child process. */
+/** Dependency-free: also loaded by the permission-restricted child process and the QuickJS runner. */
 const PROGRAM_FILENAME = "program.js";
 /**
  * A script whose completion value is the zero-argument async program. Compile
@@ -15,8 +15,10 @@ const PROGRAM_FILENAME = "program.js";
 function wrapProgram(source) {
     return `(async () => {"use strict";\n${source}\n})`;
 }
-// Evaluated inside the new realm. Only strings cross from the host realm, and
-// `send` stays in this closure, so a program holds no host object.
+/**
+ * Evaluated inside the new realm. Only strings cross from the host realm, and
+ * `send` stays in this closure, so a program holds no host object.
+ */
 const BOOTSTRAP = `(function (send, manifest) {
   "use strict";
   const { parse, stringify } = JSON;

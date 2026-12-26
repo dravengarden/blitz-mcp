@@ -1,14 +1,8 @@
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { failure } from "./errors.js";
-import {
-  tooComplex,
-  type CheckedProgram,
-  type ProgramSource,
-  type ProgramSymbols,
-} from "./program.js";
-
-export interface CheckRequest extends ProgramSource, Pick<ProgramSymbols, "root" | "bindings"> {}
+import type { CheckRequest, ProgramChecker } from "./engine.js";
+import { tooComplex, type CheckedProgram } from "./scan.js";
 
 /** Ordinary programs take a few milliseconds; the first one also starts the thread. */
 const CHECK_TIMEOUT_MS = 3_000;
@@ -38,7 +32,8 @@ function start(stopped: () => void): Worker {
  * takes exponential time, and deep nesting permanently breaks Node's type stripper
  * in the thread that runs it. Neither may happen to the host.
  */
-class ProgramChecker {
+class ThreadChecker implements ProgramChecker {
+  readonly defaultLanguage = "ts";
   #worker: Worker | undefined;
   #last: Promise<unknown> = Promise.resolve();
 
@@ -88,4 +83,4 @@ class ProgramChecker {
 }
 
 /** Shared by all engines, so that their number does not decide the number of threads. */
-export const programChecker: ProgramChecker = new ProgramChecker();
+export const programChecker: ProgramChecker = new ThreadChecker();

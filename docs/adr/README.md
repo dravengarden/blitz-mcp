@@ -11,6 +11,7 @@ decisions and their consequences for contributors and integrators.
 - [0007: Released default, isolated preview and evidence gates](0007-evidence-and-preview-gates.md)
 - [0008: Opt-in CodeAct and broker modules outside the v2 core](0008-opt-in-codeact-and-broker.md)
 - [0009: CodeAct first, on a composable base](0009-codeact-first.md)
+- [0010: A portable CodeAct engine and a QuickJS runner](0010-portable-codeact.md)
 
 ## Historical (superseded for v2)
 

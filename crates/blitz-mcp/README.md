@@ -24,7 +24,7 @@ the modules needed, or depend directly on independent crates:
 
 ```toml
 [dependencies]
-blitz-mcp = { version = "=2.2.0", default-features = false, features = ["skills", "resources"] }
+blitz-mcp = { version = "=2.3.0", default-features = false, features = ["skills", "resources"] }
 ```
 
 ## CodeAct

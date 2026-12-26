@@ -8,6 +8,9 @@ python3 validate_registry.py
 printf '\n=== CodeAct quickstart ===\n'
 ./codeact-quickstart/smoke.sh
 
+printf '\n=== CodeAct in workerd ===\n'
+./codeact-workerd/smoke.sh
+
 printf '\n=== TypeScript edge ===\n'
 (
   cd ts-edge-skills-resources

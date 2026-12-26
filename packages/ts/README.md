@@ -102,6 +102,8 @@ not proof of runtime capabilities.
 | `blitz-mcp/client`                  | Pinned SDK client, discovery, cache-aware SDK requests, lazy resource links and subscription consumption                                   |
 | `blitz-mcp/codeact`                 | CodeAct over MCP: one tool with a typed read-only SDK, on-demand declarations, overflow, a default runner and a bwrap sandbox              |
 | `blitz-mcp/codeact/core`            | The same engine without the MCP SDK, storage or a runner, for hosts that supply their own                                                  |
+| `blitz-mcp/codeact/portable`        | The engine for any JavaScript host, such as Cloudflare Workers: no Node parser or threads, JavaScript programs only                        |
+| `blitz-mcp/codeact/quickjs`         | Runs programs in QuickJS compiled to WebAssembly. Needs the optional peer `quickjs-wasi`                                                   |
 | `blitz-mcp/stdio`                   | Strict stdio server and client for local use                                                                                               |
 | `blitz-mcp/broker`                  | **Opt-in.** Content-addressed static discovery, operator read/write classification, scoped visibility and idle process reaping             |
 | `blitz-mcp/experimental/2027-03-30` | **Explicitly opted-in draft projections**, not a released protocol implementation                                                          |
@@ -408,6 +410,30 @@ sandbox shares the host kernel. For programs from an adversary, implement
 
 A host with its own transport and storage can use `CodeActEngine` from
 `blitz-mcp/codeact/core`. It needs only Zod and always takes an explicit runner.
+
+#### QuickJS and Cloudflare Workers
+
+`QuickJsRunner` runs each program in a new QuickJS machine instead of a process. It starts in about 1 ms
+and also works in workerd. Install the exact peer version, `npm install quickjs-wasi@3.6.2`:
+
+```ts
+import { CodeActEngine, NamespaceRegistry } from "blitz-mcp/codeact/portable";
+import { QuickJsRunner } from "blitz-mcp/codeact/quickjs";
+import wasm from "quickjs-wasi/quickjs.wasm"; // In Node: WebAssembly.compile(await readFile(...))
+
+const engine = new CodeActEngine({ registry, runner: new QuickJsRunner({ wasm }) });
+const outcome = await engine.run({ code }, { context: undefined });
+```
+
+- Programs are JavaScript. To accept TypeScript in Node, use the engine of `blitz-mcp/codeact/core`
+  with the same runner.
+- **A computing program blocks its thread** until the deadline, or until `maxInterrupts` where the clock
+  stands still during a computation, as on Workers. Give it a process or Worker of its own.
+- `maxHeapMiB` (32) and `maxArgumentBytes` (64 KiB) limit one program. The machine gives a program no capability
+  besides the SDK, but it does not replace the sandbox of its process.
+
+The [workerd example](../../examples/codeact-workerd/) is complete. See
+[ADR 0010](../../docs/adr/0010-portable-codeact.md).
 
 TypeScript stripping uses Node's `module.stripTypeScriptTypes`, which prints one
 `ExperimentalWarning` to stderr per process.
